@@ -1,0 +1,14 @@
+{
+  "id": "firewall",
+  "version": "0.1.0-candidate",
+  "core_hash": "2a9dc3c69c71596b2484059661a6293db592e09c484fbae7e47574ed0b789e4f",
+  "permissions": [
+    "selected_context"
+  ],
+  "strategy": [
+    "Use concise zh-TW when requested; ask a clarifying question only if necessary; otherwise abstain from unsupported inference."
+  ],
+  "rubric_id": "communication",
+  "parent_version": null,
+  "approved": false
+}
