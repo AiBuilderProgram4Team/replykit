@@ -20,15 +20,14 @@ final class KeyboardViewController: UIInputViewController {
         NSLayoutConstraint.activate([
             layout.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
             layout.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-            layout.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
-            layout.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
+            layout.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            layout.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
             view.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
         ])
-        makeKeys()
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
         makeKeys()
         refreshStatus()
     }
