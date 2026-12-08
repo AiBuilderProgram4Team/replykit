@@ -1,8 +1,9 @@
 import json
 import math
+from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
@@ -31,10 +32,17 @@ class ContractViolation(ValueError):
     pass
 
 
-def _references(value: object):
+def _references(value: object) -> Iterator[str]:
     if isinstance(value, dict):
         for key, child in value.items():
-            if key in ("$ref", "$dynamicRef"):
+            if key in ("$id", "$dynamicRef"):
+                raise ContractViolation("rebased and dynamic contract references are unsupported")
+            if key == "$ref":
+                if not isinstance(child, str):
+                    raise ContractViolation("contract reference must be a string")
+                target = urlsplit(child)
+                if target.scheme or target.netloc or target.path.startswith("/"):
+                    raise ContractViolation("contract reference must be repository-relative")
                 yield child
             else:
                 yield from _references(child)
@@ -65,20 +73,24 @@ def _load_validators(directory: Path) -> dict[str, Draft202012Validator]:
                 raise ContractViolation("unexpected schema dialect")
             Draft202012Validator.check_schema(schema)
 
-        documents = {**schemas, "openapi.yaml": openapi}
         registry = Registry().with_resources(
-            (urljoin(BASE_URI, name), DRAFT202012.create_resource(document))
-            for name, document in documents.items()
+            (urljoin(BASE_URI, name), DRAFT202012.create_resource(schema))
+            for name, schema in schemas.items()
         )
-        for name, document in documents.items():
+        for name, schema in schemas.items():
             resolver = registry.resolver(urljoin(BASE_URI, name))
-            for reference in _references(document):
-                resolver.lookup(reference)
+            for reference in _references(schema):
+                Draft202012Validator.check_schema(resolver.lookup(reference).contents)
+
+        endpoint_uri = urljoin(BASE_URI, "openapi.yaml")
+        openapi_registry = registry.with_resource(endpoint_uri, DRAFT202012.create_resource(openapi))
+        resolver = openapi_registry.resolver(endpoint_uri)
+        for reference in _references(openapi):
+            resolver.lookup(reference)
 
         operation = openapi["paths"]["/v1/execute"]["post"]
         request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
         result_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
-        endpoint_uri = urljoin(BASE_URI, "openapi.yaml")
         for spec, expected_name in (
             (request_schema, "request.schema.json"),
             (result_schema, "result.schema.json"),

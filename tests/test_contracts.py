@@ -136,3 +136,34 @@ class ContractTests(unittest.TestCase):
             path.write_text(json.dumps(schema), encoding="utf-8")
             with self.assertRaises(ContractViolation):
                 check_contracts(directory)
+
+    def test_schema_refs_require_a_repository_relative_schema_target(self):
+        for reference in (
+            "context.schema.json#/$schema",
+            "https://contracts.invalid/specs/context.schema.json",
+            "openapi.yaml",
+        ):
+            with self.subTest(reference=reference), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary) / "contracts"
+                shutil.copytree(CONTRACTS, directory)
+                path = directory / "request.schema.json"
+                schema = json.loads(path.read_text(encoding="utf-8"))
+                schema["properties"]["context"]["$ref"] = reference
+                path.write_text(json.dumps(schema), encoding="utf-8")
+                with self.assertRaises(ContractViolation):
+                    check_contracts(directory)
+
+    def test_schema_refs_reject_rebasing_and_dynamic_refs(self):
+        for context in (
+            {"$id": "scoped/", "$ref": "context.schema.json"},
+            {"$dynamicRef": "context.schema.json"},
+        ):
+            with self.subTest(context=context), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary) / "contracts"
+                shutil.copytree(CONTRACTS, directory)
+                path = directory / "request.schema.json"
+                schema = json.loads(path.read_text(encoding="utf-8"))
+                schema["properties"]["context"] = context
+                path.write_text(json.dumps(schema), encoding="utf-8")
+                with self.assertRaises(ContractViolation):
+                    check_contracts(directory)
