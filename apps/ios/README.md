@@ -23,4 +23,22 @@ xcrun simctl launch "$simulator" local.communication.spike
 2. Enable **Communication Spike** under **Settings → General → Keyboard → Keyboards**. In the practice field, use the globe to select the extension. If the software keyboard is hidden, use Simulator’s **I/O → Keyboard → Toggle Software Keyboard**.
 3. Type a letter, add a space, delete it, then switch back using the globe. Tap **Revoke staged context** and confirm further copy is disabled.
 
+## Cross-app simulator verification
+
+With the same simulator booted, build and launch the separate offline chat fixture from this directory on Apple silicon:
+
+```sh
+fixture="$PWD/Tests/Fixtures/SyntheticHost"
+host_app="$(mktemp -d)/SyntheticHost.app"
+mkdir -p "$host_app"
+cp "$fixture/Info.plist" "$host_app/Info.plist"
+xcrun --sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios17.0-simulator \
+  "$fixture/SyntheticHost.swift" -o "$host_app/SyntheticHost"
+codesign --force --sign - "$host_app"
+xcrun simctl install "$simulator" "$host_app"
+xcrun simctl launch "$simulator" local.communication.synthetic-host
+```
+
+Terminate `local.communication.spike` with `xcrun simctl terminate` if it is running. Tap **Synthetic composer**, choose the Communication Spike keyboard with Full Access off, type a letter and space, delete the space, then switch back with the globe. The letter should remain in the separate host's draft.
+
 A physical test requires a signing team with provisioning for both bundle identifiers and their shared App Group. Use only authorized test hardware and a synthetic host conversation. The project targets iOS 17 at build time. The simulator verification targets iOS 26.5.
