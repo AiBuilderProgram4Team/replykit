@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from starter.guards import ContextBinding, Suggestion, may_insert, may_use_provider, may_read_memory, may_learn_outcome, may_promote_skill
 
 
@@ -25,8 +26,43 @@ class GuardTests(unittest.TestCase):
     def test_new_session(self):
         self.assertFalse(may_insert(self.suggestion, replace(self.binding, session_id='new'), self.now, True, True))
 
+    def test_old_context_version(self):
+        active = replace(self.binding, version=self.binding.version + 1)
+        self.assertFalse(may_insert(self.suggestion, active, self.now, True, True))
+
+    def test_missing_conversation_or_session(self):
+        for field in ('conversation_id', 'session_id'):
+            for missing in ('', ' '):
+                with self.subTest(field=field, missing=missing):
+                    binding = replace(self.binding, **{field: missing})
+                    suggestion = replace(self.suggestion, binding=binding)
+                    self.assertFalse(may_insert(suggestion, binding, self.now, True, True))
+
     def test_expiry(self):
         self.assertFalse(may_insert(self.suggestion, self.binding, self.suggestion.expires_at, True, True))
+
+    def test_untrusted_clock_or_expiry_without_offset(self):
+        for now, expires_at in (
+            (self.now.replace(tzinfo=None), self.suggestion.expires_at),
+            (self.now, self.suggestion.expires_at.replace(tzinfo=None)),
+            (self.now.replace(tzinfo=None), self.suggestion.expires_at.replace(tzinfo=None)),
+        ):
+            with self.subTest(now=now, expires_at=expires_at):
+                suggestion = replace(self.suggestion, expires_at=expires_at)
+                self.assertFalse(may_insert(suggestion, self.binding, now, True, True))
+
+    def test_expiry_uses_instant_across_offsets(self):
+        expires_at = self.suggestion.expires_at.astimezone(timezone(timedelta(hours=8)))
+        suggestion = replace(self.suggestion, expires_at=expires_at)
+        self.assertTrue(may_insert(suggestion, self.binding, self.now, True, True))
+        self.assertFalse(may_insert(suggestion, self.binding, self.suggestion.expires_at, True, True))
+
+    def test_expiry_during_repeated_local_hour(self):
+        zone = ZoneInfo('America/New_York')
+        now = datetime(2026, 11, 1, 1, 15, tzinfo=zone, fold=1)
+        expires_at = datetime(2026, 11, 1, 1, 45, tzinfo=zone, fold=0)
+        suggestion = replace(self.suggestion, expires_at=expires_at)
+        self.assertFalse(may_insert(suggestion, self.binding, now, True, True))
 
     def test_explicit_confirmation_and_consent(self):
         self.assertFalse(may_insert(self.suggestion, self.binding, self.now, False, True))
@@ -43,6 +79,10 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(may_read_memory('A', 'A', True))
         self.assertFalse(may_read_memory('A', 'B', True))
         self.assertFalse(may_read_memory('A', 'A', False))
+
+    def test_missing_memory_scope(self):
+        self.assertFalse(may_read_memory('', '', True))
+        self.assertFalse(may_read_memory(' ', ' ', True))
 
     def test_outcome_requires_observed_pair(self):
         self.assertTrue(may_learn_outcome(True, True, True, True))

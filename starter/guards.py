@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import FrozenSet
 
 
@@ -19,12 +19,17 @@ class Suggestion:
 
 
 def may_insert(suggestion: Suggestion, active: ContextBinding, now: datetime, explicitly_applied: bool, consent_active: bool) -> bool:
-    return (
+    if not (
         explicitly_applied and consent_active
-        and suggestion.binding.recipient_verified and active.recipient_verified
-        and suggestion.binding == active
-        and now < suggestion.expires_at
-    )
+        and active.recipient_verified and suggestion.binding == active
+        and active.conversation_id.strip() and active.session_id.strip()
+        and now.utcoffset() is not None and suggestion.expires_at.utcoffset() is not None
+    ):
+        return False
+    try:
+        return now.astimezone(timezone.utc) < suggestion.expires_at.astimezone(timezone.utc)
+    except OverflowError:
+        return False
 
 
 def may_use_provider(provider: str, allowed: FrozenSet[str], cloud_allowed: bool, is_cloud: bool, restricted_data: bool) -> bool:
@@ -32,7 +37,7 @@ def may_use_provider(provider: str, allowed: FrozenSet[str], cloud_allowed: bool
 
 
 def may_read_memory(active_conversation: str, memory_conversation: str, authorized: bool) -> bool:
-    return authorized and active_conversation == memory_conversation
+    return authorized and bool(active_conversation.strip()) and active_conversation == memory_conversation
 
 
 def may_learn_outcome(actual_send_observed: bool, response_observed: bool, same_conversation_verified: bool, consent_active: bool) -> bool:
