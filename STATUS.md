@@ -3,7 +3,7 @@
 - Product decisions and specifications: drafted, candidate baseline.
 - U00: done. Human accepted the runtime smoke evidence for approved mirror `16c0dd4f8ba0b3a56e73216298948df6950f2d55`. See [U00 evidence](evidence/U00.md).
 - U01: done. The offline contract and scope/expiry checks passed independent review and verification. See [U01 evidence](evidence/U01.md).
-- U02: device build and installation passed. iOS denied the first launch with a signing or developer-trust error. The manual stage, offline keyboard, copy and revoke paths passed on Simulator. U03 and U04 still depend on physical-device verification. See [U02 evidence](evidence/U02.md).
+- U02: device build, installation and launch passed. The separate Synthetic Chat fixture is installed for a cross-app test. The manual stage, offline keyboard, copy and revoke paths passed on Simulator and still need physical-device verification. U03 and U04 remain gated by U02. See [U02 evidence](evidence/U02.md).
 - U05: done. The scoped offline runtime passed independent review and verification. See [U05 evidence](evidence/U05.md).
 - U06: done. The authenticated loopback gateway and synthetic AnyJev mapping passed independent verification. See [U06 evidence](evidence/U06.md).
 - U07: done. The declarative built-in registry passed independent synthetic verification. All shipped candidates remain unapproved. See [U07 evidence](evidence/U07.md).
