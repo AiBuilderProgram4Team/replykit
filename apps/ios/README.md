@@ -9,9 +9,18 @@ From this directory on macOS with Xcode:
 ```sh
 swift test
 xcodebuild -project CommunicationSpike.xcodeproj -scheme CommunicationSpike \
-  -configuration Debug -destination 'generic/platform=iOS Simulator' build
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath DerivedData build
+simulator=$(xcrun simctl create 'Communication Spike U02' \
+  com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+xcrun simctl boot "$simulator"
+xcrun simctl bootstatus "$simulator" -b
+xcrun simctl install "$simulator" DerivedData/Build/Products/Debug-iphonesimulator/CommunicationSpike.app
+xcrun simctl launch "$simulator" local.communication.spike
 ```
 
-In a test simulator, enable **Communication Spike** under **Settings → General → Keyboard → Keyboards**. Stage synthetic text, then open the app’s practice field and switch to the extension. Verify typing, space, delete and switching keyboards. Stage again, copy explicitly, and revoke. Confirm that the staged status disappears after revocation. Use only synthetic fixtures.
+1. Type a synthetic phrase into **Context to stage**. Tap **Stage context**, then **Copy staged text**. Paste into **Practice message** to verify the explicit copy.
+2. Enable **Communication Spike** under **Settings → General → Keyboard → Keyboards**. In the practice field, use the globe to select the extension. If the software keyboard is hidden, use Simulator’s **I/O → Keyboard → Toggle Software Keyboard**.
+3. Type a letter, add a space, delete it, then switch back using the globe. Tap **Revoke staged context** and confirm further copy is disabled.
 
 A physical test requires a signing team with provisioning for both bundle identifiers and their shared App Group. Use only authorized test hardware and a synthetic host conversation. The project targets iOS 17 at build time. The simulator verification targets iOS 26.5.
