@@ -6,6 +6,7 @@ Red test and result:
 Green/refactor tests and result (exact commands):
 Real product verification (synthetic inputs; no private payload):
 Independent reviewer and findings:
+Independent verifier and reproduced results:
 Security/privacy checks:
 Limitations / not run:
-Human approval (name/date/decision):
+Acceptance decision (reviewers/date; human approval when required):
