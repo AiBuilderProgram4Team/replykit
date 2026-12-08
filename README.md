@@ -11,13 +11,16 @@
 cd communication-agent-starter
 git init
 ./dev doctor
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --require-hashes --only-binary=:all: -r engineering/dependency-lock/contracts.txt
 ./dev test
 ./dev pstack prepare
 ```
 
 prepare 只下載官方來源的社群 mirror 到隔離目錄，顯示完整 commit；不執行下載的腳本、不直接安裝。依 START_HERE 審查後 install；亦可先開 Codex，讓它協助審查。需要 Python 3.11+、Git、網路及 Codex；iOS 真機階段另需 Xcode、簽署與裝置。
 
-開 Codex 專案根目錄，使用 START_HERE.md 的起始 prompt。完成 U00 再往下。`./dev test` 可離線執行，不代表 App 已完成。
+開 Codex 專案根目錄，使用 START_HERE.md 的起始 prompt。完成 U00 再往下。安裝鎖定的契約套件後，`./dev test` 可離線執行。
 
 - [開始與驗證](START_HERE.md)
 - [PRD](docs/prd.md) · [架構](docs/architecture.md) · [研究來源](docs/research.md)

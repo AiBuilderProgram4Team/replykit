@@ -1,0 +1,70 @@
+{
+  "request": {
+    "request_id": "synthetic-request-1",
+    "expires_at": "2026-01-01T12:05:00Z",
+    "task": "reply",
+    "context": {
+      "conversation_id": "synthetic-conversation-1",
+      "session_id": "synthetic-session-1",
+      "version": 4,
+      "draft_version": 2,
+      "observed_at": "2026-01-01T12:04:00Z",
+      "history_complete": false,
+      "messages": [
+        {
+          "id": "synthetic-message-1",
+          "speaker": "other",
+          "text": "Can we start the practice at 3?",
+          "order": 0,
+          "source_ref": "synthetic-source-1"
+        }
+      ],
+      "draft": "",
+      "recipient_verified": false
+    },
+    "intent": "Confirm the practice time.",
+    "skills": [],
+    "policy": {
+      "consent_version": "synthetic-consent-1",
+      "allow_cloud": false,
+      "allow_persistence": false,
+      "allow_external_tools": false,
+      "allowed_providers": ["synthetic"]
+    },
+    "relevant_memories": [],
+    "preferences": [],
+    "relationship_observations": []
+  },
+  "result": {
+    "request_id": "synthetic-request-1",
+    "conversation_id": "synthetic-conversation-1",
+    "session_id": "synthetic-session-1",
+    "context_version": 4,
+    "draft_version": 2,
+    "expires_at": "2026-01-01T12:05:00Z",
+    "status": "ok",
+    "candidates": [
+      {
+        "intent": "Confirm the practice time.",
+        "strategy": "Confirm directly",
+        "style": "brief",
+        "text": "Yes, 3 works for me.",
+        "tradeoff": "This confirms the time without opening a new topic.",
+        "evidence_refs": ["synthetic-source-1"]
+      },
+      {
+        "intent": "Confirm the practice time.",
+        "strategy": "Confirm and ask where to meet",
+        "style": "friendly",
+        "text": "3 works for me. Where should we meet for practice?",
+        "tradeoff": "This settles the meeting place if it is still open, but adds a follow-up.",
+        "evidence_refs": ["synthetic-source-1"]
+      }
+    ],
+    "facts": ["The other participant suggested 3."],
+    "hypotheses": [],
+    "limitations": [],
+    "model_revision": "synthetic-revision-1",
+    "skill_versions": []
+  }
+}
