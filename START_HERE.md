@@ -20,7 +20,7 @@ Read AGENTS.md and START_HERE.md. Execute U00 only. Use the real pstack mirror; 
 
 ```text
 $poteto-mode
-Read START_HERE.md and run ./dev next. Execute only the first ready Unit using pstack and test-first development. Verify real behavior, record evidence, and stop at the unit's approval gate. Never expand scope or claim unrun tests passed.
+Read START_HERE.md and run ./dev next. Execute one ready Unit at a time using pstack and test-first development. Verify real behavior and record independent evidence. Continue with the next ready Unit when the acceptance rules in engineering/verification.md are met.
 ```
 
 ## 3. 每個 Unit
