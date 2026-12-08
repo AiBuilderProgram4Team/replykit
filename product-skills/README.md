@@ -1,0 +1,2 @@
+# Product skills (not Coding Agent skills)
+These seeds are proposed, not approved production versions. Runtime may load only approved versions. No executable code, tool permission escalation or network. Each skill has core and mutable strategies; U07 hashes core and defines schema manifest; U11 evaluates candidate patches and approval. Scope to selected context and explicitly allowed preference; no other contacts. Keep evaluation rubrics outside optimizer access.

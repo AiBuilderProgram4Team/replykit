@@ -1,0 +1,27 @@
+# Codex 開工入口
+
+## 1. 啟動
+`./dev doctor`、`./dev test`。讀 `STATUS.md`、`units/index.json`、當前 Unit。先做 U00，不要先生成整個 App。
+
+## 2. 真正使用 pstack（必須）
+- `./dev pstack prepare`：clone mirror 到 `.bootstrap/pstack`，顯示 commit；此目錄不是 Codex skills 路徑。
+- 審查 `.bootstrap/pstack/README.md`、LICENSE、`skills/poteto-mode/`、所有將安裝的 skill 與 scripts / references / agents/openai.yaml；核對上游及 mirror 差異。不可盲目執行下載指令。必要時使用隔離環境。以 `git -C .bootstrap/pstack rev-parse HEAD` 取得 40 字元 SHA。
+- 人類確認該 SHA 後：`./dev pstack install <完整SHA>`。腳本複製原始 skills（包含其資源）至 `.agents/skills/`，保存授權與樹雜湊鎖。若已存在非相同技能，不覆蓋。鎖定後不得無審查更新。
+- `./dev pstack verify`。重新啟動 Codex 以載入 skills，確認 `$poteto-mode` 可以觸發，依 mirror 指引執行 setup（先閱讀，不強迫使用其他模型）。檢查 tdd/no-comments/architect 等技能與現有 Codex 能力。若 skill 要求不存在的工具，記錄並以 Codex 原生能力或明確人工步驟取代；不可假裝完成。不得啟用外部通知、部署、自動 merge、未批准的 MCP。
+- 將 U00 的真實操作紀錄寫入 `evidence/U00.md`，包括 SHA、Codex 版本、技能呼叫證據、測試結果及 reviewer。由人類批准後更新 `units/state.json`。不要把安裝成功當作所有 pstack workflow 已驗證。
+
+初次解壓直接給 Codex 的 prompt（pstack 尚未安裝）：
+
+```text
+Read AGENTS.md and START_HERE.md. Execute U00 only. Use the real pstack mirror; prepare and review it, ask me to approve the exact SHA before installation. Run the local checks. Do not mark U00 complete without evidence. Do not start product implementation until U00 passes.
+```
+
+安裝完成並重啟 Codex 後：
+
+```text
+$poteto-mode
+Read START_HERE.md and run ./dev next. Execute only the first ready Unit using pstack and test-first development. Verify real behavior, record evidence, and stop at the unit's approval gate. Never expand scope or claim unrun tests passed.
+```
+
+## 3. 每個 Unit
+讀相關契約、BDD、ADR；提出最小方案；先寫會失敗的行為測試，再實作、重構、執行驗證；独立 reviewer；提交 evidence 與更新狀態。若需改契約，先提出 ADR 與消費方相容性測試。真機不可用時標記 BLOCKED，不以 mock 代替真機驗收。

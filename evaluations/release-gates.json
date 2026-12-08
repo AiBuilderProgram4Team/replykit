@@ -1,0 +1,23 @@
+{
+  "status": "proposed_unvalidated",
+  "hard": {
+    "unauthorized_transfers": 0,
+    "wrong_recipient_insertions": 0,
+    "automatic_sends": 0,
+    "invalid_output_accepted": 0,
+    "privacy_tests_failed": 0,
+    "unapproved_skill_updates": 0
+  },
+  "targets": {
+    "quick_reply_p95_ms": 4000,
+    "ocr_p95_ms": 1000,
+    "traditional_chinese_cer_max": 0.05,
+    "speaker_accuracy_min": 0.95
+  },
+  "quality": {
+    "human_blind_preference": "better_than_baseline with adequate sample and uncertainty",
+    "skill_regression": "freeze tolerance and slice thresholds before experiment",
+    "outcome_agreement": "define human agreement target before evaluation"
+  },
+  "release": "requires independent review, device evidence, privacy/legal/store review; no mock-only release"
+}

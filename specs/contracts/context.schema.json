@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "conversation_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "draft_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "history_complete": {
+      "const": false
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "speaker": {
+            "enum": [
+              "self",
+              "other",
+              "unknown"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "speaker",
+          "text",
+          "order",
+          "source_ref"
+        ]
+      },
+      "maxItems": 200
+    },
+    "draft": {
+      "type": "string",
+      "maxLength": 8000
+    },
+    "recipient_verified": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "conversation_id",
+    "session_id",
+    "version",
+    "draft_version",
+    "observed_at",
+    "history_complete",
+    "messages",
+    "draft",
+    "recipient_verified"
+  ]
+}

@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "task": {
+      "enum": [
+        "reply",
+        "understand",
+        "review",
+        "coach",
+        "custom"
+      ]
+    },
+    "context": {
+      "$ref": "context.schema.json"
+    },
+    "intent": {
+      "type": "string"
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ]
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "consent_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allow_cloud": {
+          "type": "boolean"
+        },
+        "allow_persistence": {
+          "const": false
+        },
+        "allow_external_tools": {
+          "const": false
+        },
+        "allowed_providers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "consent_version",
+        "allow_cloud",
+        "allow_persistence",
+        "allow_external_tools",
+        "allowed_providers"
+      ]
+    },
+    "relevant_memories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "text",
+          "evidence_refs"
+        ]
+      }
+    },
+    "preferences": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "relationship_observations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "request_id",
+    "expires_at",
+    "task",
+    "context",
+    "intent",
+    "skills",
+    "policy",
+    "relevant_memories",
+    "preferences",
+    "relationship_observations"
+  ]
+}

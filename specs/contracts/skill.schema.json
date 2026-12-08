@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "core_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "selected_context",
+          "scoped_memory",
+          "personal_preferences",
+          "scoped_outcomes"
+        ]
+      }
+    },
+    "strategy": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "rubric_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "parent_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "approved": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "core_hash",
+    "permissions",
+    "strategy",
+    "rubric_id",
+    "parent_version",
+    "approved"
+  ]
+}

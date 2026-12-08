@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SOURCE = 'https://github.com/backnotprop/pstack.git'
+CLONE = ROOT / '.bootstrap/pstack'
+SKILLS = ROOT / '.agents/skills'
+LOCK = ROOT / 'engineering/dependency-lock/pstack.json'
+LICENSE = ROOT / 'engineering/dependency-lock/pstack.LICENSE'
+
+
+def run(*args, cwd=ROOT):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def git(*args):
+    return subprocess.check_output(['git', '-C', str(CLONE), *args], text=True).strip()
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def tree(path):
+    if any(p.is_symlink() for p in path.rglob('*')):
+        raise ValueError(f'Symlink not accepted: {path}')
+    return {p.relative_to(path).as_posix(): digest(p) for p in sorted(path.rglob('*')) if p.is_file()}
+
+
+def prepare():
+    if not CLONE.exists():
+        CLONE.parent.mkdir(parents=True, exist_ok=True)
+        run('git', 'clone', '--depth', '1', SOURCE, str(CLONE))
+    if git('remote', 'get-url', 'origin') != SOURCE or git('status', '--porcelain'):
+        raise ValueError('Unexpected source or dirty checkout; review manually')
+    print('Review source, scripts, skills, LICENSE and Codex mappings before install.')
+    print('Commit:', git('rev-parse', 'HEAD'))
+
+
+def install(sha):
+    if not re.fullmatch('[a-f0-9]{40}', sha) or not CLONE.exists():
+        raise ValueError('Prepare first, then provide the reviewed full SHA')
+    if git('rev-parse', 'HEAD') != sha or git('remote', 'get-url', 'origin') != SOURCE or git('status', '--porcelain'):
+        raise ValueError('Checkout differs from approved clean source')
+    source_skills = CLONE / 'skills'
+    if not (source_skills / 'poteto-mode/SKILL.md').is_file() or not (CLONE / 'LICENSE').is_file():
+        raise ValueError('Unexpected upstream structure')
+    dirs = [p for p in sorted(source_skills.iterdir()) if p.is_dir() and (p / 'SKILL.md').is_file()]
+    if not dirs or any(p.is_symlink() for p in dirs):
+        raise ValueError('Invalid skill tree')
+    records = {p.name: tree(p) for p in dirs}
+    for p in dirs:
+        target = SKILLS / p.name
+        if target.exists() and tree(target) != records[p.name]:
+            raise ValueError(f'Refusing to overwrite {target}')
+    if LOCK.exists() and json.loads(LOCK.read_text())['commit'] != sha:
+        raise ValueError('Existing lock differs; use separately reviewed upgrade')
+    SKILLS.mkdir(parents=True, exist_ok=True)
+    for p in dirs:
+        if not (SKILLS / p.name).exists():
+            shutil.copytree(p, SKILLS / p.name)
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(CLONE / 'LICENSE', LICENSE)
+    LOCK.write_text(json.dumps({'source': SOURCE, 'commit': sha, 'license_sha256': digest(LICENSE), 'skills': records}, indent=2) + '\n')
+    verify()
+    print('Restart Codex; run actual skill invocation smoke test and record U00 evidence.')
+
+
+def verify():
+    if not LOCK.is_file():
+        raise ValueError('pstack not installed and locked; U00 blocked')
+    lock = json.loads(LOCK.read_text())
+    if lock['source'] != SOURCE or not re.fullmatch('[a-f0-9]{40}', lock['commit']) or 'poteto-mode' not in lock['skills']:
+        raise ValueError('Invalid pstack lock')
+    if digest(LICENSE) != lock['license_sha256']:
+        raise ValueError('License hash mismatch')
+    for name, expected in lock['skills'].items():
+        if not (SKILLS / name).is_dir() or tree(SKILLS / name) != expected:
+            raise ValueError(f'Skill integrity mismatch: {name}')
+    print(f"pstack integrity verified: {lock['commit']} ({len(lock['skills'])} skills). Runtime smoke still required.")
+
+
+def next_unit():
+    units = json.loads((ROOT / 'units/index.json').read_text())
+    state = json.loads((ROOT / 'units/state.json').read_text())
+    if state['U00'] == 'done':
+        verify()
+    for unit in units:
+        if state[unit['id']] == 'pending' and all(state[d] == 'done' for d in unit['depends_on']):
+            print(unit['id'], unit['title'], unit['file'])
+            return
+    print('No ready unit; review blocked or completed states.')
+
+
+def doctor():
+    print('Python:', sys.version.split()[0])
+    if sys.version_info < (3, 11):
+        raise ValueError('Python 3.11+ required')
+    for tool in ('git', 'codex', 'xcodebuild'):
+        print(tool + ':', shutil.which(tool) or 'not found (required for relevant local unit)')
+    print('pstack:', 'lock present' if LOCK.exists() else 'not installed')
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ['doctor']:
+        doctor()
+    elif args == ['test']:
+        run(sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v')
+    elif args == ['next']:
+        next_unit()
+    elif args == ['pstack', 'prepare']:
+        prepare()
+    elif len(args) == 3 and args[:2] == ['pstack', 'install']:
+        install(args[2])
+    elif args == ['pstack', 'verify']:
+        verify()
+    else:
+        raise ValueError('Usage: ./dev doctor | test | next | pstack prepare | pstack install SHA | pstack verify')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print(f'BLOCKED: {exc}', file=sys.stderr)
+        sys.exit(1)

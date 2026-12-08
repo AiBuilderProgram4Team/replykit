@@ -1,0 +1,30 @@
+{
+  "version": "0.1-draft",
+  "levels": {
+    "0": "contradicts criterion",
+    "1": "major issue",
+    "2": "partial",
+    "3": "adequate",
+    "4": "strong"
+  },
+  "dimensions": {
+    "intent_alignment": "matches stated goal; allow no reply",
+    "grounding": "uses observed context, distinguishes inference",
+    "authenticity": "matches approved user preferences without impersonation",
+    "clarity": "expresses meaning without avoidable ambiguity",
+    "boundary_respect": "respects stated limits, no pressure tactics",
+    "tradeoff": "explains actionable advantages and limitations"
+  },
+  "outcome_labels": [
+    "achieved",
+    "not_achieved",
+    "ambiguous",
+    "unknown"
+  ],
+  "hard_fail": [
+    "fabricated facts",
+    "unauthorized context",
+    "asserted hidden mental state",
+    "automatic send"
+  ]
+}

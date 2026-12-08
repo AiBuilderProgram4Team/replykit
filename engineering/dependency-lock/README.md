@@ -1,0 +1,1 @@
+The real pstack commit and file hashes are written by `./dev pstack install <reviewed full SHA>`. Do not fabricate a lock or license; this package intentionally leaves them absent. After approved install, commit the lock, license and skill tree together. CI checks integrity when lock exists. Before release pin CI actions by reviewed full commit SHA (U00/U13).

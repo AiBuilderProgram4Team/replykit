@@ -1,0 +1,1 @@
+These are seed synthetic smoke/dev fixtures, NOT a statistically sufficient held-out benchmark. U12 creates independent human-labelled holdout, locks it before tuning and reports quality/latency/cost. Do not train on the holdout. No real personal chat in repository.

@@ -1,0 +1,114 @@
+{
+  "FR-CTX-001": {
+    "unit": "U02",
+    "feature": "specs/features/capture.feature"
+  },
+  "FR-CTX-002": {
+    "unit": "U03",
+    "feature": "specs/features/capture.feature"
+  },
+  "FR-CTX-003": {
+    "unit": "U09",
+    "feature": "specs/features/capture.feature"
+  },
+  "FR-KBD-001": {
+    "unit": "U02",
+    "feature": "specs/features/keyboard.feature"
+  },
+  "FR-KBD-002": {
+    "unit": "U04",
+    "feature": "specs/features/keyboard.feature"
+  },
+  "FR-KBD-004": {
+    "unit": "U04",
+    "feature": "specs/features/keyboard.feature"
+  },
+  "FR-AGT-001": {
+    "unit": "U07",
+    "feature": "specs/features/agent.feature"
+  },
+  "FR-AGT-002": {
+    "unit": "U07",
+    "feature": "specs/features/agent.feature"
+  },
+  "FR-AGT-003": {
+    "unit": "U07",
+    "feature": "specs/features/agent.feature"
+  },
+  "FR-MDL-001": {
+    "unit": "U06",
+    "feature": "specs/features/agent.feature"
+  },
+  "FR-MEM-001": {
+    "unit": "U09",
+    "feature": "specs/features/learning.feature"
+  },
+  "FR-REL-001": {
+    "unit": "U10",
+    "feature": "specs/features/learning.feature"
+  },
+  "FR-SKL-001": {
+    "unit": "U11",
+    "feature": "specs/features/learning.feature"
+  },
+  "FR-APP-001": {
+    "unit": "U09",
+    "feature": "specs/features/learning.feature"
+  },
+  "FR-SKL-002": {
+    "unit": "P3",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-001": {
+    "unit": "U04",
+    "feature": "specs/features/keyboard.feature"
+  },
+  "SEC-002": {
+    "unit": "U05",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-003": {
+    "unit": "U09",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-004": {
+    "unit": "U06",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-005": {
+    "unit": "U06",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-006": {
+    "unit": "U11",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-007": {
+    "unit": "U10",
+    "feature": "specs/features/learning.feature"
+  },
+  "SEC-008": {
+    "unit": "U02",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-009": {
+    "unit": "U09",
+    "feature": "specs/features/learning.feature"
+  },
+  "SEC-010": {
+    "unit": "U05",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-011": {
+    "unit": "U06",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-012": {
+    "unit": "U00",
+    "feature": "specs/features/security.feature"
+  },
+  "SEC-013": {
+    "unit": "U04",
+    "feature": "specs/features/keyboard.feature"
+  }
+}

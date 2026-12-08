@@ -1,0 +1,119 @@
+[
+  {
+    "id": "U00",
+    "title": "Engineering Harness",
+    "depends_on": [],
+    "file": "units/U00.md"
+  },
+  {
+    "id": "U01",
+    "title": "Contracts & security primitives",
+    "depends_on": [
+      "U00"
+    ],
+    "file": "units/U01.md"
+  },
+  {
+    "id": "U02",
+    "title": "iOS capture technical spike",
+    "depends_on": [
+      "U01"
+    ],
+    "file": "units/U02.md"
+  },
+  {
+    "id": "U03",
+    "title": "Local context parser",
+    "depends_on": [
+      "U02"
+    ],
+    "file": "units/U03.md"
+  },
+  {
+    "id": "U04",
+    "title": "Keyboard UX",
+    "depends_on": [
+      "U02",
+      "U03"
+    ],
+    "file": "units/U04.md"
+  },
+  {
+    "id": "U05",
+    "title": "Runtime harness",
+    "depends_on": [
+      "U01"
+    ],
+    "file": "units/U05.md"
+  },
+  {
+    "id": "U06",
+    "title": "Model gateway",
+    "depends_on": [
+      "U05"
+    ],
+    "file": "units/U06.md"
+  },
+  {
+    "id": "U07",
+    "title": "Built-in skills",
+    "depends_on": [
+      "U05"
+    ],
+    "file": "units/U07.md"
+  },
+  {
+    "id": "U08",
+    "title": "Prototype end to end",
+    "depends_on": [
+      "U04",
+      "U06",
+      "U07"
+    ],
+    "file": "units/U08.md"
+  },
+  {
+    "id": "U09",
+    "title": "Local personalization and Session",
+    "depends_on": [
+      "U08"
+    ],
+    "file": "units/U09.md"
+  },
+  {
+    "id": "U10",
+    "title": "Relationship outcome learning",
+    "depends_on": [
+      "U09"
+    ],
+    "file": "units/U10.md"
+  },
+  {
+    "id": "U11",
+    "title": "Evolution harness",
+    "depends_on": [
+      "U09",
+      "U10"
+    ],
+    "file": "units/U11.md"
+  },
+  {
+    "id": "U12",
+    "title": "Evaluation benchmark",
+    "depends_on": [
+      "U08",
+      "U09",
+      "U10",
+      "U11"
+    ],
+    "file": "units/U12.md"
+  },
+  {
+    "id": "U13",
+    "title": "MVP release gate",
+    "depends_on": [
+      "U12"
+    ],
+    "file": "units/U13.md"
+  }
+]

@@ -1,0 +1,2 @@
+# Runtime service (U05–U06)
+Planned FastAPI/Pydantic. No live server or provider calls included. Implement internal schemas first and mocked ports, then verify vendor endpoints, auth, retention and opt-in. Never use product chats during dev. Decision providers can be mock, structured LLM, OpenRouter Jev, TypeSafe or self-hosted AnyJev; no automatic unauthorized fallback. Keep private payload out of logs.

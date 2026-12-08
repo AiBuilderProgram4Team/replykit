@@ -1,0 +1,2 @@
+# Hard invariants
+INV-DATA-001 scope isolation; 002 facts != hypotheses; 003 observed send required; 004 deletion lineage; 005 skill no privilege escalation; 006 stale context denied; 007 no persisted raw frames default. INV-BE-001 sanitized logs; 002 expiry/cancel; 003 schema validation; 004 no unauthorized fallback; 005 tool denial; 006 secrets not embedded; 007 unavailable provider abstain/authorized fallback. Map to SEC IDs and BDD. Tests must fail on violation; cannot override via skill or model. `starter/guards.py` is a narrow reference, not full security kernel.

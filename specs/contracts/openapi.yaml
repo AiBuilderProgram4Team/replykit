@@ -1,0 +1,27 @@
+openapi: 3.1.0
+info:
+  title: Communication Runtime
+  version: 0.1.0
+paths:
+  /v1/execute:
+    post:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: './request.schema.json'}
+      responses:
+        '200':
+          description: Typed result including abstention
+          content:
+            application/json:
+              schema: {$ref: './result.schema.json'}
+        '400': {description: Invalid request}
+        '401': {description: Unauthorized}
+        '403': {description: Policy blocked}
+        '429': {description: Budget or rate limited}
+        '503': {description: Provider unavailable}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
