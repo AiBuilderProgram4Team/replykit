@@ -140,6 +140,19 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, Failure.INVALID_REQUEST)
         self.assertEqual(self.calls, [])
 
+    async def test_unpaired_surrogate_never_dispatches(self):
+        self.request["context"]["messages"][0]["text"] = "\ud800"
+        raw = json.dumps(self.request).encode("utf-8")
+        self.assertEqual(await self.run_request(raw=raw), Failure.INVALID_REQUEST)
+        self.assertEqual(self.calls, [])
+
+    def test_byte_budgets_require_positive_integers(self):
+        for parameter in ("max_request_bytes", "max_response_bytes"):
+            for value in (float("inf"), float("nan"), 1.5, True):
+                with self.subTest(parameter=parameter, value=value):
+                    with self.assertRaises(ValueError):
+                        Budget(**{parameter: value})
+
     async def test_expired_request_never_dispatches(self):
         self.request["expires_at"] = NOW.isoformat()
         self.assertEqual(await self.run_request(), Failure.EXPIRED)

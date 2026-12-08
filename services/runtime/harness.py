@@ -34,9 +34,9 @@ class Budget:
     timeout_seconds: float = 1.0
 
     def __post_init__(self) -> None:
+        byte_caps = (self.max_request_bytes, self.max_response_bytes)
         if (
-            self.max_request_bytes <= 0
-            or self.max_response_bytes <= 0
+            any(type(cap) is not int or cap <= 0 for cap in byte_caps)
             or not math.isfinite(self.timeout_seconds)
             or self.timeout_seconds <= 0
         ):
@@ -76,7 +76,9 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _decode(raw: bytes) -> object:
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+    value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+    json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return value
 
 
 def _read_scope(authorized_scope: Callable[[], Authority | None]) -> Authority | None:
