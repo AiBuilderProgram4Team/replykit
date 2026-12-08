@@ -13,7 +13,7 @@ git init
 ./dev doctor
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --require-hashes --only-binary=:all: -r engineering/dependency-lock/contracts.txt
+python -m pip install --require-hashes --only-binary=:all: -r engineering/dependency-lock/contracts.txt -r engineering/dependency-lock/gateway.txt
 ./dev test
 ./dev pstack prepare
 ```

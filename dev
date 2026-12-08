@@ -113,8 +113,8 @@ def main():
     if args == ['doctor']:
         doctor()
     elif args == ['test']:
-        if any(find_spec(name) is None for name in ('jsonschema', 'referencing', 'yaml', 'rfc3339_validator')):
-            raise ValueError('Install the locked contract test dependencies in a virtual environment as described in README.md')
+        if any(find_spec(name) is None for name in ('jsonschema', 'referencing', 'yaml', 'rfc3339_validator', 'fastapi', 'uvicorn')):
+            raise ValueError('Install the locked test dependencies in a virtual environment as described in README.md')
         run(sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v')
     elif args == ['next']:
         next_unit()
