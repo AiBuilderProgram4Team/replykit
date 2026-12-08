@@ -6,10 +6,11 @@ final class SnapshotStoreTests: XCTestCase {
     private var directory: URL!
     private var store: SnapshotStore!
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private var caches: URL { directory.appendingPathComponent("Library/Caches") }
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
         store = SnapshotStore(container: directory)
     }
 
@@ -25,6 +26,22 @@ final class SnapshotStoreTests: XCTestCase {
         XCTAssertEqual(try store.read(at: now)?.text, "Synthetic: 4 also works.")
     }
 
+    func testStagingUsesTheAppGroupCacheDirectory() throws {
+        try store.stage("Synthetic draft", at: now)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: caches.appendingPathComponent("manual-context.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("manual-context.json").path))
+        XCTAssertEqual(try store.read(at: now)?.text, "Synthetic draft")
+    }
+
+    func testLegacySnapshotIsNotReadAndIsRemovedOnRevoke() throws {
+        let legacy = directory.appendingPathComponent("manual-context.json")
+        let snapshot = ManualSnapshot(text: "Synthetic legacy", createdAt: now)
+        try JSONEncoder().encode(snapshot).write(to: legacy)
+        XCTAssertNil(try store.read(at: now))
+        try store.revoke()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path))
+    }
+
     func testSnapshotExpiresAndDoesNotAppearBeforeItWasCreated() throws {
         try store.stage("Synthetic draft", at: now)
         XCTAssertNil(try store.read(at: now.addingTimeInterval(-1)))
@@ -37,7 +54,7 @@ final class SnapshotStoreTests: XCTestCase {
         try store.revoke()
         try store.revoke()
         XCTAssertNil(try store.read(at: now))
-        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: caches.path).isEmpty)
     }
 
     func testBlankAndOversizedTextDoNotReplaceValidSnapshot() throws {
@@ -50,7 +67,7 @@ final class SnapshotStoreTests: XCTestCase {
     func testInvalidFilesCannotProvideContext() throws {
         try store.stage("Synthetic draft", at: now)
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: nil
+            at: caches, includingPropertiesForKeys: nil
         ).first)
         try Data("malformed".utf8).write(to: file)
         XCTAssertNil(try store.read(at: now))

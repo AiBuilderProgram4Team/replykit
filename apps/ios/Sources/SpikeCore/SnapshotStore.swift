@@ -33,7 +33,8 @@ struct SnapshotStore {
         self.container = container
     }
 
-    private var file: URL { container.appendingPathComponent("manual-context.json") }
+    private var file: URL { container.appendingPathComponent("Library/Caches/manual-context.json") }
+    private var legacyFile: URL { container.appendingPathComponent("manual-context.json") }
 
     static func appGroupStore() -> Self? {
         FileManager.default.containerURL(
@@ -45,11 +46,8 @@ struct SnapshotStore {
         let snapshot = ManualSnapshot(text: text, createdAt: now)
         guard snapshot.containsValidText else { throw StagingError.invalidText }
         let data = try JSONEncoder().encode(snapshot)
+        try removeIfPresent(legacyFile)
         #if os(iOS)
-        var backupsExcluded = URLResourceValues()
-        backupsExcluded.isExcludedFromBackup = true
-        var directory = container
-        try directory.setResourceValues(backupsExcluded)
         try data.write(to: file, options: [.atomic, .completeFileProtection])
         #else
         try data.write(to: file, options: .atomic)
@@ -74,6 +72,11 @@ struct SnapshotStore {
     }
 
     func revoke() throws {
+        try removeIfPresent(file)
+        try removeIfPresent(legacyFile)
+    }
+
+    private func removeIfPresent(_ file: URL) throws {
         do {
             try FileManager.default.removeItem(at: file)
         } catch CocoaError.fileNoSuchFile {
