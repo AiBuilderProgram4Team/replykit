@@ -161,7 +161,7 @@ final class CaptureSessionTests: XCTestCase {
         var session = try makeSession()
         let bytes = Data("synthetic image bytes".utf8)
         var runs = 0
-        let recognize: (Data) throws -> [RecognizedLine] = { _ in
+        let recognize: (Data, ContextParser.ImportRegion) throws -> [RecognizedLine] = { _, _ in
             runs += 1
             return [RecognizedLine(text: "合成片段", bounds: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.1),
                                    confidence: 0.8)]
@@ -191,6 +191,32 @@ final class CaptureSessionTests: XCTestCase {
             bytes, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
         )) { XCTAssertEqual($0 as? CaptureSession.Failure, .inactive) }
         XCTAssertEqual(runs, 2)
+    }
+
+    func testImageOCRCacheKeepsSelectionsSeparate() throws {
+        var session = try makeSession()
+        let bytes = Data("synthetic frame".utf8)
+        var regions: [ContextParser.ImportRegion] = []
+        let recognize: (Data, ContextParser.ImportRegion) throws -> [RecognizedLine] = { _, region in
+            regions.append(region)
+            let text = region == .topHalf ? "Selected" : "Full frame"
+            return [RecognizedLine(text: text, bounds: CGRect(x: 0.1, y: 0.7, width: 0.3, height: 0.1),
+                                   confidence: 0.8)]
+        }
+        let full = try session.recognizeImportedFrame(
+            bytes, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        let top = try session.recognizeImportedFrame(
+            bytes, region: .topHalf, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        let topAgain = try session.recognizeImportedFrame(
+            bytes, region: .topHalf, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(regions, [.wholeImage, .topHalf])
+        XCTAssertEqual(full.messages.map(\.text), ["Full frame"])
+        XCTAssertEqual(top.messages.map(\.text), ["Selected"])
+        XCTAssertEqual(topAgain.messages.map(\.text), ["Selected"])
+        XCTAssertNotEqual(top.messages.first?.id, topAgain.messages.first?.id)
     }
 
     func testCaptureTimestampsAndEvidenceCountAreBounded() throws {

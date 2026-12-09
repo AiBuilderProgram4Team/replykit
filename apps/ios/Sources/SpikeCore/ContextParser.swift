@@ -73,6 +73,12 @@ struct RecognizedLine: Sendable {
 }
 
 enum ContextParser {
+    enum ImportRegion: Hashable, Sendable {
+        case wholeImage
+        case topHalf
+        case bottomHalf
+    }
+
     static let recognitionRevision = VNRecognizeTextRequestRevision3
     static let recognitionLanguages = ["zh-Hant", "en-US"]
     static let maximumImportBytes = 12_000_000
@@ -80,11 +86,13 @@ enum ContextParser {
     private static let minimumConfidence: Float = 0.5
     private static let importedImageTypes = Set([UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier])
 
-    static func scanImportedImage(_ data: Data, frameID: UUID, layout: SpeakerLayout = .unknown) throws -> ContextDraft {
-        try parse(lines: recognizeImportedImage(data), frameID: frameID, layout: layout)
+    static func scanImportedImage(
+        _ data: Data, region: ImportRegion = .wholeImage, frameID: UUID, layout: SpeakerLayout = .unknown
+    ) throws -> ContextDraft {
+        try parse(lines: recognizeImportedImage(data, region: region), frameID: frameID, layout: layout)
     }
 
-    static func recognizeImportedImage(_ data: Data) throws -> [RecognizedLine] {
+    static func recognizeImportedImage(_ data: Data, region: ImportRegion) throws -> [RecognizedLine] {
         guard (1...maximumImportBytes).contains(data.count),
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) == 1,
@@ -100,7 +108,14 @@ enum ContextParser {
                   kCGImageSourceShouldCache: false,
               ] as CFDictionary)
         else { throw ContextParserError.invalidFrame }
-        return try recognize(image: image, region: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let halves = bounds.divided(atDistance: CGFloat(image.height / 2), from: .minYEdge)
+        let crop = switch region {
+        case .wholeImage: bounds
+        case .topHalf: halves.slice
+        case .bottomHalf: halves.remainder
+        }
+        return try recognize(image: image, region: crop)
     }
 
     static func scan(

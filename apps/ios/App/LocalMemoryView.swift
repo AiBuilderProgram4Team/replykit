@@ -37,6 +37,12 @@ struct LocalMemoryView: View {
         let consent: PreferenceConsent
     }
 
+    private struct ForgetRequest {
+        let preferenceID: UUID
+        let evidenceID: UUID
+        let consent: PreferenceConsent
+    }
+
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -57,6 +63,8 @@ struct LocalMemoryView: View {
     @State private var exportRequest: PreferenceExportRequest?
     @State private var exportWrite: Task<Void, Never>?
     @State private var exportSucceeded: Bool?
+    @State private var confirmingForget = false
+    @State private var forgetRequest: ForgetRequest?
 
     private var scope: PreferenceScope? {
         guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
@@ -102,6 +110,7 @@ struct LocalMemoryView: View {
                     if let consent = selectedConsent {
                         LabeledContent("到期時間", value: consent.expiresAt.formatted())
                         Button("關閉並刪除這段對話的記憶", role: .destructive) {
+                            clearForget()
                             clearExport()
                             clearSearch()
                             change { store, consent in try store.revoke(consent) }
@@ -165,15 +174,29 @@ struct LocalMemoryView: View {
         } message: {
             Text("JSON 會包含這段對話的偏好及其依據。檔案不會加密或隨本機記憶刪除。若選擇雲端資料夾，檔案可能依該服務的設定同步。")
         }
+        .alert("移除這項記憶？", isPresented: $confirmingForget, presenting: forgetRequest) { request in
+            Button("取消", role: .cancel, action: clearForget)
+                .accessibilityIdentifier("cancelLocalPreferenceForgetting")
+            Button("只刪除此偏好", role: .destructive) { forget(request, includingEvidence: false) }
+                .accessibilityIdentifier("forgetOnlyLocalPreference")
+            Button("移除依據及相關偏好", role: .destructive) { forget(request, includingEvidence: true) }
+                .accessibilityIdentifier("forgetLocalPreferenceEvidence")
+        } message: { _ in
+            Text("只刪除這項偏好會保留其他使用同一依據的偏好。移除依據也會刪除所有使用它的偏好。")
+        }
         .background {
             if let exportRequest, exportWrite == nil {
                 ExportFolderPicker(request: exportRequest, receive: receiveExportFolder)
                     .id(exportRequest.id)
             }
         }
-        .onDisappear(perform: clearExport)
+        .onDisappear {
+            clearExport()
+            clearForget()
+        }
         .onChange(of: scope) {
             clearExport()
+            clearForget()
             clearEditor()
             clearSearch()
             reload()
@@ -183,6 +206,7 @@ struct LocalMemoryView: View {
                 reload()
             } else {
                 if scenePhase == .background { clearExport() }
+                clearForget()
                 clearEditor()
                 clearSearch()
                 consent = nil
@@ -197,6 +221,7 @@ struct LocalMemoryView: View {
             reload()
             if selectedConsent == nil {
                 clearExport()
+                clearForget()
                 clearEditor()
                 clearSearch()
             }
@@ -289,10 +314,15 @@ struct LocalMemoryView: View {
                         evidence = preference.evidenceNote
                     }
                     .accessibilityIdentifier("editLocalMemoryEvidence")
-                    Button("刪除這項偏好及理由", role: .destructive) {
-                        change { store, consent in try store.deleteEvidence(preference.evidenceID, for: consent) }
-                        clearEditor()
+                    Button("移除這項記憶…", role: .destructive) {
+                        guard let consent = selectedConsent else { return }
+                        editingField = nil
+                        forgetRequest = ForgetRequest(
+                            preferenceID: preference.id, evidenceID: preference.evidenceID, consent: consent
+                        )
+                        confirmingForget = true
                     }
+                    .accessibilityIdentifier("forgetLocalPreference")
                 }
             }
         }
@@ -321,6 +351,7 @@ struct LocalMemoryView: View {
 
     private func reset() {
         clearExport()
+        clearForget()
         do {
             try LocalMemoryPersistence.reset()
         } catch {
@@ -408,6 +439,24 @@ struct LocalMemoryView: View {
     private func clearSearch() {
         searchText = ""
         submittedQuery = ""
+    }
+
+    private func forget(_ request: ForgetRequest, includingEvidence: Bool) {
+        clearForget()
+        guard request.consent == selectedConsent, Date() < request.consent.expiresAt else { return }
+        change { store, consent in
+            if includingEvidence {
+                try store.deleteEvidence(request.evidenceID, for: consent)
+            } else {
+                try store.deletePreference(request.preferenceID, for: consent)
+            }
+        }
+        clearEditor()
+    }
+
+    private func clearForget() {
+        confirmingForget = false
+        forgetRequest = nil
     }
 
     private func chooseExportFolder() {

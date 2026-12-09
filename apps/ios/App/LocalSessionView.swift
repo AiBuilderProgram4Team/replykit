@@ -21,6 +21,7 @@ struct LocalSessionView: View {
         let id = UUID()
         let sessionID: UUID
         let version: Int
+        let region: ContextParser.ImportRegion
     }
 
     private struct ImageRead: Identifiable {
@@ -50,6 +51,7 @@ struct LocalSessionView: View {
     @State private var current: CaptureSession.View?
     @State private var sessionScope: PreferenceScope?
     @State private var outcomeReview: OutcomeReviewSource?
+    @State private var imageRegion: ContextParser.ImportRegion = .wholeImage
     @State private var imageTicket: ImageTicket?
     @State private var imageRead: ImageRead?
     @State private var imagePreview: ImagePreview?
@@ -80,6 +82,13 @@ struct LocalSessionView: View {
                     Button(overlap == .separate ? "新增對話段落" : "確認重疊並加入", action: append)
                         .accessibilityIdentifier("addSessionSegment")
                         .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Picker("截圖辨識範圍", selection: $imageRegion) {
+                        Text("整張").tag(ContextParser.ImportRegion.wholeImage)
+                        Text("上半部").tag(ContextParser.ImportRegion.topHalf)
+                        Text("下半部").tag(ContextParser.ImportRegion.bottomHalf)
+                    }
+                    .accessibilityIdentifier("sessionImageRegion")
+                    .disabled(imageRead != nil)
                     Button("選擇對話截圖", action: chooseImage)
                         .accessibilityIdentifier("chooseSessionImage")
                         .disabled(imageRead != nil)
@@ -196,7 +205,7 @@ struct LocalSessionView: View {
         guard imageTicket == nil, sessionScope == nil || sessionScope == selectedScope,
               refresh(at: Date()), let session
         else { return }
-        imageTicket = ImageTicket(sessionID: session.id, version: session.version)
+        imageTicket = ImageTicket(sessionID: session.id, version: session.version, region: imageRegion)
         status = ""
     }
 
@@ -233,7 +242,7 @@ struct LocalSessionView: View {
             try Task.checkCancellation()
             let observedAt = Date()
             let draft = try copy.recognizeImportedFrame(
-                bytes, frameID: read.id, expectedVersion: read.ticket.version, at: observedAt
+                bytes, region: read.ticket.region, frameID: read.id, expectedVersion: read.ticket.version, at: observedAt
             )
             try Task.checkCancellation()
             guard copy.view(at: Date()) != nil else { throw CaptureSession.Failure.inactive }
@@ -249,7 +258,7 @@ struct LocalSessionView: View {
                   matchingSession(read.ticket, at: Date()) != nil
             else { return }
             guard !draft.messages.isEmpty else {
-                status = "這張截圖沒有辨識出文字。"
+                status = "在所選範圍內沒有辨識出文字。"
                 return
             }
             let selection = try draft.confirmWithCoverage(
@@ -380,6 +389,7 @@ struct LocalSessionView: View {
 
     private func stop() {
         clearImageImport()
+        imageRegion = .wholeImage
         session = nil
         sessionScope = nil
         outcomeReview = nil

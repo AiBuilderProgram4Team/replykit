@@ -177,6 +177,32 @@ final class ContextParserTests: XCTestCase {
         XCTAssertEqual(draft.messages.map(\.speaker), [.unknown, .unknown])
     }
 
+    func testImportedImageRegionRestrictsVisionAndKeepsFullFrameCoordinates() throws {
+        let image = try SyntheticFrame.render(lines: [
+            .init("Top message", speaker: .other, y: 750),
+            .init("Bottom message", speaker: .me, y: 240),
+        ])
+        let data = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(
+            data, UTType.png.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(writer, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let bytes = data as Data
+        let full = try ContextParser.scanImportedImage(bytes, frameID: frameID)
+        let top = try ContextParser.scanImportedImage(bytes, region: .topHalf, frameID: frameID)
+        let bottom = try ContextParser.scanImportedImage(bytes, region: .bottomHalf, frameID: frameID)
+
+        XCTAssertEqual(full.messages.map(\.text), ["Top message", "Bottom message"])
+        XCTAssertEqual(top.messages.map(\.text), ["Top message"])
+        XCTAssertEqual(bottom.messages.map(\.text), ["Bottom message"])
+        let topLine = try XCTUnwrap(top.messages.first)
+        let bottomLine = try XCTUnwrap(bottom.messages.first)
+        XCTAssertGreaterThan(topLine.bounds.minY, 0.5)
+        XCTAssertLessThan(bottomLine.bounds.maxY, 0.5)
+        XCTAssertEqual(bottomLine.speaker, .unknown)
+    }
+
     private func line(_ text: String, x: CGFloat, y: CGFloat, confidence: Float = 0.98) -> RecognizedLine {
         RecognizedLine(text: text, bounds: CGRect(x: x, y: y, width: 0.16, height: 0.06), confidence: confidence)
     }

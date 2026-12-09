@@ -77,11 +77,13 @@ On a Debug iPhone build, stage a synthetic question and tap **擬回覆** in **�
 
 **對話整理** keeps manually selected lines in memory for up to five minutes. New segments stay separate until you confirm and match an older or newer overlap. Tap a line to correct its text or speaker. Stopping the session discards it.
 
-In a Session, **匯入截圖** opens the system Files picker for a PNG, JPEG or HEIC file. ReplyKit reads only that file and runs OCR locally. Review the uncertainty labels and select **另存一段** to keep its text or **取消** to discard the preview. The displayed coverage ends at the selected segment.
+In a Session, choose **截圖辨識範圍**, then open the system Files picker for a PNG, JPEG or HEIC file. ReplyKit runs OCR locally on the chosen whole image or half. Review the uncertainty labels and select **另存一段** to keep its text or **取消** to discard the preview. The displayed coverage ends at the selected segment.
 
 In **本機記憶**, search the selected conversation's preferences and their evidence. **更正這項偏好的依據** previews an edit. Confirming retires the former evidence and preferences derived from it, then saves the one preference confirmed in the dialog with its original expiry.
 
 **匯出這段對話的偏好** asks for confirmation and a Files destination. The JSON contains current preferences and evidence for that conversation. Choose **On My iPhone** to keep the copy local. Exported copies have their own lifecycle outside ReplyKit.
+
+**移除這項記憶…** lets you remove one preference or its evidence and all dependent preferences. The same evidence remains available to other preferences after a single preference is removed.
 
 ## Release bundle verification
 

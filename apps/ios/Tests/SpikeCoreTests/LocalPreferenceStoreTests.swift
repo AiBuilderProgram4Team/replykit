@@ -205,6 +205,29 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertEqual((output["preferences"] as? [Any])?.count, 0)
     }
 
+    func testForgettingOnePreferenceKeepsSharedEvidenceUntilTheLastReference() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let evidence = try store.addEvidence("Synthetic shared timing", for: consent, until: end, at: now)
+        let retired = try store.savePreference("Synthetic weekday messaging", evidenceID: evidence,
+                                              for: consent, until: end, at: now)
+        let retained = try store.savePreference("Synthetic weekend messaging", evidenceID: evidence,
+                                               for: consent, until: end, at: now)
+        try store.deletePreference(retired, for: consent)
+
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        XCTAssertEqual(try reopened.retrievePreferences(matching: "weekday", for: consent, at: now).count, 0)
+        XCTAssertEqual(try reopened.retrievePreferences(matching: "shared timing", for: consent, at: now)
+            .map(\.preference.id), [retained])
+        let data = try reopened.withPreferenceExport(for: consent, clock: { now }) { $0 }
+        let output = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let preferences = try XCTUnwrap(output["preferences"] as? [[String: Any]])
+        XCTAssertEqual(preferences.compactMap { $0["id"] as? String }, [retained.uuidString])
+
+        try reopened.deletePreference(retained, for: consent)
+        XCTAssertEqual(try scalar("SELECT count(*) FROM evidence"), 0)
+    }
+
     func testCorrectingEvidenceAtomicallyInvalidatesDerivedPreferences() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let consent = try store.optIn(for: scope, until: end, at: now)

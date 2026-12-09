@@ -70,7 +70,9 @@ struct CaptureSession: Sendable {
     let expiresAt: Date
     private(set) var version = 0
     private var segments: [Segment]? = []
-    private var lastRecognition: (digest: SHA256.Digest, lines: [RecognizedLine], observedAt: Date)?
+    private var lastRecognition: (
+        digest: SHA256.Digest, region: ContextParser.ImportRegion, lines: [RecognizedLine], observedAt: Date
+    )?
 
     init(conversationID: UUID, id: UUID = UUID(), startedAt: Date, expiresAt: Date) throws {
         let duration = expiresAt.timeIntervalSince(startedAt)
@@ -133,16 +135,17 @@ struct CaptureSession: Sendable {
     }
 
     mutating func recognizeImportedFrame(
-        _ bytes: Data, frameID: UUID, expectedVersion: Int, at now: Date,
-        recognize: (Data) throws -> [RecognizedLine] = ContextParser.recognizeImportedImage
+        _ bytes: Data, region: ContextParser.ImportRegion = .wholeImage, frameID: UUID, expectedVersion: Int, at now: Date,
+        recognize: (Data, ContextParser.ImportRegion) throws -> [RecognizedLine] = ContextParser.recognizeImportedImage
     ) throws -> ContextDraft {
         guard activeSegments(at: now) != nil else { throw Failure.inactive }
         guard expectedVersion == version else { throw Failure.staleVersion }
         guard (1...ContextParser.maximumImportBytes).contains(bytes.count) else { throw Failure.invalidObservation }
         let digest = SHA256.hash(data: bytes)
-        let lines = try lastRecognition.flatMap { $0.digest == digest ? $0.lines : nil } ?? recognize(bytes)
+        let cached = lastRecognition.flatMap { $0.digest == digest && $0.region == region ? $0.lines : nil }
+        let lines = try cached ?? recognize(bytes, region)
         let draft = try ContextParser.parse(lines: lines, frameID: frameID)
-        lastRecognition = (digest, lines, now)
+        lastRecognition = (digest, region, lines, now)
         return draft
     }
 

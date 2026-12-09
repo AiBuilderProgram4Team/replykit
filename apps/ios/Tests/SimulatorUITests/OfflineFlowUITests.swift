@@ -184,6 +184,41 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["localPreferenceExportComplete"].waitForExistence(timeout: 8))
     }
 
+    func testLocalMemoryForgettingWaitsForExplicitChoice() {
+        let app = XCUIApplication()
+        app.launch()
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        app.buttons["enableLocalMemory"].tap()
+
+        let value = app.textFields["preferenceValue"]
+        scrollTo(value, in: app, upwards: true)
+        value.tap()
+        value.typeText("SYNTHETIC removable preference")
+        let evidence = app.textFields["preferenceEvidence"]
+        evidence.tap()
+        evidence.typeText("SYNTHETIC removable source\n")
+        let saved = app.staticTexts["SYNTHETIC removable preference"]
+        scrollTo(saved, in: app, upwards: true)
+
+        let forget = app.buttons["forgetLocalPreference"]
+        scrollTo(forget, in: app, upwards: true)
+        forget.tap()
+        let alert = app.alerts["移除這項記憶？"]
+        let cancel = alert.buttons["cancelLocalPreferenceForgetting"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(saved.exists)
+        forget.tap()
+        let onlyPreference = alert.buttons["forgetOnlyLocalPreference"].firstMatch
+        XCTAssertTrue(onlyPreference.waitForExistence(timeout: 5))
+        onlyPreference.tap()
+        XCTAssertFalse(saved.exists)
+        XCTAssertFalse(app.staticTexts["SYNTHETIC removable source"].exists)
+    }
+
     func testLocalSessionKeepsUnconfirmedRepeatedLines() {
         let app = XCUIApplication()
         app.launch()
@@ -220,18 +255,24 @@ final class OfflineFlowUITests: XCTestCase {
         scrollTo(session, in: app, upwards: true)
         session.tap()
         app.buttons["startLocalSession"].tap()
+        let region = app.descendants(matching: .any)["sessionImageRegion"].firstMatch
+        scrollTo(region, in: app, upwards: false)
+        region.tap()
+        app.buttons["上半部"].firstMatch.tap()
         chooseSyntheticSessionImage(in: app)
 
         let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists)
+        XCTAssertTrue(preview.waitForExistence(timeout: 10), "OCR preview must appear")
+        XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists, "The selected half must retain the upper message")
+        XCTAssertFalse(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
         app.buttons["appendSessionImage"].tap()
-        XCTAssertTrue(app.staticTexts["sessionSegment0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].waitForExistence(timeout: 5), "Append must create segment zero")
         XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists)
+        XCTAssertFalse(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
 
         chooseSyntheticSessionImage(in: app)
-        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertTrue(preview.waitForExistence(timeout: 10), "OCR preview must reappear on a new import")
         app.buttons["cancelSessionImage"].tap()
         XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)

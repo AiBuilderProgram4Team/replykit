@@ -12,7 +12,11 @@ struct SyntheticHost: App {
                 UIColor.white.setFill()
                 canvas.fill(CGRect(origin: .zero, size: size))
                 ("SYNTHETIC FILE TEST" as NSString).draw(
-                    at: CGPoint(x: 40, y: 110),
+                    at: CGPoint(x: 40, y: 35),
+                    withAttributes: [.font: UIFont.boldSystemFont(ofSize: 35), .foregroundColor: UIColor.black]
+                )
+                ("SYNTHETIC HIDDEN BOTTOM" as NSString).draw(
+                    at: CGPoint(x: 40, y: 180),
                     withAttributes: [.font: UIFont.boldSystemFont(ofSize: 35), .foregroundColor: UIColor.black]
                 )
             }
