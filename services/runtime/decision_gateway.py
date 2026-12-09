@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from hashlib import sha256
+from threading import Lock
 from typing import Any
 
 from services.runtime.anyjev import (
@@ -53,6 +54,19 @@ class ChoiceRoute:
         return frozenset({DecisionOperation.CHOICE})
 
 
+class _DispatchAdmission:
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._reserved = False
+
+    def reserve(self) -> bool:
+        with self._lock:
+            if self._reserved:
+                return False
+            self._reserved = True
+            return True
+
+
 @dataclass(frozen=True)
 class DecisionLease:
     authority: Authority
@@ -60,6 +74,7 @@ class DecisionLease:
     request_sha256: str
     budget: Budget = Budget()
     synthetic_approved: bool = False
+    admission: _DispatchAdmission = field(default_factory=_DispatchAdmission, kw_only=True, repr=False)
 
 
 def anyjev_choice_route(experiment: AnyJevExperiment) -> ChoiceRoute:
@@ -188,6 +203,8 @@ async def execute_decision(
     async def invoke() -> dict[str, Any]:
         if denial := gate():
             return denial
+        if not lease.admission.reserve():
+            return _result(pin, "blocked", "decision_budget_exhausted")
         return _bounded_choice(await route._dispatch(request), options, pin, lease.budget.max_response_bytes)
 
     task = asyncio.create_task(invoke())

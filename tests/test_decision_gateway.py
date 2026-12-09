@@ -77,6 +77,28 @@ class DecisionGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((result["status"], result["limitations"]), ("abstain", ["unsupported_decision"]))
         self.transport.assert_not_awaited()
 
+    async def test_one_lease_can_reserve_only_one_concurrent_or_retried_dispatch(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def waits(path, payload):
+            started.set()
+            await release.wait()
+            return {"answer": "clarify", "index": 1, "probs": {"respond": 0.1, "clarify": 0.9}}
+
+        self.transport.side_effect = waits
+        first = asyncio.create_task(self.decide())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        try:
+            competing = await asyncio.wait_for(self.decide(), timeout=0.1)
+        finally:
+            release.set()
+            original = await first
+        self.assertEqual(original["status"], "ok")
+        self.assertEqual((competing["status"], competing["limitations"]), ("blocked", ["decision_budget_exhausted"]))
+        self.lease = replace(self.lease)
+        self.assertEqual((await self.decide())["limitations"], ["decision_budget_exhausted"])
+        self.transport.assert_awaited_once()
+
     async def test_exact_lease_pins_authorized_input_route_owner_and_privacy(self):
         wrong_revision = replace(self.route, pin=replace(self.route.pin, model_revision="new-model"))
         wrong_endpoint = replace(self.route, pin=replace(self.route.pin, endpoint="/elsewhere"))
@@ -105,6 +127,7 @@ class DecisionGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.lease = None
             return {"answer": "clarify", "index": 1, "probs": {"respond": 0.1, "clarify": 0.9}}
 
+        self.lease = self.grant(REQUEST)
         self.transport.side_effect = revoked_during_dispatch
         result = await self.decide()
         self.assertEqual((result["status"], result["answer"], result["distribution"]), ("blocked", None, {}))
