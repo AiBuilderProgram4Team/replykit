@@ -175,6 +175,32 @@ def verify_skill_package(
 ) -> VerifiedSkillPackage:
     try:
         files = _read_package(directory)
+    except SkillPackageRejected:
+        raise
+    except (OSError, ValueError):
+        raise SkillPackageRejected("invalid skill package data") from None
+    return verify_skill_package_bytes(
+        directory.name, files, allowed_permissions=allowed_permissions,
+        previous=previous, known_dependencies=known_dependencies,
+    )
+
+
+def verify_skill_package_bytes(
+    name: str,
+    documents: Mapping[str, bytes],
+    *,
+    allowed_permissions: frozenset[str] = _DEFAULT_PERMISSIONS,
+    previous: VerifiedSkillPackage | None = None,
+    known_dependencies: Mapping[str, VerifiedSkillPackage] | None = None,
+) -> VerifiedSkillPackage:
+    try:
+        if not isinstance(documents, Mapping) or len(documents) > len(_KNOWN_FILES):
+            raise SkillPackageRejected("invalid package document mapping")
+        files = dict(documents)
+        if not _REQUIRED <= files.keys() <= _KNOWN_FILES:
+            raise SkillPackageRejected("unrecognized or missing package file")
+        if any(type(content) is not bytes or not content or len(content) > _FILE_LIMIT for content in files.values()):
+            raise SkillPackageRejected("empty, oversized or non-byte package file")
         record = _package_contract(files)
         manifest = record["manifest"]
         metadata = record["frontmatter"]
@@ -182,7 +208,7 @@ def verify_skill_package(
         integrity = {name: sha256(raw).hexdigest() for name, raw in files.items() if name != "manifest.yaml"}
         if manifest["integrity"] != integrity:
             raise SkillPackageRejected("package integrity mismatch")
-        if manifest["name"] != metadata["name"] or directory.name != manifest["name"]:
+        if manifest["name"] != metadata["name"] or name != manifest["name"]:
             raise SkillPackageRejected("package identity mismatch")
         license = metadata.get("license", provenance["license"])
         if license != provenance["license"] and (license != "LICENSE" or license not in files):

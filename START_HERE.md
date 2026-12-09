@@ -29,3 +29,5 @@ Read START_HERE.md and run ./dev next. Execute one ready Unit at a time using ps
 讀相關契約、BDD、ADR；提出最小方案；先寫會失敗的行為測試，再實作、重構、執行驗證；由獨立 reviewer 審查；提交 evidence 與更新狀態。若需改契約，先提出 ADR 與消費方相容性測試。iOS 開發先用 Simulator 跑合成資料流程，依 [驗證準則](engineering/verification.md) 集中執行必要的真機測試。分別記錄 Simulator 和真機結果，缺少必要真機證據時保留對應關卡的阻礙。
 
 U13 是 MVP 里程碑。依賴已滿足的 U14–U43 可在 MVP 發版等待期間繼續開發。正式對外驗收依 U43。
+
+已驗證且可獨立交接的工作段落提交本機後，依專案擁有者授權推送到 `origin/master` 並核對遠端 commit。

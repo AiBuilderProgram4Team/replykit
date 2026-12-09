@@ -1,0 +1,258 @@
+import json
+import os
+import shutil
+import subprocess
+import unittest
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from services.runtime.skill_exchange import ImportPermit, SharePermit, SkillExchangeRejected, SkillQuarantine
+from services.runtime.skill_git_source import GitImportPermit, GitSkillSourceRejected, read_git_skill
+from services.runtime.skill_package import verify_skill_package
+
+
+class GitSkillSourceTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.repo = self.root / "synthetic-repository"
+        self.repo.mkdir()
+        self.scope = uuid4()
+        self.git("init", "-q")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "user.name", "Synthetic fixture")
+        self.folder = self.repo / "exchange" / "safe-reply"
+        self.folder.mkdir(parents=True)
+        self.make_package()
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *args],
+            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ).stdout.decode().strip()
+
+    def make_package(self, *, version="1.0.0", body=b"Provide two synthetic examples.",
+                     permissions=frozenset({"selected_context"}), dependencies=()):
+        name = self.folder.name
+        skill = f"---\nname: {name}\ndescription: A synthetic fixture.\n---\n".encode() + body + b"\n"
+        (self.folder / "SKILL.md").write_bytes(skill)
+        (self.folder / "manifest.yaml").write_text(json.dumps({
+            "format": "replykit-skill/v1",
+            "name": name,
+            "version": version,
+            "runtime": "replykit-runtime/v1",
+            "permissions": sorted(permissions),
+            "context_requirements": ["selected_context"],
+            "capabilities": ["reply"],
+            "dependencies": [
+                {"name": pin.name, "version": pin.version, "digest": pin.digest}
+                for pin in dependencies
+            ],
+            "provenance": {"source": "https://example.invalid/synthetic", "revision": "a" * 40, "license": "MIT"},
+            "integrity": {"SKILL.md": sha256(skill).hexdigest()},
+        }), encoding="utf-8")
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "synthetic commit")
+        return self.git("rev-parse", "HEAD")
+
+    def permit(self, *, commit=None, permissions=frozenset({"selected_context"}), known_dependencies=None):
+        if commit is None:
+            commit = self.commit()
+        pin = verify_skill_package(self.folder, allowed_permissions=permissions,
+                                   known_dependencies=known_dependencies).pin
+        return GitImportPermit(
+            repository=self.repo,
+            commit=commit,
+            package_path="exchange/safe-reply",
+            approval=ImportPermit(self.scope, pin, permissions),
+        )
+
+    def test_reads_only_pinned_package_after_head_changes_without_git_execution(self):
+        side_data = self.repo / "unrelated-synthetic"
+        side_data.write_text("SENTINEL_UNSELECTED_PRIVATE_DATA", encoding="utf-8")
+        reviewed = self.permit()
+        self.make_package(version="2.0.0", body=b"Synthetic HEAD changed.")
+        latest = self.commit()
+        self.assertNotEqual(reviewed.commit, latest)
+
+        marker = self.root / "synthetic-hook-ran"
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f'#!/bin/sh\nprintf "synthetic" > "{marker}"\n', encoding="utf-8")
+        hook.chmod(0o700)
+        self.git("config", "core.fsmonitor", str(hook))
+        with patch("subprocess.Popen", side_effect=AssertionError("Git commands must not run during import")):
+            snapshot = read_git_skill(reviewed, scope=self.scope)
+        self.assertFalse(marker.exists())
+        self.assertEqual(snapshot.commit, reviewed.commit)
+        self.assertEqual(snapshot.package.pin, reviewed.approval.pin)
+        self.assertIn(b"Provide two synthetic examples.", dict(snapshot.package.documents)["SKILL.md"])
+        self.assertNotIn(b"SENTINEL_UNSELECTED_PRIVATE_DATA", b"".join(dict(snapshot.package.documents).values()))
+        self.assertNotIn(str(self.repo), repr(snapshot))
+        self.assertEqual(self.git("rev-parse", "HEAD"), latest)
+
+    def test_rejects_unpinned_commit_noncanonical_path_and_other_scope_before_reading(self):
+        reviewed = self.permit()
+        for value in ("HEAD", "main", "refs/heads/main", reviewed.commit[:12], reviewed.commit + "^"):
+            with self.subTest(value=value), self.assertRaises(GitSkillSourceRejected):
+                read_git_skill(replace(reviewed, commit=value), scope=self.scope)
+        for value in ("../safe-reply", "./exchange/safe-reply", "exchange//safe-reply",
+                      "exchange/../safe-reply", "/exchange/safe-reply", "exchange/safe-reply/"):
+            with self.subTest(value=value), self.assertRaises(GitSkillSourceRejected):
+                read_git_skill(replace(reviewed, package_path=value), scope=self.scope)
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(reviewed, scope=uuid4())
+
+    def test_rejects_unknown_files_exec_symlinks_and_gitlink_in_selected_tree(self):
+        reviewed = self.permit()
+        synthetic_link = self.folder / "CHANGELOG.md"
+        synthetic_link.symlink_to(self.repo / "unrelated-synthetic-data")
+        symlink_commit = self.commit()
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(replace(reviewed, commit=symlink_commit), scope=self.scope)
+        synthetic_link.unlink()
+
+        unknown = self.folder / "unreviewed.txt"
+        unknown.write_bytes(b"synthetic unreviewed contents")
+        unknown_commit = self.commit()
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(replace(reviewed, commit=unknown_commit), scope=self.scope)
+        unknown.unlink()
+
+        skill = self.folder / "SKILL.md"
+        skill.chmod(0o755)
+        executable_commit = self.commit()
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(replace(reviewed, commit=executable_commit), scope=self.scope)
+        skill.chmod(0o644)
+
+        self.git("add", "-A")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{reviewed.commit},exchange/safe-reply/embedded")
+        self.git("commit", "-qm", "synthetic gitlink")
+        gitlink_commit = self.git("rev-parse", "HEAD")
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(replace(reviewed, commit=gitlink_commit), scope=self.scope)
+
+    def test_rejects_repository_and_loose_object_symlink_escape(self):
+        reviewed = self.permit()
+        alias = self.root / "symlinked-repository"
+        alias.symlink_to(self.repo, target_is_directory=True)
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(replace(reviewed, repository=alias), scope=self.scope)
+        target = self.repo / ".git" / "objects" / reviewed.commit[:2] / reviewed.commit[2:]
+        outside = self.root / "synthetic-outside-object"
+        shutil.move(target, outside)
+        target.symlink_to(outside)
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(reviewed, scope=self.scope)
+
+    def test_cannot_read_oversized_blob_or_accept_different_package_pin(self):
+        reviewed = self.permit()
+        self.make_package(version="2.0.0", body=b"A" * 16_385)
+        oversized = self.commit()
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(replace(reviewed, commit=oversized), scope=self.scope)
+        self.make_package(version="3.0.0", body=b"Synthetic version with a different pin.")
+        changed = self.commit()
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(replace(reviewed, commit=changed), scope=self.scope)
+
+    def test_rejects_valid_loose_bytes_stored_under_the_wrong_blob_identity(self):
+        reviewed = self.permit()
+        pin = self.git("rev-parse", f"{reviewed.commit}:exchange/safe-reply/SKILL.md")
+        unrelated = self.repo / "synthetic-unrelated.txt"
+        unrelated.write_bytes(b"Different synthetic blob under the old object path.")
+        replacement = self.git("hash-object", "-w", str(unrelated))
+        objects = self.repo / ".git" / "objects"
+        target = objects / pin[:2] / pin[2:]
+        target.chmod(0o600)
+        target.write_bytes((objects / replacement[:2] / replacement[2:]).read_bytes())
+        with self.assertRaisesRegex(GitSkillSourceRejected, "pinned identity"):
+            read_git_skill(reviewed, scope=self.scope)
+
+    def test_reads_pinned_sha256_repository(self):
+        self.repo = self.root / "synthetic-sha256"
+        self.repo.mkdir()
+        self.git("init", "-q", "--object-format=sha256")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "user.name", "Synthetic fixture")
+        self.folder = self.repo / "exchange" / "safe-reply"
+        self.folder.mkdir(parents=True)
+        self.make_package()
+        reviewed = self.permit()
+        self.assertEqual(len(reviewed.commit), 64)
+        self.assertEqual(read_git_skill(reviewed, scope=self.scope).package.pin, reviewed.approval.pin)
+
+    def test_packed_object_fails_closed_without_loading_repository_config(self):
+        reviewed = self.permit()
+        self.git("gc", "--prune=now")
+        with self.assertRaisesRegex(GitSkillSourceRejected, "not available as a loose object"):
+            read_git_skill(reviewed, scope=self.scope)
+
+    def test_quarantine_stages_pinned_bytes_and_rejects_wrong_scope_before_git_io(self):
+        approved = self.permit()
+        self.make_package(version="2.0.0", body=b"Synthetic working tree changed.")
+        self.commit()
+        quarantine = SkillQuarantine(self.scope)
+        other_scope = replace(approved, approval=replace(approved.approval, scope=uuid4()))
+        with patch("services.runtime.skill_git_source._open_objects", side_effect=AssertionError("unapproved Git read")):
+            with self.assertRaisesRegex(SkillExchangeRejected, "scope mismatch"):
+                quarantine.stage_git(other_scope)
+        with patch("subprocess.Popen", side_effect=AssertionError("staging must not execute Git")):
+            staged = quarantine.stage_git(approved)
+        self.assertEqual(staged.package.pin, approved.approval.pin)
+        self.assertEqual(staged.git_commit, approved.commit)
+        self.assertIn(b"Provide two synthetic examples.", dict(staged.package.documents)["SKILL.md"])
+        self.assertEqual(quarantine.current("safe-reply", scope=self.scope), staged)
+        self.make_package()
+        restaged = quarantine.stage_local(self.folder, approved.approval)
+        self.assertEqual(restaged.git_commit, approved.commit)
+
+    def test_git_stage_uses_current_dependency_selection(self):
+        original = self.folder
+        self.folder = self.root / "pinned-base"
+        self.folder.mkdir()
+        dependency_folder = self.folder
+        self.make_package()
+        dependency = verify_skill_package(dependency_folder)
+        self.folder = original
+        self.make_package(dependencies=[dependency.pin])
+        approved = self.permit(known_dependencies={"pinned-base": dependency})
+        quarantine = SkillQuarantine(self.scope)
+
+        with self.assertRaises(SkillExchangeRejected):
+            quarantine.stage_git(approved)
+        self.assertIsNone(quarantine.current("safe-reply", scope=self.scope))
+        quarantine.stage_local(dependency_folder, ImportPermit(self.scope, dependency.pin, dependency.permissions))
+        staged = quarantine.stage_git(approved)
+        self.assertEqual(staged.package.dependencies, (dependency.pin,))
+
+    def test_git_update_matches_local_permissions_restore_and_share_invalidation(self):
+        initial = self.permit()
+        quarantine = SkillQuarantine(self.scope)
+        first = quarantine.stage_git(initial)
+        review = quarantine.prepare_share(initial.approval, name="synthetic-shared", version="1.0.0")
+        share = SharePermit(self.scope, first.package.pin, review.digest, review.review_id)
+
+        elevated = frozenset({"selected_context", "scoped_memory"})
+        self.make_package(version="2.0.0", permissions=elevated)
+        with self.assertRaises(SkillExchangeRejected):
+            quarantine.stage_git(self.permit(permissions=elevated))
+        self.assertEqual(quarantine.current("safe-reply", scope=self.scope), first)
+        self.assertTrue(quarantine.review_share(review, scope=self.scope))
+
+        self.make_package(version="3.0.0")
+        second = quarantine.stage_git(self.permit())
+        with self.assertRaisesRegex(SkillExchangeRejected, "no longer current"):
+            quarantine.export(review, share)
+        with self.assertRaisesRegex(SkillExchangeRejected, "explicit restore"):
+            quarantine.stage_git(initial)
+        self.assertEqual(quarantine.current("safe-reply", scope=self.scope), second)
+        self.assertEqual(quarantine.restore(initial.approval), first)
