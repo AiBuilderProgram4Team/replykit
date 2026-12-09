@@ -1,0 +1,26 @@
+# Offline Simulator verification
+
+2026-12-09. Candidate `d7d6b72` on macOS 26.5, Xcode 26.6 (`17F113`) and iOS Simulator 26.5 (`23F77`). All app inputs were synthetic.
+
+## Build and core checks
+
+- **PASS.** `./dev doctor` found Python, Git, Codex, Xcode and the pstack lock. `./dev pstack verify` matched the approved 60-skill pstack tree at `16c0dd4f8ba0b3a56e73216298948df6950f2d55`. `./dev test` passed 120 Python checks. `swift test --package-path apps/ios` passed 50 Swift checks on macOS.
+- **PASS.** The unmodified Swift package passed 50 checks with zero failures or skips on an iPhone 13 Pro Simulator. Copy `apps/ios/Package.swift`, `Sources` and `Tests/SpikeCoreTests` into a temporary package directory without the app Xcode project. From there, run `xcodebuild -scheme CommunicationSpike-Package -destination 'platform=iOS Simulator,id=<simulator-udid>' -parallel-testing-enabled NO test`. Vision scanned three in-memory synthetic frames in the Simulator. The scan observed all 12 expected lines. Speaker labels matched 12/12 and transcription had 3 edits over 122 reference characters.
+- **PASS.** `xcodebuild -project apps/ios/CommunicationSpike.xcodeproj -scheme CommunicationSpike -configuration Release -destination 'generic/platform=iOS Simulator' build` built the app and extension. `codesign --verify --strict --deep` passed. Both generated Simulator entitlement files contain the same App Group. The embedded keyboard's `Info.plist` declares `RequestsOpenAccess=false`. `xcrun simctl install` and `xcrun simctl launch` started the Release app on a fresh iPhone 13 Pro Simulator.
+
+## User workflow
+
+- **PASS on retry.** The five unmodified `CommunicationSpikeSimulator` UI tests passed without skips on a fresh iPhone 17 Simulator. The first invocation of `apps/ios/Tests/SimulatorUITests/run.sh` exited 65 in `testThirdPartyKeyboardPreviewsButOnlyTypesUserKeys`. The runner removed its result bundle. The retry used the same build and test inputs with a retained result bundle for diagnosis. It checked manual staging, keyboard preview and cancellation, post-revocation typing, explicit copy and paste in the separate Synthetic Chat app, memory opt-in and reopening, Session discard, and the unknown Outcome for an unverified send.
+- **PASS across supplemental iPhone 13 Pro replays.** A temporary XCUITest copy built the same app and keyboard sources. It verified explicit copy and paste of the alternate reply and checked that deleting memory evidence removed its dependent preference across relaunch. The Outcome checks covered both an unverified send and a confirmed outcome after selecting the speakers, the two linked lines and both observation switches. The keyboard previewed all three actions without editing the composer. After revocation, the extension typed a letter, inserted a space and deleted it. Switching to the English system keyboard preserved the draft, and a system key appended a second letter.
+- **Earlier supplemental failures.** The initial run passed 3/6. The first focused retry passed 1/3. The second keyboard attempt reached the system keyboard menu but failed its space-key lookup. Focused replays then passed the positive Outcome and keyboard cases. The temporary tests used scroll gestures above the keyboard, tapped the switches directly and verified actual typing after the keyboard switch.
+
+## Offline services
+
+- **PASS.** `python -m services.runtime.smoke_gateway` exercised local HTTP. The gateway rejected unauthenticated, malformed, oversized and wrong-scope requests. A valid synthetic result matched the originating request and denied insertion.
+- **PASS.** `python -m evaluations.benchmark rehearse` exercised 84 pair assignments across the smoke and development splits. It made zero model calls and used zero human labels. `python -m evaluations.benchmark check-ready` exited 1 with live evidence pending.
+- A separate verifier reran `./dev test`, the loopback smoke and the benchmark rehearsal from a clean archive of `d7d6b72`. A separate reviewer checked the reported Simulator core and baseline UI counts against the Xcode logs and mapped the UI replay to the requirements.
+
+## Pending evidence
+
+- U12 remains blocked on effective provider retention, approved live A/B/C/D runs, human blind ratings, and validated sample size and regression thresholds. This run made zero billable calls.
+- U13 awaits U12. A single signed iPhone replay remains for the P1 workflow, keyboard lifecycle, on-device timing, and lock and unlock protection. Release policy and approval remain pending. Direct capture has separate hardware requirements. This run used no physical device.

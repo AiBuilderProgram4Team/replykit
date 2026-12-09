@@ -15,5 +15,6 @@
 - U11: development done. The offline skill evolution and rollback harness passed independent synthetic verification. Product skill activation requires real evaluation and human approval. See [U11 evidence](evidence/U11.md).
 - U12: one authorized OpenRouter synthetic generation passed. The frozen inputs, offline metrics and synthetic rehearsal passed independent verification. The full live benchmark and human blinded ratings remain blocked. See [U12 evidence](evidence/U12.md).
 - U13 awaits U12. The consolidated signed iPhone workflow, on-device timing, lock-state protection and release approvals remain pending. Direct screen capture and account-level retention remain unverified.
+- The current offline candidate passed all 50 iOS Simulator core tests, the five baseline UI tests on retry, and a Release Simulator build and launch. See [Simulator evidence](evidence/SIMULATOR.md).
 - The local iOS 26.5 spike uses explicit manual import. iOS 27 ScreenCaptureKit and ReplayKit need separate hardware evidence. See [ADR-002](docs/adr/ADR-002-manual-context-spike.md).
 - `units/state.json` records Unit state. Local benchmark smoke timings do not establish release thresholds or model performance.
