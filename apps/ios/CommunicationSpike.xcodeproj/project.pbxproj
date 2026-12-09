@@ -17,6 +17,11 @@
 		100000000000000000000009 /* ContextSnapshot.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010; };
 		100000000000000000000010 /* ContextSnapshot.swift in Keyboard Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010; };
 		100000000000000000000011 /* OfflineFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000011; };
+		100000000000000000000012 /* LocalPreferenceStore.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013; };
+		100000000000000000000013 /* CaptureSession.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014; };
+		100000000000000000000014 /* LocalMemoryPersistence.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000015; };
+		100000000000000000000015 /* LocalMemoryView.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000016; };
+		100000000000000000000016 /* LocalSessionView.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000017; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -41,10 +46,15 @@
 		200000000000000000000010 /* ContextSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/ContextSnapshot.swift; sourceTree = "<group>"; };
 		200000000000000000000011 /* OfflineFlowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/SimulatorUITests/OfflineFlowUITests.swift; sourceTree = "<group>"; };
 		200000000000000000000012 /* CommunicationSpikeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = CommunicationSpikeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000000000000000000013 /* LocalPreferenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/LocalPreferenceStore.swift; sourceTree = "<group>"; };
+		200000000000000000000014 /* CaptureSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/CaptureSession.swift; sourceTree = "<group>"; };
+		200000000000000000000015 /* LocalMemoryPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/LocalMemoryPersistence.swift; sourceTree = "<group>"; };
+		200000000000000000000016 /* LocalMemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/LocalMemoryView.swift; sourceTree = "<group>"; };
+		200000000000000000000017 /* LocalSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/LocalSessionView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
-		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 200000000000000000000009, 200000000000000000000010, 200000000000000000000011, 600000000000000000000002, ); sourceTree = "<group>"; };
+		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 200000000000000000000009, 200000000000000000000010, 200000000000000000000011, 200000000000000000000013, 200000000000000000000014, 200000000000000000000015, 200000000000000000000016, 200000000000000000000017, 600000000000000000000002, ); sourceTree = "<group>"; };
 		600000000000000000000002 /* Products */ = {isa = PBXGroup; children = (200000000000000000000006, 200000000000000000000007, 200000000000000000000012, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -105,7 +115,7 @@
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
-		500000000000000000000001 /* App Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001, 100000000000000000000002, 100000000000000000000006, 100000000000000000000007, 100000000000000000000009, ); runOnlyForDeploymentPostprocessing = 0; };
+		500000000000000000000001 /* App Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001, 100000000000000000000002, 100000000000000000000006, 100000000000000000000007, 100000000000000000000009, 100000000000000000000012, 100000000000000000000013, 100000000000000000000014, 100000000000000000000015, 100000000000000000000016, ); runOnlyForDeploymentPostprocessing = 0; };
 		500000000000000000000002 /* Keyboard Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000003, 100000000000000000000004, 100000000000000000000008, 100000000000000000000010, ); runOnlyForDeploymentPostprocessing = 0; };
 		500000000000000000000004 /* UI Test Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000011, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */

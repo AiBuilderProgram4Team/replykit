@@ -1,0 +1,11 @@
+# ADR-003 · Local preference storage
+
+The containing app owns a SQLite database in its private Application Support directory. A local owner and an explicitly selected conversation ID scope each record. The keyboard keeps using the existing transient App Group snapshot. Preference memory starts off and the user must opt in per local conversation. The prototype offers up to seven days of retention for the preferences the user enters.
+
+Use system SQLite for transactions, schema versioning and cascading deletion. CryptoKit AES-GCM protects the preference and evidence payloads. Associated data binds ciphertext to the record and its owner and conversation scope. Store the key in the app's Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`. Use complete file protection for the database and exclude its directory from backup. An existing database with a missing or wrong key is unavailable. This uses the system SDK without a new dependency. [Apple Keychain accessibility](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly) · [Apple backup exclusion](https://developer.apple.com/documentation/foundation/optimizing-your-app-s-data-for-icloud-backup)
+
+Deleting evidence invalidates its derived preferences in the same database transaction. Consent revocation removes the conversation's stored preferences and evidence. Expired records are unavailable immediately and are purged when the app can next open the store. Deletion is logical and does not promise forensic erasure. The database can expose opaque record IDs, scope IDs and expiry metadata to a process already able to read its files.
+
+Plain SQLite with only platform data protection would leave readable preference contents in an unlocked database export. A separately distributed encrypted SQLite runtime would add a dependency and distribution work. Per-record encryption with system CryptoKit keeps the necessary SQLite behavior and protects payloads in an exported database.
+
+Development verification covers actual SQLite ciphertext, authentication failures, scope isolation and deletion, and the real Keychain file flow in Simulator. Signed-device lock and unlock behavior belongs to the consolidated device security replay.

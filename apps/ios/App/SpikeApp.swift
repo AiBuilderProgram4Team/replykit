@@ -51,6 +51,12 @@ private struct ManualContextView: View {
                     TextField("Practice message", text: $practice)
                         .accessibilityIdentifier("practiceMessage")
                 }
+                Section {
+                    NavigationLink("Local memory") { LocalMemoryView() }
+                        .accessibilityIdentifier("localMemory")
+                    NavigationLink("Local session") { LocalSessionView() }
+                        .accessibilityIdentifier("localSession")
+                }
                 Section("Offline suggestions") {
                     Text("Choose the same action as in the keyboard. The recipient is unverified, so check the destination before pasting.")
                     ForEach(AssistanceAction.allCases, id: \.self) { action in

@@ -6,6 +6,70 @@ final class OfflineFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testLocalMemoryRequiresOptInAndRevocationPersists() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["New local conversation"].tap()
+        XCTAssertTrue(app.staticTexts["Local memory is off."].exists)
+        XCTAssertFalse(app.textFields["preferenceValue"].exists)
+        app.buttons["Enable local memory"].tap()
+
+        let value = app.textFields["preferenceValue"]
+        scrollTo(value, in: app, upwards: true)
+        value.tap()
+        value.typeText("SYNTHETIC brief replies")
+        let evidence = app.textFields["preferenceEvidence"]
+        evidence.tap()
+        evidence.typeText("SYNTHETIC manual choice")
+        let save = app.buttons["Save preference"]
+        scrollTo(save, in: app, upwards: true)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["SYNTHETIC brief replies"].exists)
+
+        app.terminate()
+        app.launch()
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        let saved = app.staticTexts["SYNTHETIC brief replies"]
+        scrollTo(saved, in: app, upwards: true)
+        XCTAssertTrue(saved.exists)
+        XCTAssertTrue(app.staticTexts["SYNTHETIC manual choice"].exists)
+
+        let revoke = app.buttons["Turn off and delete memory"]
+        scrollTo(revoke, in: app, upwards: false)
+        revoke.tap()
+        XCTAssertTrue(app.staticTexts["Local memory is off."].exists)
+        XCTAssertFalse(saved.exists)
+    }
+
+    func testLocalSessionKeepsUnconfirmedRepeatedLines() {
+        let app = XCUIApplication()
+        app.launch()
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        app.buttons["Start local session"].tap()
+
+        let input = app.descendants(matching: .any)["sessionInput"].firstMatch
+        let add = app.buttons["Add separate segment"]
+        for _ in 0..<2 {
+            input.tap()
+            input.typeText("SYNTHETIC repeated line")
+            add.tap()
+        }
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
+        XCTAssertTrue(app.staticTexts["sessionSegment1"].exists)
+
+        app.buttons["Stop and discard session"].tap()
+        XCTAssertTrue(app.buttons["Start local session"].exists)
+        XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
+        XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
+    }
+
     func testOfflineReplyRequiresExplicitCopyAndRevocationStopsAssistance() {
         let app = XCUIApplication()
         app.launch()
