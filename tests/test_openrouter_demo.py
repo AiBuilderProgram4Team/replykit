@@ -3,10 +3,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from services.runtime.harness import GenerationInput
-from services.runtime.openrouter_demo import create_provider, parse_completion
+from services.runtime.openrouter_demo import _post, create_provider, get_decision_billing, parse_completion
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,51 @@ TEST_KEY = "sk-or-synthetic-key"
 
 
 class OpenRouterDemoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_billing_lookup_uses_the_fixed_get_and_no_request_payload(self):
+        process = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b'{"data": {}}\n200', None)))
+        generation_id = "gen-dec-" + "x" * 120
+        with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)) as launch:
+            self.assertEqual(await get_decision_billing(TEST_KEY, generation_id), b'{"data": {}}')
+            launch.assert_awaited_once()
+            args, kwargs = launch.await_args
+            self.assertNotIn(TEST_KEY, " ".join(args))
+            self.assertNotIn(generation_id, " ".join(args))
+            self.assertNotIn("--location", args)
+            self.assertEqual(kwargs["env"], {})
+            process.communicate.assert_awaited_once_with(
+                f'header = "Authorization: Bearer {TEST_KEY}"\n'
+                f'url = "https://openrouter.ai/api/v1/generation?id={generation_id}"\n'.encode(),
+            )
+
+    async def test_billing_lookup_rejects_invalid_identity_before_subprocess(self):
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch:
+            for generation_id in ("gen-other-123", "gen-dec-", "gen-dec-a&id=x", "gen-dec-ü", "gen-dec-a\n",
+                                  "gen-dec-" + "x" * 121):
+                with self.subTest(generation_id=generation_id), self.assertRaises(ValueError):
+                    await get_decision_billing(TEST_KEY, generation_id)
+            with self.assertRaises(ValueError):
+                await get_decision_billing(f"{TEST_KEY}\n", "gen-dec-valid")
+            with self.assertRaises(ValueError):
+                await _post(TEST_KEY, b"{}", path="/api/v1/generation")
+            launch.assert_not_awaited()
+
+    async def test_billing_lookup_bounds_response_and_reaps_on_cancellation(self):
+        cancelled = SimpleNamespace(returncode=None, communicate=AsyncMock(side_effect=asyncio.CancelledError),
+                                    kill=Mock(), wait=AsyncMock())
+        with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=cancelled)) as launch:
+            with self.assertRaises(asyncio.CancelledError):
+                await get_decision_billing(TEST_KEY, "gen-dec-fixture")
+            launch.assert_awaited_once()
+            cancelled.kill.assert_called_once()
+            cancelled.wait.assert_awaited_once()
+
+        for raw in (b"not found\n404", b"x" * 65_537 + b"\n200"):
+            process = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(raw, None)))
+            with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)) as launch:
+                with self.assertRaises(ValueError):
+                    await get_decision_billing(TEST_KEY, "gen-dec-fixture")
+                launch.assert_awaited_once()
+
     def test_outer_response_rejects_ambiguous_billing_and_nonfinite_values(self):
         response = json.dumps(API_RESPONSE)
         for raw in (

@@ -56,3 +56,5 @@ python -m evaluations.openrouter_study run dev "$new_private_directory" \
 ```
 
 The holdout additionally requires `--holdout-approved` for its exact plan. The private folder contains the responses, rotated decisions and redacted operation receipts. Inspect the receipts before requesting independent verification of all three artifact digests. The recorded timings cover CLI execution. Device latency requires its own measurement.
+
+OpenRouter can omit `is_byok` from a Decisions response. The study makes one read-only metadata request for the returned decision ID in that case. It requires the same decision, model, provider and charge, plus explicit proof of managed billing. The lookup shares the Decisions deadline and is included in CLI stage timings. If metadata is delayed or cannot confirm the charge, the study keeps the amount unknown and stops further inference. The live behavior for the project key still needs verification. [Decisions response schema](https://openrouter.ai/docs/api/api-reference/alphadecisions/submit-a-decisions-request) · [Usage metadata](https://openrouter.ai/docs/api/api-reference/generations/get-generation)

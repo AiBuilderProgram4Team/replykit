@@ -104,6 +104,43 @@ class OpenRouterStudyTests(unittest.TestCase):
 
 
 class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_decisions_billing_flag_stops_after_first_decision(self):
+        async def transport(_key, _body, *, path="/api/v1/chat/completions"):
+            if path == "/api/alpha/decisions":
+                return json.dumps({"id": "gen-dec-1-unavailable", "model": "typesafe/jev-1.14", "provider": "TypeSafe", "answers": {"assessment": {
+                    "type": "choice", "choice": "option_01", "probabilities": {"option_01": 0.8, "option_02": 0.2},
+                }}, "usage": {"input_tokens": 250, "output_tokens": 50, "cost": 0.0000105}}).encode()
+            content = {"status": "abstain", "candidates": [], "facts": [], "hypotheses": [], "limitations": ["fixture"]}
+            return json.dumps({"model": "openai/gpt-5.4-mini", "provider": "OpenAI", "choices": [
+                {"finish_reason": "stop", "message": {"content": json.dumps(content)}},
+            ], "usage": {"prompt_tokens": 200, "completion_tokens": 100, "cost": 0.0006, "is_byok": False}}).encode()
+
+        benchmark = load_frozen_benchmark()
+        plan = study_plan(benchmark, "dev")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            with (patch("evaluations.openrouter_study._post", new_callable=AsyncMock, side_effect=transport) as post,
+                  patch("evaluations.openrouter_study.get_decision_billing", new_callable=AsyncMock,
+                        side_effect=ValueError("fixture record unavailable")) as lookup):
+                report = await _capture(benchmark, plan, "sk-or-fixture", SpendLedger(Decimal("0.04"), plan["max_attempts"]), output)
+            self.assertEqual(post.await_count, 3)
+            lookup.assert_awaited_once_with("sk-or-fixture", "gen-dec-1-unavailable")
+            self.assertIsNone(report["confirmed_total_usd"])
+            self.assertEqual(report["stop_reason"], "usage_unconfirmed")
+            self.assertEqual(report["unconfirmed_attempt"], {"kind": "decision", "case_id": "S01", "stage": "C"})
+            self.assertEqual({row["kind"] for row in report["receipts"]}, {"generation"})
+            self.assertTrue(all(row["result"] is None for row in json.loads((output / "decisions.json").read_bytes())["observations"]))
+            names = ("responses", "decisions", "operations")
+            artifacts = {name: (output / f"{name}.json").read_bytes() for name in names}
+
+        combined = build_report(benchmark, *(artifacts[name] for name in names), seed="4" * 64, verified_digests={
+            name: hashlib.sha256(raw).hexdigest() for name, raw in artifacts.items()
+        })
+        self.assertEqual(combined["billing"]["known_total_usd"], "0.0012")
+        decision_bucket = next(row for row in combined["billing"]["by_stage_and_task"] if row["kind"] == "decision")
+        self.assertEqual(decision_bucket["unconfirmed_attempts"], 1)
+        self.assertIsNone(decision_bucket["confirmed_cost_usd"])
+
     async def test_receipt_stays_bound_to_its_task_after_collection_advances(self):
         ledger = SpendLedger(Decimal("0.02"), {"generation": 1, "decision": 1})
         may_begin = asyncio.Event()
@@ -122,16 +159,25 @@ class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((receipt["case_id"], receipt["stage"]), ("S01", "C"))
 
     async def test_collects_exact_review_files_and_reconciles_both_slots(self):
+        missing_flags = []
+
         async def transport(_key, body, *, path="/api/v1/chat/completions"):
             wire = json.loads(body)
             if path == "/api/alpha/decisions":
                 self.assertEqual(wire["provider"]["only"], ["typesafe/zdr"])
                 criteria = wire["questions"]["assessment"]["criteria"]
                 winner = next(index for index, label in criteria.items() if label == "respond")
-                return json.dumps({"model": "typesafe/jev-1.14", "provider": "TypeSafe", "answers": {"assessment": {
+                receipt_id = None
+                usage = {"input_tokens": 250, "output_tokens": 50, "cost": 0.0000105}
+                if winner == "option_01":
+                    receipt_id = f"gen-dec-{len(missing_flags) + 1}-fixture"
+                    missing_flags.append(receipt_id)
+                else:
+                    usage["is_byok"] = False
+                return json.dumps({"id": receipt_id, "model": "typesafe/jev-1.14", "provider": "TypeSafe", "answers": {"assessment": {
                     "type": "choice", "choice": winner,
                     "probabilities": {index: 0.8 if index == winner else 0.2 for index in criteria}, "confidence": .8,
-                }}, "usage": {"input_tokens": 250, "output_tokens": 50, "cost": 0.0000105, "is_byok": False}}).encode()
+                }}, "usage": usage}).encode()
             self.assertEqual(wire["provider"]["only"], ["openai"])
             candidates = [{"intent": "intent", "strategy": strategy, "style": "brief", "text": strategy,
                            "tradeoff": "tradeoff", "evidence_refs": ["message-1"]}
@@ -141,12 +187,20 @@ class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
                 {"finish_reason": "stop", "message": {"content": json.dumps(content)}},
             ], "usage": {"prompt_tokens": 200, "completion_tokens": 100, "cost": 0.0006, "is_byok": False}}).encode()
 
+        async def billing(_key, receipt_id):
+            self.assertIn(receipt_id, missing_flags)
+            return json.dumps({"data": {
+                "id": receipt_id, "model": "typesafe/jev-1.14", "provider_name": "TypeSafe",
+                "api_type": "decisions", "total_cost": 0.0000105, "is_byok": False,
+            }}).encode()
+
         benchmark = load_frozen_benchmark()
         plan = study_plan(benchmark, "dev")
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
-            with patch("evaluations.openrouter_study._post", new_callable=AsyncMock) as post:
-                post.side_effect = transport
+            with (patch("evaluations.openrouter_study._post", new_callable=AsyncMock, side_effect=transport) as post,
+                  patch("evaluations.openrouter_study.get_decision_billing", new_callable=AsyncMock,
+                        side_effect=billing) as lookup):
                 report = await _capture(benchmark, plan, "sk-or-synthetic", SpendLedger(Decimal("0.04"), plan["max_attempts"]), output)
             self.assertEqual(report["attempts"], {"generation": 8, "decision": 4})
             self.assertEqual(Decimal(report["confirmed_total_usd"]), Decimal("0.004842"))
@@ -154,6 +208,7 @@ class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({row["served_model"] for row in report["receipts"]}, {"openai/gpt-5.4-mini", "typesafe/jev-1.14"})
             self.assertFalse(report["release_evidence"])
             self.assertEqual(post.await_count, 12)
+            self.assertEqual(lookup.await_count, 2)
             seed = "a" * 64
             prepare_review(benchmark, (output / "responses.json").read_bytes(), seed=seed,
                            verified_artifact_digest=report["response_artifact_digest"])

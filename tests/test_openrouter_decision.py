@@ -119,13 +119,87 @@ class OpenRouterDecisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_refusal_and_postflight_limits_record_reported_usage(self):
         observed = []
         refusing = answer(answers={"assessment": {"type": "refusal"}})
-        overcharged = answer(usage={"input_tokens": 475, "output_tokens": 74, "cost": 0.01})
+        overcharged = answer(usage={"input_tokens": 475, "output_tokens": 74, "cost": 0.01, "is_byok": False})
         transport = AsyncMock(side_effect=[refusing, overcharged, answer(usage={"input_tokens": 475, "output_tokens": True})])
         port = openrouter_decision_port(transport, authorize=lambda: True, record_usage=observed.append)
         self.assertEqual((await port.decide(REQUEST))["limitations"], ["provider_refused"])
         self.assertEqual((await port.decide(REQUEST))["limitations"], ["usage_limit_exceeded"])
         self.assertEqual((await port.decide(REQUEST))["limitations"], ["invalid_provider_usage"])
         self.assertEqual([row.cost_credits for row in observed], [Decimal("0.00001995"), Decimal("0.01")])
+
+    async def test_missing_or_unverified_billing_cannot_publish_a_decision_or_receipt(self):
+        base = {"input_tokens": 475, "output_tokens": 74, "cost": 0.00001995}
+        for flag in ({}, {"is_byok": None}, {"is_byok": True}, {"is_byok": 0}):
+            with self.subTest(flag=flag):
+                transport = AsyncMock(return_value=answer(usage=base | flag))
+                receipts = []
+                port = openrouter_decision_port(transport, authorize=lambda: True, record_usage=receipts.append)
+                result = await port.decide(REQUEST)
+                self.assertEqual(result["status"], "abstain")
+                self.assertEqual(result["limitations"], ["invalid_provider_usage"])
+                self.assertIsNone(result["answer"])
+                self.assertEqual(receipts, [])
+                transport.assert_awaited_once()
+
+    async def test_missing_inline_flag_requires_exact_managed_decisions_metadata(self):
+        receipt_id = "gen-dec-12345-fixture"
+        usage = {"input_tokens": 475, "output_tokens": 74, "cost": 0.00001995}
+        metadata = {"id": receipt_id, "model": "typesafe/jev-1.14-20261014", "provider_name": "TypeSafe",
+                    "api_type": "decisions", "total_cost": 0.00001995, "is_byok": False}
+        results = (
+            (metadata, "ok"),
+            (metadata | {"id": "gen-dec-12345-other"}, "abstain"),
+            (metadata | {"model": "typesafe/jev-1.14"}, "abstain"),
+            (metadata | {"provider_name": "other"}, "abstain"),
+            (metadata | {"api_type": "completions"}, "abstain"),
+            (metadata | {"total_cost": 0.00002}, "abstain"),
+            (metadata | {"is_byok": True}, "abstain"),
+            (metadata | {"is_byok": None}, "abstain"),
+            (metadata | {"cancelled": True}, "abstain"),
+            (metadata | {"cancelled": 0}, "abstain"),
+            ({key: value for key, value in metadata.items() if key != "is_byok"}, "abstain"),
+        )
+        for proof, expected in results:
+            with self.subTest(expected=expected, proof=proof):
+                post = AsyncMock(return_value=answer(id=receipt_id, usage=usage))
+                lookup = AsyncMock(return_value=json.dumps({"data": proof}).encode())
+                receipts = []
+                port = openrouter_decision_port(post, authorize=lambda: True, record_usage=receipts.append,
+                                                lookup_billing=lookup)
+                result = await port.decide(REQUEST)
+                self.assertEqual(result["status"], expected)
+                post.assert_awaited_once()
+                lookup.assert_awaited_once_with(receipt_id)
+                self.assertEqual(len(receipts), 1 if expected == "ok" else 0)
+
+        for flag in (False, True, None, 0):
+            with self.subTest(flag=flag):
+                post = AsyncMock(return_value=answer(id=receipt_id, usage=usage | {"is_byok": flag}))
+                lookup = AsyncMock(return_value=json.dumps({"data": metadata}).encode())
+                port = openrouter_decision_port(post, authorize=lambda: True, lookup_billing=lookup)
+                self.assertEqual((await port.decide(REQUEST))["status"], "ok" if flag is False else "abstain")
+                lookup.assert_not_awaited()
+
+    async def test_metadata_lookup_shares_the_original_deadline(self):
+        usage = {"input_tokens": 475, "output_tokens": 74, "cost": 0.00001995}
+        post = AsyncMock(return_value=answer(id="gen-dec-12345-fixture", usage=usage))
+        cancelled = asyncio.Event()
+
+        async def unavailable(_receipt_id):
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        receipts = []
+        port = openrouter_decision_port(post, authorize=lambda: True, budget=Budget(timeout_seconds=0.03),
+                                        record_usage=receipts.append, lookup_billing=unavailable)
+        async with asyncio.timeout(1):
+            result = await port.decide(REQUEST)
+        self.assertEqual(result["limitations"], ["invalid_provider_usage"])
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(receipts, [])
+        post.assert_awaited_once()
 
     async def test_unavailable_timeout_and_revocation_do_not_retry_or_release_a_decision(self):
         unavailable = AsyncMock(side_effect=OSError("unexpected upstream payload"))

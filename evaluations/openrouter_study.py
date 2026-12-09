@@ -21,7 +21,9 @@ from evaluations.openrouter_decision import _INPUT_RATE, DecisionUsage, openrout
 from evaluations.openrouter_pilot import _ESTIMATE as _GENERATION_ESTIMATE
 from evaluations.openrouter_pilot import _reserve
 from services.runtime.harness import Budget, SUPPORTED_TASKS, _unique_keys
-from services.runtime.openrouter_demo import _KEY_FORMAT, _MODEL, _local_key, _post, _reject_constant, _wire, parse_completion
+from services.runtime.openrouter_demo import (
+    _KEY_FORMAT, _MODEL, _local_key, _post, _reject_constant, _wire, get_decision_billing, parse_completion,
+)
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -193,7 +195,8 @@ async def _capture(benchmark: FrozenBenchmark, plan: dict, key: str, ledger: Spe
 
     generation = GenerationPort("openrouter", _MODEL, generate, is_cloud=True)
     decision = openrouter_decision_port(decide, authorize=lambda: True, budget=Budget(timeout_seconds=15),
-                                        max_input_tokens=_DECISION_INPUT_LIMIT, record_usage=record_decision)
+                                        max_input_tokens=_DECISION_INPUT_LIMIT, record_usage=record_decision,
+                                        lookup_billing=lambda receipt_id: get_decision_billing(key, receipt_id))
     capture = await collect_study(
         benchmark, split=plan["split"], generation=generation, decision=decision, run_config_digest=plan["digest"],
         origin="measured", authorize=lambda provider: provider in (generation.provider_id, decision.provider_id),

@@ -65,12 +65,13 @@ def _wire(request: dict, criteria: dict[str, str]) -> bytes:
     }, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
-def _read_response(raw: bytes) -> dict:
-    def invalid_constant(_literal: str) -> None:
-        raise ValueError("nonfinite JSON constant")
+def _invalid_constant(_literal: str) -> None:
+    raise ValueError("nonfinite JSON constant")
 
+
+def _read_response(raw: bytes) -> dict:
     response = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys,
-                          parse_float=Decimal, parse_constant=invalid_constant)
+                          parse_float=Decimal, parse_constant=_invalid_constant)
     if (
         not isinstance(response, dict)
         or response.keys() - {"id", "model", "provider", "answers", "usage", "annotations"}
@@ -93,7 +94,7 @@ def _number(raw: object) -> Decimal:
 
 def _usage(response: dict) -> DecisionUsage:
     usage = response.get("usage")
-    if not isinstance(usage, dict) or usage.get("is_byok", False) is not False:
+    if not isinstance(usage, dict):
         raise ValueError("missing OpenRouter accounting")
     input_tokens, output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
     cost = _number(usage.get("cost"))
@@ -103,6 +104,20 @@ def _usage(response: dict) -> DecisionUsage:
     ):
         raise ValueError("invalid OpenRouter accounting")
     return DecisionUsage(response["model"], input_tokens, output_tokens, cost)
+
+
+def _verify_billing_metadata(raw: bytes, receipt_id: str, usage: DecisionUsage) -> None:
+    response = json.loads(raw, parse_float=Decimal, object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
+    receipt = response.get("data") if isinstance(response, dict) else None
+    if (not isinstance(receipt, dict) or receipt.get("id") != receipt_id or receipt.get("api_type") != "decisions"
+            or receipt.get("model") != usage.served_model or receipt.get("is_byok") is not False
+            or not isinstance(receipt.get("provider_name"), str)
+            or receipt["provider_name"].casefold() != "typesafe"
+            or _number(receipt.get("total_cost")) != usage.cost_credits):
+        raise ValueError("Decisions billing metadata did not verify")
+    cancelled = receipt.get("cancelled")
+    if cancelled is not None and cancelled is not False:
+        raise ValueError("Decisions billing metadata did not verify")
 
 
 def _answer(response: dict, criteria: dict[str, str]) -> dict:
@@ -141,6 +156,7 @@ def openrouter_decision_port(
     max_input_tokens: int = 4_096,
     max_output_tokens: int = 1_024,
     record_usage: Callable[[DecisionUsage], None] | None = None,
+    lookup_billing: Callable[[str], Awaitable[bytes]] | None = None,
 ) -> DecisionPort:
     if any(type(limit) is not int or limit <= 0 for limit in (max_input_tokens, max_output_tokens)):
         raise ValueError("invalid Decisions token limits")
@@ -202,7 +218,20 @@ def openrouter_decision_port(
             return _result("abstain", "invalid_provider_result")
         try:
             usage = _usage(response)
-        except ValueError:
+            flags = response["usage"]
+            if "is_byok" in flags:
+                if flags["is_byok"] is not False:
+                    raise ValueError("Decisions billing is not confirmed managed")
+            else:
+                receipt_id = response.get("id")
+                if lookup_billing is None or not isinstance(receipt_id, str) or not receipt_id or not approved():
+                    raise ValueError("Decisions billing metadata unavailable")
+                async with asyncio.timeout_at(deadline):
+                    metadata = await lookup_billing(receipt_id)
+                if not isinstance(metadata, bytes) or len(metadata) > budget.max_response_bytes or loop.time() >= deadline:
+                    raise ValueError("Decisions billing metadata unavailable")
+                _verify_billing_metadata(metadata, receipt_id, usage)
+        except (ArithmeticError, OSError, RecursionError, TypeError, ValueError):
             return _result("abstain", "invalid_provider_usage")
         if record_usage is not None:
             try:
