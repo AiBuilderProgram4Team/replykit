@@ -139,6 +139,7 @@ final class OfflineFlowUITests: XCTestCase {
 
         let confirmation = app.alerts["更正這項偏好的依據？"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmation.staticTexts["有 1 筆偏好使用舊依據。更正後，只保留本次確認的偏好，到期日不變。"].exists)
         confirmation.buttons["更正依據並保留這項偏好"].firstMatch.tap()
         let updated = app.staticTexts[replacement]
         scrollTo(updated, in: app, upwards: true)

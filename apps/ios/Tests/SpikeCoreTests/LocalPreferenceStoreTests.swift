@@ -297,7 +297,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         let first = try writer.savePreference("Synthetic first", evidenceID: source,
                                               for: consent, until: end, at: now)
         let shown = try XCTUnwrap(viewer.preferences(for: consent, at: now).first)
-        let preview = try viewer.previewForgetting(shown, for: consent, at: now)
+        let preview = try viewer.reviewPreferenceEvidence(shown, for: consent, at: now)
         XCTAssertEqual(preview.preferenceCount, 1)
 
         let second = try writer.savePreference("Synthetic second", evidenceID: source,
@@ -314,13 +314,13 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertEqual(remaining.evidenceID, source)
         let third = try reopened.savePreference("Synthetic third", evidenceID: source,
                                                 for: consent, until: end, at: now)
-        let beforeRevision = try reopened.previewForgetting(remaining, for: consent, at: now)
+        let beforeRevision = try reopened.reviewPreferenceEvidence(remaining, for: consent, at: now)
         try writer.correctPreference(third, value: "Synthetic third revised", for: consent, at: now)
         XCTAssertThrowsError(try reopened.forget(beforeRevision, removing: .evidenceAndDependents, for: consent, at: now)) {
             XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
         }
         XCTAssertEqual(Set(try viewer.preferences(for: consent, at: now).map(\.id)), [second, third])
-        let refreshed = try reopened.previewForgetting(remaining, for: consent, at: now)
+        let refreshed = try reopened.reviewPreferenceEvidence(remaining, for: consent, at: now)
         XCTAssertEqual(refreshed.preferenceCount, 2)
         try reopened.forget(refreshed, removing: .evidenceAndDependents, for: consent, at: now)
         XCTAssertTrue(try viewer.retrievePreferences(matching: "Synthetic", for: consent, at: now).isEmpty)
@@ -335,20 +335,20 @@ final class LocalPreferenceStoreTests: XCTestCase {
         let id = try store.savePreference("Synthetic displayed", evidenceNote: "Synthetic evidence",
                                           for: consent, until: end, at: now)
         let shown = try XCTUnwrap(store.preferences(for: consent, at: now).first)
-        let preview = try store.previewForgetting(shown, for: consent, at: now)
+        let preview = try store.reviewPreferenceEvidence(shown, for: consent, at: now)
         try store.correctPreference(id, value: "Synthetic revised", for: consent, at: now)
 
-        XCTAssertThrowsError(try store.previewForgetting(shown, for: consent, at: now)) {
+        XCTAssertThrowsError(try store.reviewPreferenceEvidence(shown, for: consent, at: now)) {
             XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
         }
-        for removal in [PreferenceForgetPreview.Removal.preferenceOnly, .evidenceAndDependents] {
+        for removal in [PreferenceEvidenceReview.Removal.preferenceOnly, .evidenceAndDependents] {
             XCTAssertThrowsError(try store.forget(preview, removing: removal, for: consent, at: now)) {
                 XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
             }
         }
         let revised = try XCTUnwrap(store.preferences(for: consent, at: now).first)
         XCTAssertEqual(revised.value, "Synthetic revised")
-        let confirmed = try store.previewForgetting(revised, for: consent, at: now)
+        let confirmed = try store.reviewPreferenceEvidence(revised, for: consent, at: now)
 
         let otherScope = PreferenceScope(ownerID: scope.ownerID, conversationID: UUID())
         let otherConsent = try store.optIn(for: otherScope, until: end, at: now)
@@ -380,15 +380,15 @@ final class LocalPreferenceStoreTests: XCTestCase {
         let expiry = now.addingTimeInterval(2)
         _ = try store.savePreference("Synthetic later dependent", evidenceID: source,
                                      for: consent, until: expiry, at: shownAt)
-        XCTAssertThrowsError(try store.previewForgetting(shown, for: consent, at: now)) {
+        XCTAssertThrowsError(try store.reviewPreferenceEvidence(shown, for: consent, at: now)) {
             XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
         }
-        let preview = try store.previewForgetting(shown, for: consent, at: shownAt)
+        let preview = try store.reviewPreferenceEvidence(shown, for: consent, at: shownAt)
         XCTAssertEqual(preview.preferenceCount, 2)
         XCTAssertThrowsError(try store.forget(preview, removing: .evidenceAndDependents, for: consent, at: expiry)) {
             XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
         }
-        let refreshed = try store.previewForgetting(shown, for: consent, at: expiry)
+        let refreshed = try store.reviewPreferenceEvidence(shown, for: consent, at: expiry)
         XCTAssertEqual(refreshed.preferenceCount, 1)
         try store.forget(refreshed, removing: .evidenceAndDependents, for: consent, at: expiry)
         XCTAssertTrue(try store.preferences(for: consent, at: expiry).isEmpty)
@@ -440,6 +440,59 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertEqual(retrieved.preference.evidenceID, replacement)
     }
 
+    func testEvidenceReplacementRefusesDependentsChangedAfterReview() throws {
+        let editor = try LocalPreferenceStore(url: url, key: key)
+        let writer = try LocalPreferenceStore(url: url, key: key)
+        let consent = try editor.optIn(for: scope, until: end, at: now)
+        let source = try writer.addEvidence("Synthetic earlier evidence", for: consent, until: end, at: now)
+        let selected = try writer.savePreference("Synthetic selected", evidenceID: source,
+                                                 for: consent, until: end, at: now)
+        let shown = try XCTUnwrap(editor.preferences(for: consent, at: now).first)
+        let review = try editor.reviewPreferenceEvidence(shown, for: consent, at: now)
+        XCTAssertEqual(review.preferenceCount, 1)
+
+        let sibling = try writer.savePreference("Synthetic newly linked", evidenceID: source,
+                                                for: consent, until: end, at: now)
+        XCTAssertThrowsError(try editor.replaceEvidenceForPreference(
+            review, value: "Synthetic proposed", note: "Synthetic replacement", for: consent, at: now
+        )) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
+        }
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        let retained = try reopened.preferences(for: consent, at: now)
+        XCTAssertEqual(Set(retained.map(\.id)), [selected, sibling])
+        XCTAssertTrue(retained.allSatisfy { $0.evidenceID == source })
+        XCTAssertTrue(try reopened.retrievePreferences(matching: "replacement", for: consent, at: now).isEmpty)
+
+        let updatedReview = try reopened.reviewPreferenceEvidence(shown, for: consent, at: now)
+        XCTAssertEqual(updatedReview.preferenceCount, 2)
+        try writer.correctPreference(sibling, value: "Synthetic previously linked and edited", for: consent, at: now)
+        XCTAssertThrowsError(try reopened.replaceEvidenceForPreference(
+            updatedReview, value: "Synthetic proposed", note: "Synthetic replacement", for: consent, at: now
+        )) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
+        }
+        XCTAssertEqual(Set(try reopened.preferences(for: consent, at: now).map(\.id)), [selected, sibling])
+
+        let anotherConversation = PreferenceScope(ownerID: scope.ownerID, conversationID: UUID())
+        let otherConsent = try writer.optIn(for: anotherConversation, until: end, at: now)
+        let confirmed = try reopened.reviewPreferenceEvidence(shown, for: consent, at: now)
+        XCTAssertThrowsError(try reopened.replaceEvidenceForPreference(
+            confirmed, value: "Synthetic proposed", note: "Synthetic replacement", for: otherConsent, at: now
+        )) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+        let replacement = try reopened.replaceEvidenceForPreference(
+            confirmed, value: "Synthetic proposed", note: "Synthetic replacement", for: consent, at: now
+        )
+        XCTAssertEqual(try editor.preferences(for: consent, at: now).map(\.id), [replacement])
+        XCTAssertTrue(try editor.retrievePreferences(matching: "earlier evidence", for: consent, at: now).isEmpty)
+        let exported = try editor.withPreferenceExport(for: consent, clock: { self.now }) { $0 }
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: exported) as? [String: Any])
+        let rows = try XCTUnwrap(envelope["preferences"] as? [[String: Any]])
+        XCTAssertEqual(rows.compactMap { $0["evidenceNote"] as? String }, ["Synthetic replacement"])
+    }
+
     func testReconfirmedPreferenceKeepsExpiryAndRejectsImplicitReconfirmation() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let consent = try store.optIn(for: scope, until: end, at: now)
@@ -450,14 +503,16 @@ final class LocalPreferenceStoreTests: XCTestCase {
         let sibling = try store.savePreference("Synthetic sibling", evidenceID: source,
                                                for: consent, until: end, at: now)
         let correctionTime = now.addingTimeInterval(10)
+        let shown = try XCTUnwrap(store.preferences(for: consent, at: correctionTime).first { $0.id == chosen })
+        let review = try store.reviewPreferenceEvidence(shown, for: consent, at: correctionTime)
         XCTAssertThrowsError(try store.replaceEvidenceForPreference(
-            chosen, value: " ", note: "Synthetic correction", for: consent, at: correctionTime
+            review, value: " ", note: "Synthetic correction", for: consent, at: correctionTime
         ))
         XCTAssertEqual(Set(try store.preferences(for: consent, at: correctionTime).map(\.id)), [chosen, sibling])
         XCTAssertEqual(try scalar("SELECT count(*) FROM evidence"), 1)
 
         let replacement = try store.replaceEvidenceForPreference(
-            chosen, value: "Synthetic explicitly reconfirmed", note: "Synthetic correction",
+            review, value: "Synthetic explicitly reconfirmed", note: "Synthetic correction",
             for: consent, at: correctionTime
         )
         XCTAssertNotEqual(replacement, chosen)
@@ -470,7 +525,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertEqual(listed.first?.expiresAt, priorExpiry)
         XCTAssertTrue(try store.preferences(for: consent, at: priorExpiry).isEmpty)
         XCTAssertThrowsError(try store.replaceEvidenceForPreference(
-            chosen, value: "Stale", note: "Retired basis", for: consent, at: correctionTime
+            review, value: "Stale", note: "Retired basis", for: consent, at: correctionTime
         )) { XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .missingPreference) }
     }
 

@@ -32,7 +32,7 @@ struct LocalPreference: Encodable, Identifiable {
     fileprivate let revision: SHA256.Digest
 }
 
-struct PreferenceForgetPreview {
+struct PreferenceEvidenceReview {
     enum Removal {
         case preferenceOnly
         case evidenceAndDependents
@@ -197,11 +197,12 @@ final class LocalPreferenceStore {
     }
 
     func replaceEvidenceForPreference(
-        _ id: UUID, value: String, note: String, for consent: PreferenceConsent, at now: Date
+        _ review: PreferenceEvidenceReview, value: String, note: String, for consent: PreferenceConsent, at now: Date
     ) throws -> UUID {
         try database.transaction {
-            try requireActive(consent, at: now)
-            let (preference, evidenceID) = try readablePreference(id, for: consent, at: now)
+            try requireActive(consent, matching: review, at: now)
+            let (preference, evidenceID) = try readablePreference(review.preferenceID, for: consent, at: now)
+            try requireUnchangedDependents(review, for: consent, at: now)
             let replacement = try replaceEvidence(evidenceID, note: note, for: consent, at: now)
             return try insertPreference(value, evidenceID: replacement, for: consent, until: preference.expiresAt, at: now)
         }
@@ -330,38 +331,36 @@ final class LocalPreferenceStore {
         }
     }
 
-    func previewForgetting(
+    func reviewPreferenceEvidence(
         _ preference: LocalPreference, for consent: PreferenceConsent, at now: Date
-    ) throws -> PreferenceForgetPreview {
+    ) throws -> PreferenceEvidenceReview {
         try database.transaction {
             try requireActive(consent, at: now)
             let revisions = try currentPreferenceRevisions(linkedTo: preference.evidenceID, for: consent, at: now)
             guard revisions[preference.id] == preference.revision else { throw StoreError.stalePreference }
-            return PreferenceForgetPreview(consent: consent, preferenceID: preference.id,
-                                           evidenceID: preference.evidenceID, revisions: revisions)
+            return PreferenceEvidenceReview(consent: consent, preferenceID: preference.id,
+                                            evidenceID: preference.evidenceID, revisions: revisions)
         }
     }
 
     func forget(
-        _ preview: PreferenceForgetPreview, removing removal: PreferenceForgetPreview.Removal,
+        _ review: PreferenceEvidenceReview, removing removal: PreferenceEvidenceReview.Removal,
         for consent: PreferenceConsent, at now: Date
     ) throws {
         try database.transaction {
-            guard preview.consent == consent else { throw StoreError.inactiveConsent }
-            try requireActive(consent, at: now)
+            try requireActive(consent, matching: review, at: now)
             switch removal {
             case .preferenceOnly:
-                let (record, evidenceID) = try readablePreference(preview.preferenceID, for: consent, at: now)
-                guard evidenceID == preview.evidenceID,
-                      preview.revisions[record.id] == SHA256.hash(data: record.payload) else {
+                let (record, evidenceID) = try readablePreference(review.preferenceID, for: consent, at: now)
+                guard evidenceID == review.evidenceID,
+                      review.revisions[record.id] == SHA256.hash(data: record.payload) else {
                     throw StoreError.stalePreference
                 }
                 _ = try readableEvidence(evidenceID, for: consent, at: now)
                 try removePreference(record.id, evidenceID: evidenceID, in: consent.scope)
             case .evidenceAndDependents:
-                let revisions = try currentPreferenceRevisions(linkedTo: preview.evidenceID, for: consent, at: now)
-                guard revisions == preview.revisions else { throw StoreError.stalePreference }
-                try removeEvidence(preview.evidenceID, in: consent.scope)
+                try requireUnchangedDependents(review, for: consent, at: now)
+                try removeEvidence(review.evidenceID, in: consent.scope)
             }
         }
     }
@@ -563,6 +562,13 @@ final class LocalPreferenceStore {
         return revisions
     }
 
+    private func requireUnchangedDependents(
+        _ review: PreferenceEvidenceReview, for consent: PreferenceConsent, at now: Date
+    ) throws {
+        let revisions = try currentPreferenceRevisions(linkedTo: review.evidenceID, for: consent, at: now)
+        guard revisions == review.revisions else { throw StoreError.stalePreference }
+    }
+
     private func removeEvidence(_ id: UUID, in scope: PreferenceScope) throws {
         try database.execute(
             "DELETE FROM evidence WHERE owner = ? AND conversation = ? AND id = ?",
@@ -649,6 +655,11 @@ final class LocalPreferenceStore {
 
     private func requireActive(_ consent: PreferenceConsent, at now: Date) throws {
         guard try activeConsent(for: consent.scope, at: now) == consent else { throw StoreError.inactiveConsent }
+    }
+
+    private func requireActive(_ consent: PreferenceConsent, matching review: PreferenceEvidenceReview, at now: Date) throws {
+        guard review.consent == consent else { throw StoreError.inactiveConsent }
+        try requireActive(consent, at: now)
     }
 
     private func checkWindow(from start: Date, to end: Date, noLaterThan limit: Date = .distantFuture) throws {

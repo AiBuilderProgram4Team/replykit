@@ -23,7 +23,7 @@
 
 ## Full product execution
 
-U13 remains the MVP release milestone. [U14–U43](units/index.json) include core Agent, Skills, the full iOS workspace, native platform expansion, provider modes and production acceptance. Current in-progress units have verified increments for [iOS context coverage, screenshot import and manual group quotes](evidence/U14.md), [scoped memory retrieval, goal selection, export and confirmed forgetting](evidence/U15.md), [synthetic decision routing and bounded recovery](evidence/U18.md), and [local skill exchange with recoverable quarantine](evidence/U23.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready or resumable work and `./dev status` for waiting dependencies and external blockers.
+U13 remains the MVP release milestone. [U14–U43](units/index.json) include core Agent, Skills, the full iOS workspace, native platform expansion, provider modes and production acceptance. Current in-progress units have verified increments for [iOS context coverage, exact crop OCR reuse and manual group quotes](evidence/U14.md), [scoped memory retrieval, goal selection, correction, export and forgetting](evidence/U15.md), [pinned decision capabilities and bounded recovery](evidence/U18.md), and [local skill exchange with quarantined deselection and restore](evidence/U23.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready or resumable work and `./dev status` for waiting dependencies and external blockers.
 
 | Surface | Verified today | Release dependency |
 |---|---|---|
@@ -32,3 +32,7 @@ U13 remains the MVP release milestone. [U14–U43](units/index.json) include cor
 | Models and deployment | Local loopback gateway with server-bound account routes, rate limits and optional single-host SQLite dispatch quota. Linux Compose fixture replays startup and recreation with the same execution contract. Prior authorized OpenRouter calls used synthetic Reply and Jev inputs. [U32 checkpoint](evidence/U32.md) · [U34 checkpoint](evidence/U34.md) | U12 live study and reviews, U32–U36 hosted authentication, multi-host usage controls, local models and sync, U43 release evidence. |
 
 Owner decisions still include the licensed distribution scope, pricing, public privacy policy, supported OS versions and authorized release channels. Paid runs, private-data access and public deployment require their own approvals.
+
+## Resume development
+
+Run `./dev next --all`. U14 can extend local source/layout coverage and recognition after crop pixels change. U15 still needs structured conflict records and broader memory types. U18 can add pinned fixture adapters and evaluation coverage. U23 can extend the offline installed-package lifecycle while remote acquisition awaits a licensed source. Native Live still awaits U14 and U25. Hosted and self-hosted runtime integration still awaits U18 and U19. Run `./dev verify gateway` or `./dev verify self-host` to reproduce the current service checkpoints.

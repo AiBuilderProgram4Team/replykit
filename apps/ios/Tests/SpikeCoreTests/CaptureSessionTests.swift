@@ -236,9 +236,14 @@ final class CaptureSessionTests: XCTestCase {
 
     func testImageOCRCacheReusesRecognitionWithoutMergingFramesOrCrossingLease() throws {
         var session = try makeSession()
-        let bytes = Data("synthetic image bytes".utf8)
+        let bytes = try SyntheticFrame.png(SyntheticFrame.render(lines: [
+            .init("明天下午見", speaker: .other, y: 550)
+        ]))
+        let changedBytes = try SyntheticFrame.png(SyntheticFrame.render(lines: [
+            .init("早上三點見", speaker: .other, y: 550)
+        ]))
         var runs = 0
-        let recognize: (Data, ContextParser.ImportRegion) throws -> [RecognizedLine] = { _, _ in
+        let recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = { _ in
             runs += 1
             return [RecognizedLine(text: "合成片段", bounds: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.1),
                                    confidence: 0.8)]
@@ -257,7 +262,7 @@ final class CaptureSessionTests: XCTestCase {
         XCTAssertEqual(next.messages[0].sourceRef, "\(nextID.uuidString)#0")
 
         _ = try session.recognizeImportedFrame(
-            Data([1, 2, 3]), frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+            changedBytes, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
         )
         XCTAssertEqual(runs, 2)
         XCTAssertThrowsError(try session.recognizeImportedFrame(
@@ -272,13 +277,15 @@ final class CaptureSessionTests: XCTestCase {
 
     func testImageOCRCacheKeepsSelectionsSeparate() throws {
         var session = try makeSession()
-        let bytes = Data("synthetic frame".utf8)
-        var regions: [ContextParser.ImportRegion] = []
-        let recognize: (Data, ContextParser.ImportRegion) throws -> [RecognizedLine] = { _, region in
-            regions.append(region)
-            let text = region == .topHalf ? "Selected" : "Full frame"
-            return [RecognizedLine(text: text, bounds: CGRect(x: 0.1, y: 0.7, width: 0.3, height: 0.1),
-                                   confidence: 0.8)]
+        let image = try SyntheticFrame.render(lines: [
+            .init("Top message", speaker: .other, y: 750),
+            .init("Bottom message", speaker: .me, y: 240)
+        ])
+        let bytes = try SyntheticFrame.png(image)
+        var runs = 0
+        let recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = { frame in
+            runs += 1
+            return try ContextParser.recognizeImportedImage(frame)
         }
         let full = try session.recognizeImportedFrame(
             bytes, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
@@ -289,11 +296,100 @@ final class CaptureSessionTests: XCTestCase {
         let topAgain = try session.recognizeImportedFrame(
             bytes, region: .topHalf, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
         )
-        XCTAssertEqual(regions, [.wholeImage, .topHalf])
-        XCTAssertEqual(full.messages.map(\.text), ["Full frame"])
-        XCTAssertEqual(top.messages.map(\.text), ["Selected"])
-        XCTAssertEqual(topAgain.messages.map(\.text), ["Selected"])
+        XCTAssertEqual(runs, 2)
+        XCTAssertEqual(full.messages.map(\.text), ["Top message", "Bottom message"])
+        XCTAssertEqual(top.messages.map(\.text), ["Top message"])
+        XCTAssertEqual(topAgain.messages.map(\.text), ["Top message"])
         XCTAssertNotEqual(top.messages.first?.id, topAgain.messages.first?.id)
+    }
+
+    func testImageOCRCacheReusesOnlyAnIdenticalSelectedRegion() throws {
+        var session = try makeSession()
+        let firstImage = try SyntheticFrame.render(lines: [
+            .init("Selected message", speaker: .other, y: 750),
+            .init("First ignored message", speaker: .me, y: 240),
+        ])
+        let outsideChanged = try SyntheticFrame.render(lines: [
+            .init("Selected message", speaker: .other, y: 750),
+            .init("A different ignored message", speaker: .me, y: 240),
+        ])
+        let insideChanged = try SyntheticFrame.render(lines: [
+            .init("Updated message", speaker: .other, y: 750),
+            .init("A different ignored message", speaker: .me, y: 240),
+        ])
+        let firstBytes = try SyntheticFrame.png(firstImage)
+        let changedBytes = try SyntheticFrame.png(outsideChanged)
+        XCTAssertNotEqual(firstBytes, changedBytes)
+        var runs = 0
+        let recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = { frame in
+            runs += 1
+            return try ContextParser.recognizeImportedImage(frame)
+        }
+
+        let firstID = UUID()
+        let secondID = UUID()
+        let first = try session.recognizeImportedFrame(
+            firstBytes, region: .topHalf, frameID: firstID, expectedVersion: 0, at: start, recognize: recognize
+        )
+        let second = try session.recognizeImportedFrame(
+            changedBytes, region: .topHalf, frameID: secondID, expectedVersion: 0, at: start, recognize: recognize
+        )
+
+        XCTAssertEqual(first.messages.map(\.text), ["Selected message"])
+        XCTAssertEqual(second.messages.map(\.text), ["Selected message"])
+        XCTAssertEqual(second.messages.map(\.bounds), first.messages.map(\.bounds))
+        XCTAssertEqual(second.messages.map(\.speaker), [.unknown])
+        XCTAssertEqual(runs, 1)
+        XCTAssertEqual(first.messages.first?.sourceRef, "\(firstID.uuidString)#0")
+        XCTAssertEqual(second.messages.first?.sourceRef, "\(secondID.uuidString)#0")
+        XCTAssertNotEqual(first.messages.first?.id, second.messages.first?.id)
+
+        let annotatedBytes = try SyntheticFrame.png(outsideChanged, description: "Synthetic metadata")
+        XCTAssertNotEqual(annotatedBytes, changedBytes)
+        let annotated = try session.recognizeImportedFrame(
+            annotatedBytes, region: .topHalf, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(annotated.messages.map(\.text), ["Selected message"])
+        XCTAssertEqual(runs, 1)
+
+        let changed = try session.recognizeImportedFrame(
+            SyntheticFrame.png(insideChanged), region: .topHalf, frameID: UUID(),
+            expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(changed.messages.map(\.text), ["Updated message"])
+        XCTAssertEqual(runs, 2)
+    }
+
+    func testImageOCRCacheRequiresMatchingFullFrameGeometry() throws {
+        var session = try makeSession()
+        let image = try SyntheticFrame.render(lines: [.init("Selected message", speaker: .other, y: 750)])
+        let canvas = try XCTUnwrap(CGContext(
+            data: nil, width: image.width, height: image.height + 1, bitsPerComponent: 8, bytesPerRow: 0,
+            space: try XCTUnwrap(image.colorSpace), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        canvas.setBlendMode(.copy)
+        canvas.draw(image, in: CGRect(x: 0, y: 1, width: image.width, height: image.height))
+        let taller = try XCTUnwrap(canvas.makeImage())
+        var identities: [ContextParser.ImportedFrame.Identity] = []
+        let recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = { frame in
+            identities.append(frame.identity)
+            return try ContextParser.recognizeImportedImage(frame)
+        }
+
+        let first = try session.recognizeImportedFrame(
+            SyntheticFrame.png(image), region: .topHalf, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        let next = try session.recognizeImportedFrame(
+            SyntheticFrame.png(taller), region: .topHalf, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(identities.count, 2)
+        let before = try XCTUnwrap(identities.first)
+        let after = try XCTUnwrap(identities.last)
+        XCTAssertEqual(before.pixels, after.pixels)
+        XCTAssertEqual(before.region, after.region)
+        XCTAssertNotEqual(before.frameSize, after.frameSize)
+        XCTAssertEqual(first.messages.map(\.text), next.messages.map(\.text))
+        XCTAssertNotEqual(first.messages.map(\.bounds), next.messages.map(\.bounds))
     }
 
     func testCaptureTimestampsAndEvidenceCountAreBounded() throws {

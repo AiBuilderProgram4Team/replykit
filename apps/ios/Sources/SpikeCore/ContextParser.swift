@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -79,6 +80,17 @@ enum ContextParser {
         case bottomHalf
     }
 
+    struct ImportedFrame {
+        struct Identity: Equatable, Sendable {
+            let frameSize: CGSize
+            let region: CGRect
+            let pixels: SHA256.Digest
+        }
+
+        let identity: Identity
+        fileprivate let croppedImage: CGImage
+    }
+
     static let recognitionRevision = VNRecognizeTextRequestRevision3
     static let recognitionLanguages = ["zh-Hant", "en-US"]
     static let maximumImportBytes = 12_000_000
@@ -89,10 +101,11 @@ enum ContextParser {
     static func scanImportedImage(
         _ data: Data, region: ImportRegion = .wholeImage, frameID: UUID, layout: SpeakerLayout = .unknown
     ) throws -> ContextDraft {
-        try parse(lines: recognizeImportedImage(data, region: region), frameID: frameID, layout: layout)
+        let frame = try prepareImportedImage(data, region: region)
+        return try parse(lines: recognizeImportedImage(frame), frameID: frameID, layout: layout)
     }
 
-    static func recognizeImportedImage(_ data: Data, region: ImportRegion) throws -> [RecognizedLine] {
+    static func prepareImportedImage(_ data: Data, region: ImportRegion) throws -> ImportedFrame {
         guard (1...maximumImportBytes).contains(data.count),
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) == 1,
@@ -115,22 +128,49 @@ enum ContextParser {
         case .topHalf: halves.slice
         case .bottomHalf: halves.remainder
         }
-        return try recognize(image: image, region: crop)
+        let cropped = try croppedImage(image, to: crop)
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(
+                  data: nil, width: cropped.width, height: cropped.height, bitsPerComponent: 8,
+                  bytesPerRow: cropped.width * 4, space: colorSpace, bitmapInfo: bitmapInfo
+              ),
+              let pixels = bitmap.data
+        else { throw ContextParserError.invalidFrame }
+        bitmap.setBlendMode(.copy)
+        bitmap.draw(cropped, in: CGRect(origin: .zero, size: crop.size))
+        var hash = SHA256()
+        hash.update(bufferPointer: UnsafeRawBufferPointer(start: pixels, count: bitmap.bytesPerRow * bitmap.height))
+        guard let normalized = bitmap.makeImage() else { throw ContextParserError.invalidFrame }
+        return ImportedFrame(
+            identity: .init(frameSize: bounds.size, region: crop, pixels: hash.finalize()), croppedImage: normalized
+        )
+    }
+
+    static func recognizeImportedImage(_ frame: ImportedFrame) throws -> [RecognizedLine] {
+        try recognize(cropped: frame.croppedImage, region: frame.identity.region, frameSize: frame.identity.frameSize)
     }
 
     static func scan(
         image: CGImage, region: CGRect, frameID: UUID, layout: SpeakerLayout = .unknown
     ) throws -> ContextDraft {
-        try parse(lines: recognize(image: image, region: region), frameID: frameID, layout: layout)
+        let cropped = try croppedImage(image, to: region)
+        let frameSize = CGSize(width: image.width, height: image.height)
+        return try parse(
+            lines: recognize(cropped: cropped, region: region, frameSize: frameSize), frameID: frameID, layout: layout
+        )
     }
 
-    private static func recognize(image: CGImage, region: CGRect) throws -> [RecognizedLine] {
+    private static func croppedImage(_ image: CGImage, to region: CGRect) throws -> CGImage {
         let imageBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         guard validFrameSize(width: image.width, height: image.height),
               validBounds(region, inside: imageBounds), region == region.integral,
               let cropped = image.cropping(to: region)
         else { throw ContextParserError.invalidFrame }
+        return cropped
+    }
 
+    private static func recognize(cropped: CGImage, region: CGRect, frameSize: CGSize) throws -> [RecognizedLine] {
         let request = VNRecognizeTextRequest()
         request.revision = recognitionRevision
         request.recognitionLevel = .accurate
@@ -147,10 +187,10 @@ enum ContextParser {
             guard let best = observation.topCandidates(1).first else { return nil }
             let bounds = observation.boundingBox
             let fullImageBounds = CGRect(
-                x: (region.minX + bounds.minX * region.width) / imageBounds.width,
-                y: (imageBounds.height - region.maxY + bounds.minY * region.height) / imageBounds.height,
-                width: bounds.width * region.width / imageBounds.width,
-                height: bounds.height * region.height / imageBounds.height
+                x: (region.minX + bounds.minX * region.width) / frameSize.width,
+                y: (frameSize.height - region.maxY + bounds.minY * region.height) / frameSize.height,
+                width: bounds.width * region.width / frameSize.width,
+                height: bounds.height * region.height / frameSize.height
             )
             return RecognizedLine(text: best.string, bounds: fullImageBounds, confidence: best.confidence)
         }

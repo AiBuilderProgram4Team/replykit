@@ -81,9 +81,15 @@ struct CaptureSession: Sendable {
     let expiresAt: Date
     private(set) var version = 0
     private var segments: [Segment]? = []
-    private var lastRecognition: (
-        digest: SHA256.Digest, region: ContextParser.ImportRegion, lines: [RecognizedLine], observedAt: Date
-    )?
+    private struct ImageRecognition: Sendable {
+        let encodedDigest: SHA256.Digest
+        let region: ContextParser.ImportRegion
+        let identity: ContextParser.ImportedFrame.Identity
+        let lines: [RecognizedLine]
+        let observedAt: Date
+    }
+
+    private var lastRecognition: ImageRecognition?
 
     init(conversationID: UUID, id: UUID = UUID(), startedAt: Date, expiresAt: Date) throws {
         let duration = expiresAt.timeIntervalSince(startedAt)
@@ -147,16 +153,30 @@ struct CaptureSession: Sendable {
 
     mutating func recognizeImportedFrame(
         _ bytes: Data, region: ContextParser.ImportRegion = .wholeImage, frameID: UUID, expectedVersion: Int, at now: Date,
-        recognize: (Data, ContextParser.ImportRegion) throws -> [RecognizedLine] = ContextParser.recognizeImportedImage
+        recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = ContextParser.recognizeImportedImage
     ) throws -> ContextDraft {
         guard activeSegments(at: now) != nil else { throw Failure.inactive }
         guard expectedVersion == version else { throw Failure.staleVersion }
         guard (1...ContextParser.maximumImportBytes).contains(bytes.count) else { throw Failure.invalidObservation }
+        try Task.checkCancellation()
         let digest = SHA256.hash(data: bytes)
-        let cached = lastRecognition.flatMap { $0.digest == digest && $0.region == region ? $0.lines : nil }
-        let lines = try cached ?? recognize(bytes, region)
+        let cached = lastRecognition.flatMap { $0.region == region ? $0 : nil }
+        let identity: ContextParser.ImportedFrame.Identity
+        let lines: [RecognizedLine]
+        if let cached, cached.encodedDigest == digest {
+            identity = cached.identity
+            lines = cached.lines
+        } else {
+            let frame = try ContextParser.prepareImportedImage(bytes, region: region)
+            try Task.checkCancellation()
+            identity = frame.identity
+            lines = try cached.flatMap { $0.identity == identity ? $0.lines : nil } ?? recognize(frame)
+        }
+        try Task.checkCancellation()
         let draft = try ContextParser.parse(lines: lines, frameID: frameID)
-        lastRecognition = (digest, region, lines, now)
+        lastRecognition = ImageRecognition(
+            encodedDigest: digest, region: region, identity: identity, lines: lines, observedAt: now
+        )
         return draft
     }
 

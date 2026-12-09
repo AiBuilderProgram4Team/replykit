@@ -26,6 +26,14 @@ Feature: Verified context, learning, decision routing, and skills
     And a later confirmation only permits this import while its session and revision are current
 
   @FR-FULL-014
+  Scenario: An unchanged selected region can reuse the last local recognition
+    Given one active Capture Session and a previously recognized screenshot region
+    When a new image has the same selected pixels and full-frame geometry
+    Then recognition can reuse those lines without running OCR again
+    And the new import has fresh source identities and requires its own room confirmation
+    But a changed selected region or full-frame geometry requires fresh recognition
+
+  @FR-FULL-014
   Scenario: Revocation stops collection and invalidates cached context
     Given a capture session with temporary frames and a pending OCR result
     When the user withdraws capture consent
@@ -54,6 +62,14 @@ Feature: Verified context, learning, decision routing, and skills
     Then confirmation shows how many current preferences depend on the evidence
     And choosing only the first preference preserves the other preference and their evidence
     And a change to the reviewed dependents requires a fresh confirmation before removing the evidence
+
+  @FR-FULL-015
+  Scenario: Evidence correction follows the reviewed dependents
+    Given two authorized preferences share the same evidence
+    When the user reviews the correction
+    Then confirmation shows how many current preferences depend on the evidence
+    And a dependent added or changed before confirmation prevents the replacement
+    And a fresh confirmation preserves only the preference the user explicitly reconfirms
 
   @FR-FULL-015
   Scenario: Goal export uses only the authorized conversation

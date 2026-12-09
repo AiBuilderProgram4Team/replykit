@@ -233,7 +233,19 @@ enum SyntheticFrame {
         }
     }
 
-    enum RenderError: Error { case missingImage }
+    enum RenderError: Error { case missingImage, invalidEncoding }
+
+    static func png(_ image: CGImage, description: String? = nil) throws -> Data {
+        let data = NSMutableData()
+        guard let writer = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        else { throw RenderError.invalidEncoding }
+        let properties = description.map {
+            [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGDescription: $0]] as CFDictionary
+        }
+        CGImageDestinationAddImage(writer, image, properties)
+        guard CGImageDestinationFinalize(writer) else { throw RenderError.invalidEncoding }
+        return data as Data
+    }
 
     static func render(lines: [Line], typeface: String = "Helvetica", size: CGFloat = 39, dark: Bool = false) throws -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()

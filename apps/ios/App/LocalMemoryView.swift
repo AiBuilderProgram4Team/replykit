@@ -6,10 +6,10 @@ struct LocalMemoryView: View {
         case conversation, value, evidence, search, goalSearch, goalValue, goalEvidence
     }
 
-    private enum Editor: Equatable {
+    private enum Editor {
         case new
         case preference(UUID, expiresAt: Date)
-        case evidence(UUID, expiresAt: Date)
+        case evidence(LocalPreference)
 
         var title: String {
             switch self {
@@ -27,9 +27,16 @@ struct LocalMemoryView: View {
         var expiresAt: Date? {
             switch self {
             case .new: nil
-            case let .preference(_, expiresAt), let .evidence(_, expiresAt): expiresAt
+            case let .preference(_, expiresAt): expiresAt
+            case let .evidence(preference): preference.expiresAt
             }
         }
+    }
+
+    private struct EvidenceReplacement {
+        let review: PreferenceEvidenceReview
+        let value: String
+        let note: String
     }
 
     private enum ExportKind: Sendable {
@@ -88,6 +95,7 @@ struct LocalMemoryView: View {
     @State private var evidence = ""
     @State private var editor: Editor = .new
     @State private var confirmingEvidenceReplacement = false
+    @State private var evidenceReplacement: EvidenceReplacement?
     @State private var unavailable = false
     @State private var showingResetConfirmation = false
     @State private var resetFailed = false
@@ -97,7 +105,7 @@ struct LocalMemoryView: View {
     @State private var exportWrite: Task<Void, Never>?
     @State private var exportStatus: ExportStatus?
     @State private var confirmingForget = false
-    @State private var forgetRequest: PreferenceForgetPreview?
+    @State private var forgetRequest: PreferenceEvidenceReview?
     @State private var preferenceVersionChanged = false
     @State private var goals: [PresentedGoal] = []
     @State private var showingGoals = false
@@ -214,11 +222,11 @@ struct LocalMemoryView: View {
         } message: {
             Text("這會清除所有本機對話的偏好、目標及其依據。")
         }
-        .alert("更正這項偏好的依據？", isPresented: $confirmingEvidenceReplacement) {
-            Button("取消", role: .cancel) {}
-            Button("更正依據並保留這項偏好", role: .destructive, action: save)
-        } message: {
-            Text("舊依據及所有使用它的偏好都會失效。只有這次重新確認的偏好會保留，到期日不變。")
+        .alert("更正這項偏好的依據？", isPresented: $confirmingEvidenceReplacement, presenting: evidenceReplacement) { request in
+            Button("取消", role: .cancel, action: clearEvidenceReplacement)
+            Button("更正依據並保留這項偏好", role: .destructive) { replaceEvidence(request) }
+        } message: { request in
+            Text("有 \(request.review.preferenceCount) 筆偏好使用舊依據。更正後，只保留本次確認的偏好，到期日不變。")
         }
         .alert("匯出這段對話的\(exportConfirmation?.kind.label ?? "偏好")？",
                isPresented: $confirmingExport, presenting: exportConfirmation) { request in
@@ -314,7 +322,7 @@ struct LocalMemoryView: View {
             Button("儲存偏好", action: requestSave)
             .accessibilityIdentifier("savePreference")
             .disabled(!canSave)
-            if editor != .new { Button("取消編輯", action: clearEditor) }
+            if editor.expiresAt != nil { Button("取消編輯", action: clearEditor) }
         }
     }
 
@@ -325,12 +333,26 @@ struct LocalMemoryView: View {
 
     private func requestSave() {
         guard canSave else { return }
-        if case .evidence = editor {
+        switch editor {
+        case .new:
+            change { store, consent in
+                _ = try store.savePreference(value, evidenceNote: evidence, for: consent, until: consent.expiresAt, at: Date())
+            }
+        case let .preference(id, _):
+            change { store, consent in
+                try store.correctPreference(id, value: value, for: consent, at: Date())
+            }
+        case let .evidence(preference):
+            clearEvidenceReplacement()
             editingField = nil
-            confirmingEvidenceReplacement = true
-        } else {
-            save()
+            change { store, consent in
+                let review = try store.reviewPreferenceEvidence(preference, for: consent, at: Date())
+                evidenceReplacement = EvidenceReplacement(review: review, value: value, note: evidence)
+                confirmingEvidenceReplacement = true
+            }
+            return
         }
+        if !unavailable { clearEditor() }
     }
 
     private var preferenceSearch: some View {
@@ -376,12 +398,14 @@ struct LocalMemoryView: View {
                     }
                     .privacySensitive()
                     Button("編輯這項偏好") {
+                        preferenceVersionChanged = false
                         editor = .preference(preference.id, expiresAt: preference.expiresAt)
                         value = preference.value
                         evidence = ""
                     }
                     Button("更正這項偏好的依據") {
-                        editor = .evidence(preference.id, expiresAt: preference.expiresAt)
+                        preferenceVersionChanged = false
+                        editor = .evidence(preference)
                         value = preference.value
                         evidence = preference.evidenceNote
                     }
@@ -585,17 +609,12 @@ struct LocalMemoryView: View {
         reload()
     }
 
-    private func save() {
+    private func replaceEvidence(_ request: EvidenceReplacement) {
+        clearEvidenceReplacement()
         change { store, consent in
-            let now = Date()
-            switch editor {
-            case .new:
-                _ = try store.savePreference(value, evidenceNote: evidence, for: consent, until: consent.expiresAt, at: now)
-            case let .preference(id, _):
-                try store.correctPreference(id, value: value, for: consent, at: now)
-            case let .evidence(id, _):
-                _ = try store.replaceEvidenceForPreference(id, value: value, note: evidence, for: consent, at: now)
-            }
+            _ = try store.replaceEvidenceForPreference(
+                request.review, value: request.value, note: request.note, for: consent, at: Date()
+            )
         }
         if !unavailable { clearEditor() }
     }
@@ -633,6 +652,7 @@ struct LocalMemoryView: View {
         } catch LocalPreferenceStore.StoreError.stalePreference, LocalPreferenceStore.StoreError.missingPreference,
                 LocalPreferenceStore.StoreError.missingEvidence {
             reload()
+            clearEditor()
             clearForget()
             preferenceVersionChanged = true
         } catch {
@@ -678,7 +698,12 @@ struct LocalMemoryView: View {
         editor = .new
         value = ""
         evidence = ""
+        clearEvidenceReplacement()
+    }
+
+    private func clearEvidenceReplacement() {
         confirmingEvidenceReplacement = false
+        evidenceReplacement = nil
     }
 
     private func clearSearches() {
@@ -701,12 +726,12 @@ struct LocalMemoryView: View {
         clearForget()
         editingField = nil
         change { store, consent in
-            forgetRequest = try store.previewForgetting(preference, for: consent, at: Date())
+            forgetRequest = try store.reviewPreferenceEvidence(preference, for: consent, at: Date())
             confirmingForget = true
         }
     }
 
-    private func forget(_ request: PreferenceForgetPreview, removing removal: PreferenceForgetPreview.Removal) {
+    private func forget(_ request: PreferenceEvidenceReview, removing removal: PreferenceEvidenceReview.Removal) {
         clearForget()
         change { store, consent in
             try store.forget(request, removing: removal, for: consent, at: Date())
