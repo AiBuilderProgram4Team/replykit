@@ -23,6 +23,16 @@ xcrun simctl launch "$simulator" local.communication.spike
 2. Enable **Communication Spike** under **Settings → General → Keyboard → Keyboards**. In the practice field, use the globe to select the extension. If the software keyboard is hidden, use Simulator’s **I/O → Keyboard → Toggle Software Keyboard**.
 3. Type a letter, add a space, delete it, then switch back using the globe. Tap **Revoke staged context** and confirm further copy is disabled.
 
+## Automated Simulator UI replay
+
+From the repository root, run the two XCUITests on a fresh iPhone 17 simulator with iOS 26.5 installed:
+
+```sh
+apps/ios/Tests/SimulatorUITests/run.sh
+```
+
+The runner builds the app and its actual keyboard extension, installs the separate Synthetic Chat fixture, and exercises the copy-only flow and third-party keyboard. It prints test counts and removes its temporary simulator and result bundle. Use the Xcode Simulator tests for UI regressions and the Debug **Local reply** row to check that timing is displayed. Device performance requires physical measurement.
+
 ## Cross-app simulator verification
 
 With the same simulator booted, build and launch the separate offline chat fixture from this directory on Apple silicon:

@@ -1,0 +1,148 @@
+import XCTest
+
+@MainActor
+final class OfflineFlowUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func testOfflineReplyRequiresExplicitCopyAndRevocationStopsAssistance() {
+        let app = XCUIApplication()
+        app.launch()
+
+        stageContext(in: app)
+
+        let reply = app.buttons["Reply"]
+        scrollTo(reply, in: app, upwards: true)
+        XCTAssertTrue(reply.isEnabled)
+        reply.tap()
+        let copy = app.buttons["Copy suggestion"]
+        scrollTo(copy, in: app, upwards: true)
+        XCTAssertTrue(app.staticTexts["Acknowledge first"].exists)
+        XCTAssertTrue(app.staticTexts["Keeps the reply brief. Details can wait for a follow-up."].exists)
+        copy.tap()
+        let alternate = app.buttons["Copy alternative"]
+        scrollTo(alternate, in: app, upwards: true)
+        XCTAssertTrue(app.staticTexts["Clarify next steps"].exists)
+        XCTAssertTrue(app.staticTexts["Clarifies expectations and adds another turn."].exists)
+        XCTAssertTrue(alternate.isEnabled)
+        let timing = app.staticTexts["localReplyDuration"]
+        scrollTo(timing, in: app, upwards: true)
+        XCTAssertTrue(timing.label.hasPrefix("Local reply "))
+
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launch()
+        let composer = host.textFields["syntheticComposer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        composer.tap()
+        composer.press(forDuration: 1)
+        let paste = host.menuItems["Paste"].firstMatch
+        if paste.waitForExistence(timeout: 2) {
+            paste.tap()
+        } else {
+            host.buttons["Paste"].firstMatch.tap()
+        }
+        let allowPaste = host.buttons["Allow Paste"].firstMatch
+        if allowPaste.waitForExistence(timeout: 2) {
+            allowPaste.tap()
+        }
+        XCTAssertEqual(composer.value as? String, "Let me check and get back to you.")
+
+        app.activate()
+        let revoke = app.buttons["Revoke staged context"]
+        scrollTo(revoke, in: app, upwards: false)
+        revoke.tap()
+        XCTAssertTrue(app.staticTexts["Staged context revoked."].exists)
+
+        scrollTo(reply, in: app, upwards: true)
+        XCTAssertFalse(reply.isEnabled)
+        XCTAssertFalse(copy.exists)
+    }
+
+    func testThirdPartyKeyboardPreviewsButOnlyTypesUserKeys() {
+        let app = XCUIApplication()
+        app.launch()
+        stageContext(in: app)
+
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.launch()
+        for label in ["General", "Keyboard"] {
+            let row = settings.staticTexts[label].firstMatch
+            scrollTo(row, in: settings, upwards: true)
+            row.tap()
+        }
+        settings.buttons["KEYBOARDS"].firstMatch.tap()
+        let installed = settings.staticTexts["Communication Spike"].firstMatch
+        if !installed.exists {
+            settings.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Add New Keyboard"))
+                .firstMatch.tap()
+            let keyboard = settings.staticTexts["Communication Spike"].firstMatch
+            scrollTo(keyboard, in: settings, upwards: true)
+            keyboard.tap()
+            XCTAssertTrue(installed.waitForExistence(timeout: 5))
+        }
+
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launch()
+        let composer = host.textFields["syntheticComposer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let reply = host.buttons["Reply"]
+        if !reply.exists {
+            let globe = host.buttons.matching(NSPredicate(format: "label IN %@", ["Next keyboard", "Switch Keyboard", "Switch keyboard"])).firstMatch
+            XCTAssertTrue(globe.waitForExistence(timeout: 5))
+            globe.press(forDuration: 1)
+            host.descendants(matching: .any)["Communication Spike"].firstMatch.tap()
+        }
+
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.isEnabled)
+        reply.tap()
+        let preview = host.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Let me check and get back to you.")
+        ).firstMatch
+        XCTAssertTrue(preview.exists)
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        let cancel = host.buttons["Cancel"]
+        cancel.tap()
+        XCTAssertFalse(cancel.exists)
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+
+        app.activate()
+        let revoke = app.buttons["Revoke staged context"]
+        scrollTo(revoke, in: app, upwards: false)
+        revoke.tap()
+        XCTAssertTrue(app.staticTexts["Staged context revoked."].exists)
+
+        host.activate()
+        composer.tap()
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertFalse(reply.isEnabled)
+        host.buttons["q"].tap()
+        XCTAssertEqual(composer.value as? String, "q")
+    }
+
+    private func stageContext(in app: XCUIApplication) {
+        let input = app.textViews["Context to stage"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("SYNTHETIC: 3 PM?")
+        app.buttons["Stage context"].tap()
+        XCTAssertTrue(app.staticTexts["Staged for up to five minutes."].exists)
+    }
+
+    private func scrollTo(_ element: XCUIElement, in app: XCUIApplication, upwards: Bool) {
+        for _ in 0..<5 {
+            if element.isHittable { return }
+            if upwards {
+                app.swipeUp()
+            } else {
+                app.swipeDown()
+            }
+        }
+        XCTAssertTrue(element.isHittable)
+    }
+}

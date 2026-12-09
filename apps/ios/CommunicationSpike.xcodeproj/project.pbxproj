@@ -16,10 +16,12 @@
 		100000000000000000000008 /* OfflineAssistance.swift in Keyboard Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
 		100000000000000000000009 /* ContextSnapshot.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010; };
 		100000000000000000000010 /* ContextSnapshot.swift in Keyboard Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010; };
+		100000000000000000000011 /* OfflineFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000011; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
 		300000000000000000000001 /* Keyboard proxy */ = {isa = PBXContainerItemProxy; containerPortal = 400000000000000000000001; proxyType = 1; remoteGlobalIDString = 400000000000000000000003; remoteInfo = SpikeKeyboard; };
+		300000000000000000000002 /* Test app proxy */ = {isa = PBXContainerItemProxy; containerPortal = 400000000000000000000001; proxyType = 1; remoteGlobalIDString = 400000000000000000000002; remoteInfo = CommunicationSpike; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -37,11 +39,13 @@
 		200000000000000000000008 /* ContextParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/ContextParser.swift; sourceTree = "<group>"; };
 		200000000000000000000009 /* OfflineAssistance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/OfflineAssistance.swift; sourceTree = "<group>"; };
 		200000000000000000000010 /* ContextSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/ContextSnapshot.swift; sourceTree = "<group>"; };
+		200000000000000000000011 /* OfflineFlowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/SimulatorUITests/OfflineFlowUITests.swift; sourceTree = "<group>"; };
+		200000000000000000000012 /* CommunicationSpikeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = CommunicationSpikeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
-		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 200000000000000000000009, 200000000000000000000010, 600000000000000000000002, ); sourceTree = "<group>"; };
-		600000000000000000000002 /* Products */ = {isa = PBXGroup; children = (200000000000000000000006, 200000000000000000000007, ); name = Products; sourceTree = "<group>"; };
+		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 200000000000000000000009, 200000000000000000000010, 200000000000000000000011, 600000000000000000000002, ); sourceTree = "<group>"; };
+		600000000000000000000002 /* Products */ = {isa = PBXGroup; children = (200000000000000000000006, 200000000000000000000007, 200000000000000000000012, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -67,12 +71,26 @@
 			productReference = 200000000000000000000007;
 			productType = "com.apple.product-type.app-extension";
 		};
+		400000000000000000000004 /* CommunicationSpikeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000000000000000000004;
+			buildPhases = (500000000000000000000004, );
+			buildRules = ();
+			dependencies = (800000000000000000000002, );
+			name = CommunicationSpikeUITests;
+			productName = CommunicationSpikeUITests;
+			productReference = 200000000000000000000012;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
 		400000000000000000000001 /* Project */ = {
 			isa = PBXProject;
-			attributes = {LastUpgradeCheck = 2660; };
+			attributes = {
+				LastUpgradeCheck = 2660;
+				TargetAttributes = {400000000000000000000004 = {TestTargetID = 400000000000000000000002; }; };
+			};
 			buildConfigurationList = 700000000000000000000001;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
@@ -82,17 +100,19 @@
 			productRefGroup = 600000000000000000000002;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (400000000000000000000002, 400000000000000000000003, );
+			targets = (400000000000000000000002, 400000000000000000000003, 400000000000000000000004, );
 		};
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
 		500000000000000000000001 /* App Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001, 100000000000000000000002, 100000000000000000000006, 100000000000000000000007, 100000000000000000000009, ); runOnlyForDeploymentPostprocessing = 0; };
 		500000000000000000000002 /* Keyboard Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000003, 100000000000000000000004, 100000000000000000000008, 100000000000000000000010, ); runOnlyForDeploymentPostprocessing = 0; };
+		500000000000000000000004 /* UI Test Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000011, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
 		800000000000000000000001 /* Keyboard dependency */ = {isa = PBXTargetDependency; target = 400000000000000000000003; targetProxy = 300000000000000000000001; };
+		800000000000000000000002 /* Test app dependency */ = {isa = PBXTargetDependency; target = 400000000000000000000002; targetProxy = 300000000000000000000002; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -180,12 +200,24 @@
 			};
 			name = Release;
 		};
+		900000000000000000000007 /* UI Test Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = local.communication.spike.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TEST_TARGET_NAME = CommunicationSpike;
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
 		700000000000000000000001 /* Project configs */ = {isa = XCConfigurationList; buildConfigurations = (900000000000000000000001, 900000000000000000000002, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		700000000000000000000002 /* App configs */ = {isa = XCConfigurationList; buildConfigurations = (900000000000000000000003, 900000000000000000000004, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		700000000000000000000003 /* Keyboard configs */ = {isa = XCConfigurationList; buildConfigurations = (900000000000000000000005, 900000000000000000000006, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		700000000000000000000004 /* UI Test configs */ = {isa = XCConfigurationList; buildConfigurations = (900000000000000000000007, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 	};
 	rootObject = 400000000000000000000001;
