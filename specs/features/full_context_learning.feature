@@ -213,6 +213,15 @@ Feature: Verified context, learning, decision routing, and skills
     And the import executes no Git commands or repository hooks
 
   @FR-FULL-023
+  Scenario: Deselecting a staged skill preserves dependency and permission gates
+    Given an approved staged skill has a selected dependent
+    When the operator deselects the exact skill pin in the same scope
+    Then the selection and pending share review stay intact until the dependent is deselected
+    And a successful deselection invalidates the pending share review and preserves provenance
+    And reopening a checkpoint preserves the deselection
+    And restoring a pin requires the exact dependency selections and current permission ceiling
+
+  @FR-FULL-023
   Scenario: A shared archive requires its own recipient approval
     Given a verified declarative share archive and a separate recipient scope
     When the recipient provides an approval for the exact package and capabilities

@@ -22,6 +22,7 @@ from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 
 _LEGACY_FORMAT = "replykit-skill-quarantine/v1"
 _FORMAT = "replykit-skill-quarantine/v2"
+_DESELECTED_FORMAT = "replykit-skill-quarantine/v3"
 _CHECKPOINT_LIMIT = 262_144
 _REVISION_LIMIT = 128
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -135,8 +136,9 @@ def write_checkpoint(path: Path, quarantine: SkillQuarantine, *, scope: UUID) ->
     if len(staged) > _REVISION_LIMIT:
         raise SkillExchangeRejected("too many checkpoint revisions")
     revisions = sorted((_Revision.staged(skill) for skill in staged), key=lambda item: (item.pin.name, item.pin.version))
+    all_selected = {pin.name for pin in selected} == {item.pin.name for item in revisions}
     data = json.dumps({
-        "format": _FORMAT, "scope": str(scope),
+        "format": _FORMAT if all_selected else _DESELECTED_FORMAT, "scope": str(scope),
         "revisions": [asdict(item) for item in revisions],
         "selected": [asdict(pin) for pin in sorted(selected, key=lambda pin: pin.name)],
     }, separators=(",", ":"), sort_keys=True).encode("ascii")
@@ -240,7 +242,8 @@ def _infer_legacy_forks(revisions: dict[SkillPackagePin, _Revision]) -> None:
 def _parse_checkpoint(data: bytes, scope: UUID) -> tuple[dict[SkillPackagePin, _Revision], tuple[SkillPackagePin, ...]]:
     record = json.loads(data, object_pairs_hook=_unique_fields)
     if (not isinstance(record, dict) or record.keys() != {"format", "scope", "revisions", "selected"}
-            or record["format"] not in (_FORMAT, _LEGACY_FORMAT) or record["scope"] != str(scope)):
+            or record["format"] not in (_FORMAT, _LEGACY_FORMAT, _DESELECTED_FORMAT)
+            or record["scope"] != str(scope)):
         raise SkillExchangeRejected("invalid checkpoint format or scope")
     revisions = record["revisions"]
     selected = record["selected"]
@@ -250,10 +253,11 @@ def _parse_checkpoint(data: bytes, scope: UUID) -> tuple[dict[SkillPackagePin, _
     parsed = tuple(_revision(item, legacy=legacy) for item in revisions)
     by_pin = {item.pin: item for item in parsed}
     selected_pins = tuple(_pin(item) for item in selected)
+    selected_names = {pin.name for pin in selected_pins}
     if (len({(pin.name, pin.version) for pin in by_pin}) != len(parsed)
             or set(selected_pins) - by_pin.keys()
-            or len(selected_pins) != len({pin.name for pin in by_pin})
-            or {pin.name for pin in selected_pins} != {pin.name for pin in by_pin}):
+            or len(selected_pins) != len(selected_names)
+            or (record["format"] != _DESELECTED_FORMAT and selected_names != {pin.name for pin in by_pin})):
         raise SkillExchangeRejected("invalid checkpoint version selection")
     if legacy:
         _infer_legacy_forks(by_pin)

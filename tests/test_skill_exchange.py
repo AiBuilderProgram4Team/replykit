@@ -136,6 +136,96 @@ class SkillExchangeTests(unittest.TestCase):
         self.assertEqual(self.exchange.current("synthetic-rules", scope=self.scope), base)
         self.assertEqual(self.exchange.current("synthetic-reply", scope=self.scope), dependent)
 
+    def test_deselection_preserves_dependency_edges_and_reopens_unselected_history(self):
+        original_path = self.make_package("synthetic-rules")
+        original, original_permit = self.stage(original_path)
+        base_path = self.make_package("synthetic-rules", version="2.0.0")
+        base, base_permit = self.stage(base_path)
+        dependent_path = self.make_package(dependencies=[base.package.pin])
+        dependent, dependent_permit = self.stage(
+            dependent_path, known_dependencies={"synthetic-rules": base.package},
+        )
+        pending = self.exchange.prepare_share(base_permit, name="synthetic-share", version="1.0.0")
+        for pin, scope in (
+            (base_permit.pin, self.other_scope),
+            (original_permit.pin, self.scope),
+            (base_permit.pin, self.scope),
+        ):
+            with self.assertRaises(SkillExchangeRejected):
+                self.exchange.deselect(pin, scope=scope)
+        self.assertEqual(self.exchange.current(base_permit.pin.name, scope=self.scope), base)
+        self.assertEqual(self.exchange.current(dependent_permit.pin.name, scope=self.scope), dependent)
+        self.assertTrue(self.exchange.review_share(pending, scope=self.scope))
+
+        self.exchange.deselect(dependent_permit.pin, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.review_share(pending, scope=self.scope)
+        fresh = self.exchange.prepare_share(base_permit, name="synthetic-share", version="1.0.0")
+        self.exchange.deselect(dependent_permit.pin, scope=self.scope)
+        self.assertTrue(self.exchange.review_share(fresh, scope=self.scope))
+        self.exchange.deselect(base_permit.pin, scope=self.scope)
+        self.assertIsNone(self.exchange.current(base_permit.pin.name, scope=self.scope))
+
+        grants = {
+            original_permit.pin: LocalRevisionGrant(original_permit, original_path),
+            base_permit.pin: LocalRevisionGrant(base_permit, base_path),
+            dependent_permit.pin: LocalRevisionGrant(dependent_permit, dependent_path),
+        }
+        checkpoint = self.root.resolve() / "deselected.json"
+        digest = write_checkpoint(checkpoint, self.exchange, scope=self.scope)
+        record = json.loads(checkpoint.read_bytes())
+        self.assertEqual(record["format"], "replykit-skill-quarantine/v3")
+        self.assertEqual(record["selected"], [])
+        older = self.root.resolve() / "mislabeled-v2.json"
+        older.write_text(json.dumps({**record, "format": "replykit-skill-quarantine/v2"}))
+        older.chmod(0o600)
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(older, expected_digest=sha256(older.read_bytes()).hexdigest(),
+                              scope=self.scope, grants=grants)
+        reopened = reopen_checkpoint(checkpoint, expected_digest=digest, scope=self.scope, grants=grants)
+        self.assertIsNone(reopened.current(base_permit.pin.name, scope=self.scope))
+        self.assertIsNone(reopened.current(dependent_permit.pin.name, scope=self.scope))
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.restore(dependent_permit)
+        self.assertEqual(reopened.restore(original_permit), original)
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.restore(dependent_permit)
+        self.assertEqual(reopened.restore(base_permit), base)
+        self.assertEqual(reopened.restore(dependent_permit), dependent)
+        selected = self.root.resolve() / "reselections.json"
+        write_checkpoint(selected, reopened, scope=self.scope)
+        self.assertEqual(json.loads(selected.read_bytes())["format"], "replykit-skill-quarantine/v2")
+
+    def test_deselected_identity_cannot_be_reused_or_restore_broader_permissions(self):
+        broad = self.permissions | {"scoped_memory"}
+        broad_path = self.make_package(permissions=broad)
+        narrow_path = self.make_package(version="2.0.0")
+        source_path = self.make_package("synthetic-other")
+        _, broad_permit = self.stage(broad_path, permissions=broad)
+        narrow, narrow_permit = self.stage(narrow_path)
+        _, source_permit = self.stage(source_path)
+        self.exchange.deselect(narrow_permit.pin, scope=self.scope)
+
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.restore(broad_permit)
+        with self.assertRaises(SkillExchangeRejected):
+            self.stage(self.make_package(version="3.0.0", permissions=broad), permissions=broad)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.fork(source_permit, name=narrow_permit.pin.name, version="3.0.0")
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.prepare_share(source_permit, name=narrow_permit.pin.name, version="3.0.0")
+        self.assertIsNone(self.exchange.current(narrow_permit.pin.name, scope=self.scope))
+        checkpoint = self.root.resolve() / "restricted.json"
+        digest = write_checkpoint(checkpoint, self.exchange, scope=self.scope)
+        reopened = reopen_checkpoint(checkpoint, expected_digest=digest, scope=self.scope, grants={
+            broad_permit.pin: LocalRevisionGrant(broad_permit, broad_path),
+            narrow_permit.pin: LocalRevisionGrant(narrow_permit, narrow_path),
+            source_permit.pin: LocalRevisionGrant(source_permit, source_path),
+        })
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.restore(broad_permit)
+        self.assertEqual(reopened.restore(narrow_permit), narrow)
+
     def test_fork_keeps_parent_pin_license_and_documents_immutable(self):
         folder = self.make_package()
         parent, permit = self.stage(folder)

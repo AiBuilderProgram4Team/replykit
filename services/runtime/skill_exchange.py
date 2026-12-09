@@ -213,6 +213,25 @@ class SkillQuarantine:
         with self._lock:
             return self._selected.get(name)
 
+    def deselect(self, expected: SkillPackagePin, *, scope: UUID) -> None:
+        self._require_scope(scope)
+        with self._lock:
+            current = self._selected.get(expected.name)
+            if current is None:
+                known = self._history.get((expected.name, expected.version))
+                if known is not None and known.package.pin == expected:
+                    return
+            if current is None or current.package.pin != expected:
+                raise SkillExchangeRejected("deselection requires the current skill pin")
+            remaining = self._selected.copy()
+            del remaining[expected.name]
+            _check_selected(remaining)
+            self._selected = remaining
+            self._pending_share = None
+
+    def _has_history(self, name: str) -> bool:
+        return any(pin_name == name for pin_name, _version in self._history)
+
     def _authorized_revision(self, permit: ImportPermit) -> StagedSkill:
         self._require_scope(permit.scope)
         pin = permit.pin
@@ -319,6 +338,8 @@ class SkillQuarantine:
         self._require_scope(permit.scope)
         with self._lock:
             current = self._selected.get(permit.pin.name)
+            if current is None and self._has_history(permit.pin.name):
+                raise SkillExchangeRejected("restore a deselected skill before updating")
             candidate = self._read_candidate(permit, verify, current.package if current else None)
             if current and _version_number(candidate.pin.version) < _version_number(current.package.pin.version):
                 raise SkillExchangeRejected("use explicit restore for an older skill revision")
@@ -334,15 +355,18 @@ class SkillQuarantine:
     def restore(self, permit: ImportPermit) -> StagedSkill:
         with self._lock:
             revision = self._authorized_revision(permit)
-            current = self._selected[permit.pin.name]
-            if not revision.package.permissions <= current.package.permissions:
+            current = self._selected.get(permit.pin.name)
+            previous = (current,) if current is not None else (
+                known for (name, _version), known in self._history.items() if name == permit.pin.name
+            )
+            if any(not revision.package.permissions <= known.package.permissions for known in previous):
                 raise SkillExchangeRejected("restoring would increase skill permissions")
             return self._select(revision)
 
     def fork(self, permit: ImportPermit, *, name: str, version: str) -> StagedSkill:
         with self._lock:
             parent = self._authorized_revision(permit).package
-            if name in self._selected:
+            if self._has_history(name):
                 raise SkillExchangeRejected("fork requires a new skill identity")
             fork, _ = self._derive(parent, name, version, shareable=False, known_dependencies=self._selected_packages())
             return self._select(StagedSkill(fork, parent.pin, acquisition=SkillAcquisition.FORK))
@@ -352,7 +376,7 @@ class SkillQuarantine:
             source = self._authorized_revision(permit).package
             if not source.permissions <= {"selected_context"}:
                 raise SkillExchangeRejected("private-data permissions cannot appear in a shareable package")
-            if name == source.pin.name or name in self._selected:
+            if self._has_history(name):
                 raise SkillExchangeRejected("a filtered export requires a new skill identity")
             package, files = self._derive(source, name, version, shareable=True, known_dependencies=self._selected_packages())
             documents = tuple(sorted(files.items()))
