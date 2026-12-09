@@ -11,14 +11,23 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from services.runtime import skill_checkpoint
 from services.runtime.skill_checkpoint import (
-    ForkRevisionGrant, LocalRevisionGrant, reopen_checkpoint, write_checkpoint,
+    ArchiveRevisionGrant, ForkRevisionGrant, LocalRevisionGrant, reopen_checkpoint, write_checkpoint,
 )
 from services.runtime.skill_exchange import ImportPermit, SharePermit, SkillExchangeRejected, SkillQuarantine
 from services.runtime.skill_package import SkillPackageRejected, verify_skill_package, verify_skill_package_bytes
+
+
+def skill_zip(entries, **options):
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        for name, data in entries:
+            entry = ZipInfo(name) if isinstance(name, str) else name
+            archive.writestr(entry, data, **options)
+    return buffer.getvalue()
 
 
 class SkillExchangeTests(unittest.TestCase):
@@ -188,6 +197,232 @@ class SkillExchangeTests(unittest.TestCase):
         _, permit = self.stage(self.make_package(permissions=private), permissions=private)
         with self.assertRaises(SkillExchangeRejected):
             self.exchange.prepare_share(permit, name="synthetic-shared", version="1.0.0")
+
+    def test_reviewed_share_round_trips_to_a_recipient_without_extraction(self):
+        original, permit = self.stage(self.make_package())
+        prepared = self.exchange.prepare_share(permit, name="synthetic-share", version="1.0.0")
+        approval = SharePermit(self.scope, original.package.pin, prepared.digest, prepared.review_id)
+        archive = self.exchange.export(prepared, approval)
+        recipient = SkillQuarantine(self.other_scope)
+        receive = ImportPermit(self.other_scope, prepared.package_pin, self.permissions)
+        with patch.object(ZipFile, "extract", side_effect=AssertionError("archive was extracted")), \
+             patch.object(ZipFile, "extractall", side_effect=AssertionError("archive was extracted")):
+            with self.assertRaises(SkillExchangeRejected):
+                recipient.stage_archive(archive, replace(receive, scope=self.scope))
+            with self.assertRaises(SkillExchangeRejected):
+                recipient.stage_archive(archive, replace(receive, permission_ceiling=frozenset()))
+            with self.assertRaises(SkillExchangeRejected):
+                recipient.stage_archive(archive, replace(receive, pin=replace(receive.pin, digest="0" * 64)))
+            staged = recipient.stage_archive(archive, receive)
+
+        self.assertEqual(staged.package.pin, prepared.package_pin)
+        self.assertEqual(staged.package.source_revision, original.package.pin.digest)
+        self.assertEqual(staged.package.license, original.package.license)
+        self.assertEqual(recipient.current(receive.pin.name, scope=self.other_scope), staged)
+        self.assertIsNone(staged.git_commit)
+
+    def test_checkpoint_revalidates_the_recipient_archive_without_extraction(self):
+        original_path = self.make_package(body="SYNTHETIC_ARCHIVE_BODY")
+        original, permit = self.stage(original_path)
+        prepared = self.exchange.prepare_share(permit, name="synthetic-share", version="1.0.0")
+        archive = self.exchange.export(
+            prepared, SharePermit(self.scope, original.package.pin, prepared.digest, prepared.review_id)
+        )
+        receive = ImportPermit(self.scope, prepared.package_pin, self.permissions)
+        imported = self.exchange.stage_archive(archive, receive)
+        path = self.root.resolve() / "quarantine.json"
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        self.assertNotIn("SYNTHETIC_ARCHIVE_BODY", path.read_text())
+        grants = {
+            original.package.pin: LocalRevisionGrant(permit, original_path),
+            imported.package.pin: ArchiveRevisionGrant(receive, archive),
+        }
+        self.assertNotIn("SYNTHETIC_ARCHIVE_BODY", repr(grants))
+        reopened = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        self.assertEqual(reopened.current(receive.pin.name, scope=self.scope), imported)
+        grants[imported.package.pin] = ArchiveRevisionGrant(receive, archive[:-1])
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+
+    def test_checkpoint_requires_first_acquisition_kind_for_identical_artifacts(self):
+        folder = self.make_package()
+        permit = self.permit(folder)
+        documents = [(permit.pin.name + "/" + file.name, file.read_bytes()) for file in sorted(folder.iterdir())]
+        data = skill_zip(documents)
+        directory_grant = LocalRevisionGrant(permit, folder)
+        archive_grant = ArchiveRevisionGrant(permit, data)
+        for first in ("archive", "local"):
+            with self.subTest(first=first):
+                quarantine = SkillQuarantine(self.scope)
+                if first == "archive":
+                    staged = quarantine.stage_archive(data, permit)
+                    self.assertIs(quarantine.stage_local(folder, permit), staged)
+                    original, other = archive_grant, directory_grant
+                else:
+                    staged = quarantine.stage_local(folder, permit)
+                    self.assertIs(quarantine.stage_archive(data, permit), staged)
+                    original, other = directory_grant, archive_grant
+                path = self.root.resolve() / f"{first}.json"
+                digest = write_checkpoint(path, quarantine, scope=self.scope)
+                stored = json.loads(path.read_bytes())
+                self.assertEqual(stored["format"], "replykit-skill-quarantine/v2")
+                self.assertEqual(stored["revisions"][0]["acquisition"], first)
+                restored = reopen_checkpoint(path, expected_digest=digest, scope=self.scope,
+                                             grants={permit.pin: original})
+                self.assertEqual(restored.current(permit.pin.name, scope=self.scope), staged)
+                with self.assertRaises(SkillExchangeRejected):
+                    reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={permit.pin: other})
+
+    def test_malformed_archive_offset_raises_domain_error_without_changing_selection(self):
+        folder = self.make_package()
+        original, permit = self.stage(folder)
+        docs = [(permit.pin.name + "/" + file.name, file.read_bytes()) for file in sorted(folder.iterdir())]
+        data = bytearray(skill_zip(docs))
+        central_directory_offset = data.rindex(b"PK\x05\x06") + 16
+        offset = int.from_bytes(data[central_directory_offset:central_directory_offset + 4], "little")
+        data[central_directory_offset:central_directory_offset + 4] = (offset + 16).to_bytes(4, "little")
+
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.stage_archive(bytes(data), permit)
+        self.assertIs(self.exchange.current(permit.pin.name, scope=self.scope), original)
+
+    def test_legacy_checkpoint_recovers_derived_fork_and_locally_updated_fork(self):
+        folder = self.make_package()
+        parent, parent_permit = self.stage(folder)
+        fork = self.exchange.fork(parent_permit, name="synthetic-fork", version="1.0.0")
+        fork_permit = ImportPermit(self.scope, fork.package.pin, self.permissions)
+        changed = self.make_package(
+            name=fork.package.pin.name, version="2.0.0", body="Synthetic change to fork.",
+            source=fork.package.source, revision=parent.package.pin.digest, license=fork.package.license,
+        )
+        updated, update_permit = self.stage(changed)
+        self.assertEqual(updated.parent, parent.package.pin)
+        path = self.root.resolve() / "legacy.json"
+        write_checkpoint(path, self.exchange, scope=self.scope)
+        record = json.loads(path.read_bytes())
+        record["format"] = "replykit-skill-quarantine/v1"
+        for entry in record["revisions"]:
+            del entry["acquisition"]
+        data = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("ascii")
+        path.write_bytes(data)
+        digest = sha256(data).hexdigest()
+        grants = {
+            parent.package.pin: LocalRevisionGrant(parent_permit, folder),
+            fork.package.pin: ForkRevisionGrant(fork_permit, parent.package.pin),
+            updated.package.pin: LocalRevisionGrant(update_permit, changed, parent.package.pin),
+        }
+        recovered = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        self.assertEqual(recovered.current(fork.package.pin.name, scope=self.scope), updated)
+        self.assertEqual(recovered.restore(fork_permit), fork)
+
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={
+                **grants, updated.package.pin: ForkRevisionGrant(update_permit, parent.package.pin),
+            })
+
+    def test_legacy_checkpoint_keeps_canonical_later_fork_version_local(self):
+        folder = self.make_package()
+        parent, parent_permit = self.stage(folder)
+        first = self.exchange.fork(parent_permit, name="synthetic-fork", version="2.0.0")
+        first_permit = replace(parent_permit, pin=first.package.pin)
+        canonical, files = SkillQuarantine._derive(
+            parent.package, "synthetic-fork", "10.0.0", shareable=False, known_dependencies={},
+        )
+        update = self.root / "synthetic-fork"
+        update.mkdir()
+        for name, contents in files.items():
+            (update / name).write_bytes(contents)
+        later, later_permit = self.stage(update)
+        self.assertEqual(later.package, canonical)
+        self.assertIs(self.exchange.stage_local(update, later_permit), later)
+
+        path = self.root.resolve() / "legacy-canonical-update.json"
+        write_checkpoint(path, self.exchange, scope=self.scope)
+        record = json.loads(path.read_bytes())
+        record["format"] = "replykit-skill-quarantine/v1"
+        for entry in record["revisions"]:
+            del entry["acquisition"]
+        data = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("ascii")
+        path.write_bytes(data)
+        digest = sha256(data).hexdigest()
+        grants = {
+            parent.package.pin: LocalRevisionGrant(parent_permit, folder),
+            first.package.pin: ForkRevisionGrant(first_permit, parent.package.pin),
+            later.package.pin: LocalRevisionGrant(later_permit, update, parent.package.pin),
+        }
+        recovered = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        self.assertEqual(recovered.current(first.package.pin.name, scope=self.scope), later)
+        self.assertEqual(recovered.restore(first_permit), first)
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={
+                **grants, later.package.pin: ForkRevisionGrant(later_permit, parent.package.pin),
+            })
+
+    def test_archive_import_fails_closed_on_unsupported_members_and_envelopes(self):
+        package = self.make_package(body="SYNTHETIC_ARCHIVE_FIXTURE")
+        staged, permit = self.stage(package)
+        policy = self.exchange.prepare_share(permit, name="synthetic-share", version="1.0.0")
+        prefix = permit.pin.name + "/"
+        documents = [(prefix + file.name, file.read_bytes()) for file in sorted(package.iterdir())]
+        canonical = skill_zip(documents)
+        with self.assertWarnsRegex(UserWarning, "Duplicate name"):
+            duplicate = skill_zip([*documents, documents[0]])
+        symlink = ZipInfo(prefix + "LICENSE")
+        symlink.external_attr = (stat.S_IFLNK | 0o600) << 16
+        executable = ZipInfo(prefix + "LICENSE")
+        executable.external_attr = (stat.S_IFREG | 0o755) << 16
+
+        encrypted = bytearray(canonical)
+        encrypted[6] |= 1
+        encrypted[encrypted.index(b"PK\x01\x02") + 8] |= 1
+        rejected = {
+            "directory": skill_zip([*documents, (prefix, b"")]),
+            "outside parent": skill_zip([*documents, ("../LICENSE", b"synthetic")]),
+            "wrong package": skill_zip([*documents, ("another-package/LICENSE", b"synthetic")]),
+            "nested path": skill_zip([*documents, (prefix + "../LICENSE", b"synthetic")]),
+            "unknown filename": skill_zip([*documents, (prefix + "fixture.txt", b"synthetic")]),
+            "symlink": skill_zip([*documents, (symlink, b"synthetic-target")]),
+            "executable": skill_zip([*documents, (executable, b"synthetic-script")]),
+            "duplicate": duplicate,
+            "encrypted": bytes(encrypted),
+            "compressed": skill_zip(documents, compress_type=ZIP_DEFLATED),
+            "too many": skill_zip([*documents, *((f"extra-{n}", b"x") for n in range(8))]),
+            "oversized document": skill_zip([*documents, (prefix + "LICENSE", b"x" * 16_385)]),
+            "oversized archive": b"x" * 150_000,
+            "missing manifest": skill_zip(documents[:1]),
+            "invalid CRC": canonical.replace(b"SYNTHETIC_ARCHIVE_FIXTURE", b"MODIFIED_SYNTHETIC_BYTES!"),
+            "truncated": canonical[:-1],
+            "prefixed": b"synthetic envelope" + canonical,
+            "appended": canonical + b"synthetic envelope",
+        }
+        for case, archive in rejected.items():
+            with self.subTest(case=case), self.assertRaises(SkillExchangeRejected):
+                self.exchange.stage_archive(archive, permit)
+        self.assertEqual(self.exchange.current(permit.pin.name, scope=self.scope), staged)
+        self.assertTrue(self.exchange.review_share(policy, scope=self.scope))
+        self.assertIs(self.exchange.stage_archive(canonical, permit), staged)
+
+    def test_archive_requires_exact_dependency_and_respects_previous_permissions(self):
+        dependency_path = self.make_package("synthetic-rules")
+        dependency, dependency_permit = self.stage(dependency_path)
+        package_path = self.make_package(dependencies=(dependency.package.pin,))
+        known = {dependency.package.pin.name: dependency.package}
+        permit = self.permit(package_path, known_dependencies=known)
+        documents = [(permit.pin.name + "/" + file.name, file.read_bytes()) for file in sorted(package_path.iterdir())]
+        recipient = SkillQuarantine(self.scope)
+        archive = skill_zip(documents)
+        with self.assertRaises(SkillExchangeRejected):
+            recipient.stage_archive(archive, permit)
+        recipient.stage_local(dependency_path, dependency_permit)
+        first = recipient.stage_archive(archive, permit)
+
+        broad = self.permissions | {"scoped_memory"}
+        update_path = self.make_package(version="2.0.0", permissions=broad, dependencies=(dependency.package.pin,))
+        update = self.permit(update_path, permissions=broad, known_dependencies=known)
+        changed = [(update.pin.name + "/" + file.name, file.read_bytes()) for file in sorted(update_path.iterdir())]
+        with self.assertRaises(SkillExchangeRejected):
+            recipient.stage_archive(skill_zip(changed), update)
+        self.assertEqual(recipient.current(permit.pin.name, scope=self.scope), first)
 
     def test_review_approval_cannot_return_after_preparing_the_same_bytes_again(self):
         original, permit = self.stage(self.make_package())

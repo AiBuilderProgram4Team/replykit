@@ -157,6 +157,14 @@ Feature: Verified context, learning, decision routing, and skills
     And importing identical package bytes again preserves the first acquisition record
 
   @FR-FULL-023
+  Scenario: A shared archive requires its own recipient approval
+    Given a verified declarative share archive and a separate recipient scope
+    When the recipient provides an approval for the exact package and capabilities
+    Then the archive is verified and staged without filesystem extraction
+    And reopening the quarantine requires the recorded acquisition type
+    And a malformed archive leaves the previous selection intact
+
+  @FR-FULL-023
   Scenario: Sharing and updates fail closed on private data or added permission
     Given a proposed export with private memory or a skill update with broader permissions
     When the export or update is validated

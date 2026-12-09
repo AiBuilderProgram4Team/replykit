@@ -1,25 +1,31 @@
 import json
 import re
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import partial
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from threading import RLock
 from uuid import UUID, uuid4
-from zipfile import ZipFile, ZipInfo
+from zipfile import ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 import yaml
 
 from services.runtime.skill_git_source import GitImportPermit, GitSkillSourceRejected, read_git_skill
 from services.runtime.skill_package import (
+    _FILE_LIMIT, _KNOWN_FILES, _REQUIRED,
     SkillPackagePin, SkillPackageRejected, VerifiedSkillPackage, verify_skill_package, verify_skill_package_bytes,
 )
 
 
 class SkillExchangeRejected(ValueError):
     pass
+
+
+_ARCHIVE_LIMIT = len(_KNOWN_FILES) * (_FILE_LIMIT + 512)
 
 
 @dataclass(frozen=True)
@@ -37,11 +43,19 @@ class SharePermit:
     review_id: UUID
 
 
+class SkillAcquisition(StrEnum):
+    LOCAL = "local"
+    ARCHIVE = "archive"
+    GIT = "git"
+    FORK = "fork"
+
+
 @dataclass(frozen=True)
 class StagedSkill:
     package: VerifiedSkillPackage
     parent: SkillPackagePin | None = None
     git_commit: str | None = None
+    acquisition: SkillAcquisition = SkillAcquisition.LOCAL
 
 
 @dataclass(frozen=True)
@@ -104,6 +118,58 @@ def _verify_directory(directory, permit, previous, dependencies):
 
 def _verify_git(permit, scope, previous, dependencies):
     return read_git_skill(permit, scope=scope, previous=previous, known_dependencies=dependencies).package
+
+
+def _archive_bytes(name: str, documents: tuple[tuple[str, bytes], ...]) -> bytes:
+    stream = BytesIO()
+    with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+        for filename, contents in documents:
+            archive.writestr(ZipInfo(f"{name}/{filename}"), contents)
+    return stream.getvalue()
+
+
+def _read_archive(data: bytes, name: str) -> dict[str, bytes]:
+    if type(data) is not bytes or not 1 <= len(data) <= _ARCHIVE_LIMIT:
+        raise SkillExchangeRejected("invalid skill archive size")
+    prefix = f"{name}/"
+    files: dict[str, bytes] = {}
+    try:
+        with ZipFile(BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if not len(_REQUIRED) <= len(entries) <= len(_KNOWN_FILES):
+                raise SkillExchangeRejected("invalid skill archive document count")
+            for entry in entries:
+                filename = entry.filename.removeprefix(prefix)
+                mode = entry.external_attr >> 16
+                if (not entry.filename.startswith(prefix) or entry.orig_filename != entry.filename
+                        or filename not in _KNOWN_FILES or filename in files
+                        or entry.flag_bits or entry.compress_type != ZIP_STORED
+                        or stat.S_IFMT(mode) not in {0, stat.S_IFREG} or mode & 0o111
+                        or not 0 <= entry.header_offset < len(data)
+                        or not 1 <= entry.file_size == entry.compress_size <= _FILE_LIMIT):
+                    raise SkillExchangeRejected("unsupported skill archive entry")
+                with archive.open(entry) as stream:
+                    contents = stream.read(_FILE_LIMIT + 1)
+                if len(contents) != entry.file_size:
+                    raise SkillExchangeRejected("skill archive document size mismatch")
+                files[filename] = contents
+    except SkillExchangeRejected:
+        raise
+    except (BadZipFile, EOFError, ValueError, NotImplementedError):
+        raise SkillExchangeRejected("invalid skill archive") from None
+    if not _REQUIRED <= files.keys() or _archive_bytes(name, tuple(sorted(files.items()))) != data:
+        raise SkillExchangeRejected("skill archive differs from the canonical exchange format")
+    return files
+
+
+def _verify_archive(
+    data: bytes, permit: ImportPermit, previous: VerifiedSkillPackage | None,
+    dependencies: Mapping[str, VerifiedSkillPackage],
+) -> VerifiedSkillPackage:
+    return verify_skill_package_bytes(
+        permit.pin.name, _read_archive(data, permit.pin.name),
+        allowed_permissions=permit.permission_ceiling, previous=previous, known_dependencies=dependencies,
+    )
 
 
 def _revision_evidence(package: VerifiedSkillPackage, git_commit: str | None) -> SkillRevisionEvidence:
@@ -195,7 +261,11 @@ class SkillQuarantine:
         return self._stage(permit, partial(_verify_directory, directory, permit))
 
     def stage_git(self, permit: GitImportPermit) -> StagedSkill:
-        return self._stage(permit.approval, partial(_verify_git, permit, self._scope), git_commit=permit.commit)
+        return self._stage(permit.approval, partial(_verify_git, permit, self._scope),
+                           acquisition=SkillAcquisition.GIT, git_commit=permit.commit)
+
+    def stage_archive(self, data: bytes, permit: ImportPermit) -> StagedSkill:
+        return self._stage(permit, partial(_verify_archive, data, permit), acquisition=SkillAcquisition.ARCHIVE)
 
     def review_local_update(self, directory: Path, permit: ImportPermit) -> SkillUpdateReview:
         return self._review_update(permit, partial(_verify_directory, directory, permit))
@@ -243,6 +313,7 @@ class SkillQuarantine:
         permit: ImportPermit,
         verify: _VerifyPackage,
         *,
+        acquisition: SkillAcquisition = SkillAcquisition.LOCAL,
         git_commit: str | None = None,
     ) -> StagedSkill:
         self._require_scope(permit.scope)
@@ -258,7 +329,7 @@ class SkillQuarantine:
                 or candidate.license != current.package.license
             ):
                 raise SkillExchangeRejected("fork update changes the parent or license")
-            return self._select(StagedSkill(candidate, parent, git_commit))
+            return self._select(StagedSkill(candidate, parent, git_commit, acquisition))
 
     def restore(self, permit: ImportPermit) -> StagedSkill:
         with self._lock:
@@ -274,7 +345,7 @@ class SkillQuarantine:
             if name in self._selected:
                 raise SkillExchangeRejected("fork requires a new skill identity")
             fork, _ = self._derive(parent, name, version, shareable=False, known_dependencies=self._selected_packages())
-            return self._select(StagedSkill(fork, parent.pin))
+            return self._select(StagedSkill(fork, parent.pin, acquisition=SkillAcquisition.FORK))
 
     def prepare_share(self, permit: ImportPermit, *, name: str, version: str) -> PreparedSkillExport:
         with self._lock:
@@ -284,13 +355,8 @@ class SkillQuarantine:
             if name == source.pin.name or name in self._selected:
                 raise SkillExchangeRejected("a filtered export requires a new skill identity")
             package, files = self._derive(source, name, version, shareable=True, known_dependencies=self._selected_packages())
-            stream = BytesIO()
             documents = tuple(sorted(files.items()))
-            with ZipFile(stream, "w") as archive:
-                for filename, contents in documents:
-                    info = ZipInfo(f"{name}/{filename}")
-                    archive.writestr(info, contents)
-            archive_bytes = stream.getvalue()
+            archive_bytes = _archive_bytes(name, documents)
             review = PreparedSkillExport(self._scope, source.pin, package.pin, sha256(archive_bytes).hexdigest(), uuid4())
             self._pending_share = _PendingShare(review, documents, archive_bytes)
             return review

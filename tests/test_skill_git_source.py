@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
-from services.runtime.skill_checkpoint import GitRevisionGrant, reopen_checkpoint, write_checkpoint
+from services.runtime.skill_checkpoint import ForkRevisionGrant, GitRevisionGrant, reopen_checkpoint, write_checkpoint
 from services.runtime.skill_exchange import ImportPermit, SharePermit, SkillExchangeRejected, SkillQuarantine
 from services.runtime.skill_git_source import GitImportPermit, GitSkillSourceRejected, read_git_skill
 from services.runtime.skill_package import verify_skill_package
@@ -251,6 +251,47 @@ class GitSkillSourceTests(unittest.TestCase):
         self.assertNotEqual(approved.commit, later.commit)
         self.assertEqual(git_quarantine.stage_git(later), original)
         self.assertEqual(git_quarantine.current("safe-reply", scope=self.scope).git_commit, approved.commit)
+
+    def test_legacy_checkpoint_preserves_git_provenance_for_a_fork_update(self):
+        approved = self.permit()
+        quarantine = SkillQuarantine(self.scope)
+        parent = quarantine.stage_git(approved)
+        fork = quarantine.fork(approved.approval, name="synthetic-fork", version="1.0.0")
+        fork_approval = replace(approved.approval, pin=fork.package.pin)
+        self.folder = self.repo / "exchange" / fork.package.pin.name
+        self.folder.mkdir()
+        self.make_package(version="2.0.0", body=b"A synthetic repository update to the fork.")
+        manifest = self.folder / "manifest.yaml"
+        record = json.loads(manifest.read_bytes())
+        record["provenance"] = {
+            "source": fork.package.source, "revision": fork.package.source_revision, "license": fork.package.license,
+        }
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        update = replace(self.permit(), package_path="exchange/synthetic-fork")
+        staged = quarantine.stage_git(update)
+        self.assertEqual(staged.parent, parent.package.pin)
+        self.assertEqual(staged.git_commit, update.commit)
+
+        path = self.root / "legacy.json"
+        write_checkpoint(path, quarantine, scope=self.scope)
+        record = json.loads(path.read_bytes())
+        record["format"] = "replykit-skill-quarantine/v1"
+        for entry in record["revisions"]:
+            del entry["acquisition"]
+        data = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("ascii")
+        path.write_bytes(data)
+        digest = sha256(data).hexdigest()
+        grants = {
+            parent.package.pin: GitRevisionGrant(approved),
+            fork.package.pin: ForkRevisionGrant(fork_approval, parent.package.pin),
+            staged.package.pin: GitRevisionGrant(update, parent.package.pin),
+        }
+        reopened = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        self.assertEqual(reopened.current(fork.package.pin.name, scope=self.scope), staged)
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={
+                **grants, staged.package.pin: ForkRevisionGrant(update.approval, parent.package.pin),
+            })
 
     def test_git_update_review_and_checkpoint_stay_pinned_after_working_tree_changes(self):
         original = self.permit()

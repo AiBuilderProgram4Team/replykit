@@ -6,18 +6,22 @@ import stat
 import sys
 from collections.abc import Mapping
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from graphlib import TopologicalSorter
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from services.runtime.skill_exchange import ImportPermit, SkillExchangeRejected, SkillQuarantine, StagedSkill, _parent_reference
+from services.runtime.skill_exchange import (
+    ImportPermit, SkillAcquisition, SkillExchangeRejected, SkillQuarantine, StagedSkill,
+    _parent_reference, _verify_archive, _version_number,
+)
 from services.runtime.skill_git_source import GitImportPermit, read_git_skill
 from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage, verify_skill_package
 
 
-_FORMAT = "replykit-skill-quarantine/v1"
+_LEGACY_FORMAT = "replykit-skill-quarantine/v1"
+_FORMAT = "replykit-skill-quarantine/v2"
 _CHECKPOINT_LIMIT = 262_144
 _REVISION_LIMIT = 128
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -43,6 +47,13 @@ class LocalRevisionGrant:
 
 
 @dataclass(frozen=True)
+class ArchiveRevisionGrant:
+    approval: ImportPermit
+    data: bytes = field(repr=False)
+    parent: SkillPackagePin | None = None
+
+
+@dataclass(frozen=True)
 class GitRevisionGrant:
     source: GitImportPermit
     parent: SkillPackagePin | None = None
@@ -58,7 +69,13 @@ class ForkRevisionGrant:
     parent: SkillPackagePin
 
 
-RevisionGrant = LocalRevisionGrant | GitRevisionGrant | ForkRevisionGrant
+RevisionGrant = LocalRevisionGrant | ArchiveRevisionGrant | GitRevisionGrant | ForkRevisionGrant
+_GRANT_ACQUISITIONS = {
+    LocalRevisionGrant: SkillAcquisition.LOCAL,
+    ArchiveRevisionGrant: SkillAcquisition.ARCHIVE,
+    GitRevisionGrant: SkillAcquisition.GIT,
+    ForkRevisionGrant: SkillAcquisition.FORK,
+}
 
 
 @dataclass(frozen=True)
@@ -67,10 +84,12 @@ class _Revision:
     dependencies: tuple[SkillPackagePin, ...]
     parent: SkillPackagePin | None
     git_commit: str | None
+    acquisition: SkillAcquisition
 
     @classmethod
     def staged(cls, revision: StagedSkill) -> '_Revision':
-        return cls(revision.package.pin, revision.package.dependencies, revision.parent, revision.git_commit)
+        return cls(revision.package.pin, revision.package.dependencies, revision.parent, revision.git_commit,
+                   revision.acquisition)
 
     @property
     def required(self) -> tuple[SkillPackagePin, ...]:
@@ -186,8 +205,11 @@ def _pin(data: object) -> SkillPackagePin:
     return SkillPackagePin(data["name"], data["version"], data["digest"])
 
 
-def _revision(data: object) -> _Revision:
-    if not isinstance(data, dict) or data.keys() != {"pin", "dependencies", "parent", "git_commit"}:
+def _revision(data: object, *, legacy: bool) -> _Revision:
+    fields = {"pin", "dependencies", "parent", "git_commit"}
+    if not legacy:
+        fields.add("acquisition")
+    if not isinstance(data, dict) or data.keys() != fields:
         raise SkillExchangeRejected("invalid checkpoint revision")
     dependencies = data["dependencies"]
     commit = data["git_commit"]
@@ -195,19 +217,37 @@ def _revision(data: object) -> _Revision:
             or (commit is not None and not _matches(commit, _COMMIT, 64))):
         raise SkillExchangeRejected("invalid checkpoint revision")
     parent = _pin(data["parent"]) if data["parent"] is not None else None
-    return _Revision(_pin(data["pin"]), tuple(_pin(pin) for pin in dependencies), parent, commit)
+    if legacy:
+        acquisition = SkillAcquisition.GIT if commit else SkillAcquisition.LOCAL
+    else:
+        acquisition = SkillAcquisition(data["acquisition"])
+        if (acquisition is SkillAcquisition.GIT) != (commit is not None) or (
+            acquisition is SkillAcquisition.FORK and parent is None
+        ):
+            raise SkillExchangeRejected("invalid checkpoint acquisition")
+    return _Revision(_pin(data["pin"]), tuple(_pin(pin) for pin in dependencies), parent, commit, acquisition)
+
+
+def _infer_legacy_forks(revisions: dict[SkillPackagePin, _Revision]) -> None:
+    seen: set[str] = set()
+    for pin in sorted(revisions, key=lambda pin: _version_number(pin.version)):
+        revision = revisions[pin]
+        if pin.name not in seen and revision.parent is not None and revision.git_commit is None:
+            revisions[pin] = replace(revision, acquisition=SkillAcquisition.FORK)
+        seen.add(pin.name)
 
 
 def _parse_checkpoint(data: bytes, scope: UUID) -> tuple[dict[SkillPackagePin, _Revision], tuple[SkillPackagePin, ...]]:
     record = json.loads(data, object_pairs_hook=_unique_fields)
     if (not isinstance(record, dict) or record.keys() != {"format", "scope", "revisions", "selected"}
-            or record["format"] != _FORMAT or record["scope"] != str(scope)):
+            or record["format"] not in (_FORMAT, _LEGACY_FORMAT) or record["scope"] != str(scope)):
         raise SkillExchangeRejected("invalid checkpoint format or scope")
     revisions = record["revisions"]
     selected = record["selected"]
     if not all(isinstance(values, list) and len(values) <= _REVISION_LIMIT for values in (revisions, selected)):
         raise SkillExchangeRejected("invalid checkpoint entries")
-    parsed = tuple(_revision(item) for item in revisions)
+    legacy = record["format"] == _LEGACY_FORMAT
+    parsed = tuple(_revision(item, legacy=legacy) for item in revisions)
     by_pin = {item.pin: item for item in parsed}
     selected_pins = tuple(_pin(item) for item in selected)
     if (len({(pin.name, pin.version) for pin in by_pin}) != len(parsed)
@@ -215,6 +255,8 @@ def _parse_checkpoint(data: bytes, scope: UUID) -> tuple[dict[SkillPackagePin, _
             or len(selected_pins) != len({pin.name for pin in by_pin})
             or {pin.name for pin in selected_pins} != {pin.name for pin in by_pin}):
         raise SkillExchangeRejected("invalid checkpoint version selection")
+    if legacy:
+        _infer_legacy_forks(by_pin)
     return by_pin, selected_pins
 
 
@@ -225,8 +267,11 @@ def _check_grants(
         raise SkillExchangeRejected("checkpoint requires a separate grant for every revision")
     for pin, revision in revisions.items():
         grant = grants[pin]
-        if not isinstance(grant, (LocalRevisionGrant, GitRevisionGrant, ForkRevisionGrant)):
+        acquisition = _GRANT_ACQUISITIONS.get(type(grant))
+        if acquisition is None:
             raise SkillExchangeRejected("invalid revision grant")
+        if acquisition is not revision.acquisition:
+            raise SkillExchangeRejected("checkpoint acquisition does not match its independent grant")
         commit = grant.source.commit if isinstance(grant, GitRevisionGrant) else None
         if (grant.approval.scope != scope or grant.approval.pin != pin or grant.parent != revision.parent
                 or commit != revision.git_commit or any(required not in revisions for required in revision.required)
@@ -259,6 +304,8 @@ def _verify_revision(
     parent = verified[revision.parent].package if revision.parent else None
     if isinstance(grant, GitRevisionGrant):
         package = read_git_skill(grant.source, scope=approval.scope, known_dependencies=dependencies).package
+    elif isinstance(grant, ArchiveRevisionGrant):
+        package = _verify_archive(grant.data, approval, None, dependencies)
     elif isinstance(grant, LocalRevisionGrant):
         if grant.directory.name != approval.pin.name:
             raise SkillExchangeRejected("directory does not match the revision grant")
@@ -275,7 +322,7 @@ def _verify_revision(
     if parent is not None and (package.source != _parent_reference(parent.pin) or package.source_revision != parent.pin.digest
                                or package.license != parent.license):
         raise SkillExchangeRejected("reopened fork changes the parent or license")
-    return StagedSkill(package, revision.parent, revision.git_commit)
+    return StagedSkill(package, revision.parent, revision.git_commit, revision.acquisition)
 
 
 def reopen_checkpoint(
