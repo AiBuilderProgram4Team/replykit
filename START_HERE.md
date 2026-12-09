@@ -5,6 +5,8 @@
 
 `./dev status` 會列出進度和缺少的依賴，`./dev next --all` 會列出所有可開工單元。沒有新工作時，終端機會提示可接續的單元。兩個命令都支援 `--json`，其中 `next` 的 JSON 只列新工作。開始後在 `units/state.json` 記為 `IN_PROGRESS`，整合驗證交由獨立 reviewer 和 verifier。驗收後才記為 `DONE`。等待外部資源的工作記為 `BLOCKED` 並附原因。最後把可重現命令、結果與待辦寫進 Unit 的 evidence。
 
+仍能在本機推進的單元維持 `IN_PROGRESS`，把缺少的外部驗收列入 `external_blockers`。外部驗收完成後更新驗證證據及狀態。
+
 ## 2. 真正使用 pstack（必須）
 - `./dev pstack prepare`：clone mirror 到 `.bootstrap/pstack`，顯示 commit；此目錄不是 Codex skills 路徑。
 - 審查 `.bootstrap/pstack/README.md`、LICENSE、`skills/poteto-mode/`、所有將安裝的 skill 與 scripts / references / agents/openai.yaml；核對上游及 mirror 差異。不可盲目執行下載指令。必要時使用隔離環境。以 `git -C .bootstrap/pstack rev-parse HEAD` 取得 40 字元 SHA。

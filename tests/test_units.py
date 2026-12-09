@@ -44,6 +44,22 @@ class UnitPlanningTests(unittest.TestCase):
         self.assertEqual(inventory[1]["waiting_for"], ["blocked"])
         self.assertEqual([item["id"] for item in inventory if item["state"] == "READY"], ["independent"])
 
+    def test_external_verification_blocker_keeps_local_work_resumable(self):
+        reason = "Signed-device lock-state check is pending."
+        state = {"active": {"state": "IN_PROGRESS", "external_blockers": [reason]}}
+        units = [unit("active")]
+        inventory = DEV["plan_units"](units, state)
+        self.assertEqual(inventory[0]["state"], "IN_PROGRESS")
+        self.assertEqual(inventory[0]["external_blockers"], [reason])
+        output = io.StringIO()
+        status = DEV["unit_status"]
+        with patch.dict(status.__globals__, load_units=lambda: inventory), redirect_stdout(output):
+            status(False)
+        self.assertIn(f"External verification BLOCKED: {reason}", output.getvalue())
+        state["active"]["state"] = "DONE"
+        with self.assertRaisesRegex(ValueError, "active.*external verification"):
+            DEV["plan_units"](units, state)
+
     def test_next_displays_resumable_work_when_no_new_unit_is_ready(self):
         inventory = DEV["plan_units"]([unit("active"), unit("review"), unit("waiting", "review")], {
             "active": {"state": "IN_PROGRESS"},

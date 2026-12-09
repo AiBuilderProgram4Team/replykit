@@ -108,14 +108,23 @@ def plan_units(units, state):
         reason = entry.get('reason')
         if progress == 'BLOCKED' and (not isinstance(reason, str) or not reason.strip()):
             raise ValueError(f'{unit_id} needs a blocker reason')
+        external_blockers = entry.get('external_blockers', [])
+        if not isinstance(external_blockers, list) or any(
+            not isinstance(blocker, str) or not blocker.strip() for blocker in external_blockers
+        ):
+            raise ValueError(f'{unit_id} has an invalid external blocker')
         waiting = [dependency for dependency in dependencies if dependency not in completed]
         if progress == 'DONE' and waiting:
             raise ValueError(f'{unit_id} is done with incomplete dependencies: {", ".join(waiting)}')
+        if progress == 'DONE' and external_blockers:
+            raise ValueError(f'{unit_id} is done with blocked external verification')
         if progress == 'NOT_STARTED' and not waiting:
             progress = 'READY'
         if progress == 'DONE':
             completed.add(unit_id)
-        inventory.append({**unit, 'state': progress, 'reason': reason, 'waiting_for': waiting})
+        inventory.append({
+            **unit, 'state': progress, 'reason': reason, 'waiting_for': waiting, 'external_blockers': external_blockers,
+        })
         seen.add(unit_id)
     return inventory
 
@@ -157,6 +166,8 @@ def unit_status(json_output):
         print(f"{unit['id']:4} {unit['state']:12} {unit['title']}")
         if unit['reason']:
             print(f"     {unit['reason']}")
+        for blocker in unit['external_blockers']:
+            print(f'     External verification BLOCKED: {blocker}')
         if unit['waiting_for']:
             print(f"     Waiting for {', '.join(unit['waiting_for'])}")
 
