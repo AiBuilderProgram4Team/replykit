@@ -3,7 +3,7 @@ import runpy
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +61,17 @@ class UnitPlanningTests(unittest.TestCase):
         with patch.dict(next_unit.__globals__, load_units=lambda: inventory), redirect_stdout(output):
             next_unit(["--json"])
         self.assertEqual(output.getvalue().strip(), "[]")
+
+    def test_ios_simulator_verification_runs_only_the_three_simulator_gates(self):
+        cli = DEV["main"]
+        run = Mock()
+        with patch("sys.argv", ["./dev", "verify", "ios-simulator"]), patch.dict(cli.__globals__, run=run):
+            cli()
+        self.assertEqual(run.call_args_list, [
+            call("swift", "test", "--package-path", "apps/ios"),
+            call("apps/ios/Tests/SimulatorUITests/run.sh"),
+            call("apps/ios/Tests/check-release-bundle.sh"),
+        ])
 
     def test_rejects_invalid_graph_state_and_unexplained_blockers(self):
         with self.assertRaisesRegex(ValueError, "unknown or out-of-order dependency"):

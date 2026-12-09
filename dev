@@ -189,8 +189,11 @@ def main():
     elif args == ['verify', 'offline']:
         verify()
         offline_tests()
-    elif args == ['verify', 'ios']:
+    elif args in (['verify', 'ios'], ['verify', 'ios-simulator']):
         run('swift', 'test', '--package-path', 'apps/ios')
+        if args[1] == 'ios-simulator':
+            run('apps/ios/Tests/SimulatorUITests/run.sh')
+            run('apps/ios/Tests/check-release-bundle.sh')
     elif args == ['pstack', 'prepare']:
         prepare()
     elif len(args) == 3 and args[:2] == ['pstack', 'install']:
@@ -198,12 +201,15 @@ def main():
     elif args == ['pstack', 'verify']:
         verify()
     else:
-        raise ValueError('Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | verify offline|ios | pstack prepare | pstack install SHA | pstack verify')
+        raise ValueError('Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | verify offline|ios|ios-simulator | pstack prepare | pstack install SHA | pstack verify')
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except subprocess.CalledProcessError as exc:
+        print(f'FAILED: {exc}', file=sys.stderr)
+        sys.exit(1)
+    except (ValueError, OSError) as exc:
         print(f'BLOCKED: {exc}', file=sys.stderr)
         sys.exit(1)

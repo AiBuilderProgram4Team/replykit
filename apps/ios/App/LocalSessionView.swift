@@ -429,10 +429,21 @@ struct LocalSessionView: View {
         let preview: ImagePreview
         let append: () -> Void
 
+        private var coverageDescription: String {
+            switch preview.ticket.region {
+            case .wholeImage: "辨識範圍為整張截圖。"
+            case .topHalf: "辨識範圍為截圖上半部。下半部未掃描。"
+            case .bottomHalf: "辨識範圍為截圖下半部。上半部未掃描。"
+            }
+        }
+
         var body: some View {
             NavigationStack {
                 List {
                     Section {
+                        Text(coverageDescription)
+                            .font(.subheadline)
+                            .accessibilityIdentifier("sessionImageCoverage")
                         ForEach(preview.selection.snapshot.messages.indices, id: \.self) { index in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(LocalSessionView.certaintyLabel(preview.selection.coverage.observations[index].certainty))

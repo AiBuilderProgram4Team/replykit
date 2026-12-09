@@ -263,6 +263,9 @@ final class OfflineFlowUITests: XCTestCase {
 
         let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 10), "OCR preview must appear")
+        let coverage = app.staticTexts["sessionImageCoverage"]
+        XCTAssertEqual(coverage.label, "辨識範圍為截圖上半部。下半部未掃描。",
+                       "Preview must disclose which side of this screenshot was scanned")
         XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists, "The selected half must retain the upper message")
         XCTAssertFalse(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
@@ -271,8 +274,13 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists)
         XCTAssertFalse(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
 
+        scrollTo(region, in: app, upwards: false)
+        region.tap()
+        app.buttons["下半部"].firstMatch.tap()
         chooseSyntheticSessionImage(in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 10), "OCR preview must reappear on a new import")
+        XCTAssertEqual(coverage.label, "辨識範圍為截圖下半部。上半部未掃描。",
+                       "A new import must report its own region, including which half was omitted")
         app.buttons["cancelSessionImage"].tap()
         XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
