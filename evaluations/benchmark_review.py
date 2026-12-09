@@ -12,7 +12,9 @@ from html import escape
 from pathlib import Path
 from types import MappingProxyType
 
-from evaluations.benchmark_metrics import HARD_FAILURES, BlindRating, paired_summary
+from evaluations.benchmark_metrics import (
+    HARD_FAILURES, BlindRating, _conflicting_preferences, _validated_ratings, paired_summary,
+)
 from evaluations.benchmark_protocol import (
     _DIGEST,
     _identifier,
@@ -70,6 +72,7 @@ class PreparedReview:
     dimensions: tuple[str, ...]
     rating_origin: str
     _responses: Mapping[tuple[str, str], bytes | None] = field(repr=False)
+    _adjudication_key: bytes = field(repr=False)
 
     def rateable(self, assignment: PairAssignment) -> bool:
         return all(self._responses[assignment.case_id, variant] is not None
@@ -153,14 +156,23 @@ def prepare_review(
     assignments = assign_pairs(cases, seed=seed, benchmark_digest=artifact_digest)
     receipt = hmac.new(bytes.fromhex(seed), b"blind-review-v1\0" + artifact_digest.encode("ascii"),
                        hashlib.sha256).hexdigest()
+    adjudication_key = hmac.digest(bytes.fromhex(seed), b"adjudication-v1\0" + artifact_digest.encode("ascii"), "sha256")
     origin = "human" if bundle["origin"] == "measured" else "synthetic_rehearsal"
     return PreparedReview(
         receipt, benchmark.digest, benchmark.rubric_version, bundle["run_config_digest"], artifact_digest,
-        cases, assignments, benchmark.dimensions, origin, MappingProxyType(responses),
+        cases, assignments, benchmark.dimensions, origin, MappingProxyType(responses), adjudication_key,
     )
 
 
-def _parse_ratings(review: PreparedReview, documents: Sequence[bytes]) -> tuple[BlindRating, ...]:
+def _adjudication_receipts(review: PreparedReview, documents: Sequence[bytes]) -> dict[str, int]:
+    ratings_digest = hashlib.sha256(b"".join(sorted(hashlib.sha256(doc).digest() for doc in documents))).digest()
+    return {hmac.new(review._adjudication_key, bytes([index]) + ratings_digest, hashlib.sha256).hexdigest(): index
+            for index in range(2)}
+
+
+def _parse_ratings(
+    review: PreparedReview, documents: Sequence[bytes], *, adjudication_receipts: Mapping[str, int] | None = None,
+) -> tuple[BlindRating, ...]:
     assignments = {assignment.assignment_id: assignment for assignment in review.assignments}
     ratings = []
     for document in documents:
@@ -169,9 +181,14 @@ def _parse_ratings(review: PreparedReview, documents: Sequence[bytes]) -> tuple[
         submission = _object(document)
         receipt = submission.get("receipt")
         if (submission.keys() != {"receipt", "reviewer_id", "ratings"}
-                or not _digest(receipt) or not hmac.compare_digest(receipt, review.receipt)
+                or not _digest(receipt)
                 or not isinstance(submission["ratings"], list)):
             raise BenchmarkError("rating document does not belong to the exact review")
+        if adjudication_receipts is None:
+            if not hmac.compare_digest(receipt, review.receipt):
+                raise BenchmarkError("rating document does not belong to the exact review")
+        elif receipt not in adjudication_receipts:
+            raise BenchmarkError("adjudication does not match the original ratings")
         reviewer = _identifier(submission["reviewer_id"])
         for item in submission["ratings"]:
             if not isinstance(item, dict) or item.keys() != {
@@ -182,6 +199,8 @@ def _parse_ratings(review: PreparedReview, documents: Sequence[bytes]) -> tuple[
             assignment = assignments.get(_identifier(item["assignment_id"]))
             if assignment is None or not review.rateable(assignment):
                 raise BenchmarkError("unknown or unavailable review assignment")
+            if adjudication_receipts is not None and assignment.pass_index != adjudication_receipts[receipt]:
+                raise BenchmarkError("adjudication assignment belongs to a different pass")
             blind = assignment.for_judge()
             if (item["left_response_id"], item["right_response_id"]) != (blind.left_response_id, blind.right_response_id):
                 raise BenchmarkError("rating sides do not match the review assignment")
@@ -218,11 +237,12 @@ def _review_coverage(review: PreparedReview, ratings: Sequence[BlindRating]) -> 
     }
 
 
-def review_summary(review: PreparedReview, documents: Sequence[bytes]) -> dict:
+def review_summary(review: PreparedReview, documents: Sequence[bytes], *, adjudications: Sequence[bytes] = ()) -> dict:
     try:
         ratings = _parse_ratings(review, documents)
+        decisions = _parse_ratings(review, adjudications, adjudication_receipts=_adjudication_receipts(review, documents))
         paired = paired_summary(review.assignments, ratings,
-                                cases=review.cases, dimensions=review.dimensions)
+                                cases=review.cases, dimensions=review.dimensions, adjudications=decisions)
     except (TypeError, ValueError) as error:
         if isinstance(error, BenchmarkError):
             raise
@@ -233,9 +253,31 @@ def review_summary(review: PreparedReview, documents: Sequence[bytes]) -> dict:
         "run_config_digest": review.run_config_digest,
         "response_artifact_digest": review.response_artifact_digest,
         "unrateable_assignments": sum(not review.rateable(assignment) for assignment in review.assignments),
+        "adjudicated_presentations": sum(decision.preference != "unknown" for decision in decisions),
+        "adjudication_abstentions": sum(decision.preference == "unknown" for decision in decisions),
         "review_coverage": _review_coverage(review, ratings),
         "paired": paired,
     }
+
+
+def adjudication_packet(review: PreparedReview, pass_index: int, documents: Sequence[bytes]) -> dict:
+    assignments = {assignment.assignment_id: assignment for assignment in review.assignments}
+    try:
+        batches = _validated_ratings(_parse_ratings(review, documents), assignments,
+                                     frozenset(review.dimensions), frozenset(HARD_FAILURES))
+    except (TypeError, ValueError) as error:
+        if isinstance(error, BenchmarkError):
+            raise
+        raise BenchmarkError("rating scores, labels or identities are invalid") from None
+    by_assignment = batches.get(review.rating_origin, {})
+    packet = review.packet(pass_index)
+    packet["receipt"] = next(receipt for receipt, index in _adjudication_receipts(review, documents).items()
+                             if index == pass_index)
+    packet["assignments"] = [row for row in packet["assignments"]
+                             if _conflicting_preferences(by_assignment.get(row["assignment_id"], ()))]
+    if not packet["assignments"]:
+        raise BenchmarkError("no conflicting preference to adjudicate in this pass")
+    return packet
 
 
 def _response_html(name: str, value: dict | None) -> str:
@@ -394,7 +436,9 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--verified-artifact-digest")
     export.add_argument("output", type=Path)
     export.add_argument("--pass", dest="pass_index", type=int, choices=(0, 1), required=True)
+    export.add_argument("--adjudicate-from", type=Path, action="append", default=[])
     import_.add_argument("ratings", type=Path, nargs="+")
+    import_.add_argument("--adjudications", type=Path, action="append", default=[])
     args = parser.parse_args(argv)
     try:
         if args.command == "new-seed":
@@ -404,10 +448,12 @@ def main(argv: list[str] | None = None) -> int:
         review = prepare_review(load_frozen_benchmark(), _read_private(args.responses), seed=seed,
                                 verified_artifact_digest=args.verified_artifact_digest)
         if args.command == "export":
-            packet = review.packet(args.pass_index)
+            packet = (adjudication_packet(review, args.pass_index, [_read_private(path) for path in args.adjudicate_from])
+                      if args.adjudicate_from else review.packet(args.pass_index))
             _write_private(args.output, render_review(packet).encode("utf-8"))
         else:
-            report = review_summary(review, [_read_private(path) for path in args.ratings])
+            report = review_summary(review, [_read_private(path) for path in args.ratings],
+                                    adjudications=[_read_private(path) for path in args.adjudications])
             print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     except (OSError, ValueError):
         parser.exit(1, "Review files, study binding, or ratings are invalid. Export requires a new output file.\n")

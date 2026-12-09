@@ -158,6 +158,7 @@ def _observed_operations(document, cases, responses, decisions, origin):
 def build_report(
     benchmark: FrozenBenchmark, responses: bytes, decisions: bytes, operations: bytes, *, seed: str,
     ratings: Sequence[bytes] = (), decision_labels: Sequence[bytes] = (),
+    adjudications: Sequence[bytes] = (),
     verified_digests: Mapping[str, str] | None = None,
 ) -> dict:
     response_document, decision_document, ledger = map(_document, (responses, decisions, operations))
@@ -185,7 +186,7 @@ def build_report(
     response_rows, decision_rows = response_document["responses"], decision_document["observations"]
     calls, statuses, observations = _observed_operations(ledger, partition, response_rows, decision_rows, origin)
     billing = _billing(ledger, origin, calls)
-    human = review_summary(review, ratings)
+    human = review_summary(review, ratings, adjudications=adjudications)
     decision = calibration_report(calibration, decision_labels)
     paired = human["paired"]
     rated = paired["by_origin"].get(review.rating_origin, {}).get("observed_assignments", 0)
@@ -204,7 +205,8 @@ def build_report(
         "operational": {"latency_scope": "local_cli_stage_elapsed", "decision_reuse": "C_to_D",
                         **operation_summary(observations)},
         "billing": billing, "paired_review": paired, "review_coverage": human["review_coverage"],
-        "decision_calibration": decision,
+        "adjudicated_presentations": human["adjudicated_presentations"],
+        "adjudication_abstentions": human["adjudication_abstentions"], "decision_calibration": decision,
     }
 
 
@@ -214,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument(name, type=Path)
     parser.add_argument("--ratings", type=Path, action="append", default=[])
     parser.add_argument("--labels", type=Path, action="append", default=[])
+    parser.add_argument("--adjudications", type=Path, action="append", default=[])
     for name in ("responses", "decisions", "operations"):
         parser.add_argument(f"--verified-{name}-digest")
     args = parser.parse_args(argv)
@@ -224,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
             _read_private(args.operations), seed=_read_private(args.seed).decode("ascii").strip(),
             ratings=[_read_private(path) for path in args.ratings],
             decision_labels=[_read_private(path) for path in args.labels], verified_digests=trusted,
+            adjudications=[_read_private(path) for path in args.adjudications],
         )
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     except (OSError, ValueError):

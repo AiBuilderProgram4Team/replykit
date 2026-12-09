@@ -92,6 +92,7 @@ def paired_summary(
     cases: Sequence[CaseMetadata],
     dimensions: Sequence[str],
     hard_failures: Sequence[str] = HARD_FAILURES,
+    adjudications: Sequence[BlindRating] = (),
 ) -> dict:
     """Aggregate second-minus-first rubric differences over counterbalanced cases."""
     rubric = _unique_labels(dimensions)
@@ -127,30 +128,25 @@ def paired_summary(
         positions[assignment.left_variant] = assignment.assignment_id
         assignment_map[assignment.assignment_id] = assignment
 
-    staged = defaultdict(lambda: defaultdict(list))
-    seen = set()
-    for rating in ratings:
-        identity = (rating.origin, rating.assignment_id, rating.reviewer_id)
-        if (
-            not _label(rating.origin)
-            or rating.origin not in _RATING_ORIGINS
-            or not _label(rating.assignment_id)
-            or rating.assignment_id not in assignment_map
-            or not _label(rating.reviewer_id)
-            or identity in seen
-            or rating.preference not in ("left", "right", "tie", "unknown")
-        ):
-            raise ValueError("invalid or duplicate blinded rating")
-        _validate_scores(rating.left_scores, rubric)
-        _validate_scores(rating.right_scores, rubric)
-        for flags in (rating.left_hard_fails, rating.right_hard_fails):
-            if not _unique_labels(flags, minimum=0) <= failure_categories:
-                raise ValueError("unknown hard failure category")
-        seen.add(identity)
-        staged[rating.origin][rating.assignment_id].append(rating)
+    staged = _validated_ratings(ratings, assignment_map, rubric, failure_categories)
+    overrides = _validated_ratings(adjudications, assignment_map, rubric, failure_categories)
+    for origin, entries in overrides.items():
+        observed = staged.get(origin, {})
+        for assignment_id, decisions in entries.items():
+            assignment = assignment_map[assignment_id]
+            pair = tuple(sorted((assignment.left_variant, assignment.right_variant)))
+            related = comparisons[pair][assignment.case_id].values()
+            reviewer_ids = {rating.reviewer_id for identifier in related
+                            for rating in observed.get(identifier, ())}
+            reviewer_ids.update(rating.reviewer_id for identifier in related if identifier != assignment_id
+                                for rating in entries.get(identifier, ()))
+            if (len(decisions) != 1 or decisions[0].reviewer_id in reviewer_ids
+                    or not _conflicting_preferences(observed.get(assignment_id, ()))):
+                raise ValueError("adjudication needs a conflicting assignment and a new reviewer for that pair")
 
     by_origin = {}
     for origin, observed in sorted(staged.items()):
+        resolved = {identifier: rows[0] for identifier, rows in overrides.get(origin, {}).items()}
         results = {}
         for variants, entries in sorted(comparisons.items()):
             languages = defaultdict(dict)
@@ -162,13 +158,13 @@ def paired_summary(
                     tags[tag][case_id] = positions
             dimensions_in_order = tuple(sorted(rubric))
             results["/".join(variants)] = {
-                "summary": _comparison_summary(variants, entries, observed, dimensions_in_order),
+                "summary": _comparison_summary(variants, entries, observed, dimensions_in_order, resolved),
                 "by_language": {
-                    language: _comparison_summary(variants, group, observed, dimensions_in_order)
+                    language: _comparison_summary(variants, group, observed, dimensions_in_order, resolved)
                     for language, group in sorted(languages.items())
                 },
                 "by_tag": {
-                    tag: _comparison_summary(variants, group, observed, dimensions_in_order)
+                    tag: _comparison_summary(variants, group, observed, dimensions_in_order, resolved)
                     for tag, group in sorted(tags.items())
                 },
             }
@@ -181,7 +177,36 @@ def paired_summary(
     return {"expected_assignments": len(assignment_map), "observed_origins": len(by_origin), "by_origin": by_origin}
 
 
-def _comparison_summary(variants, entries, observed, dimensions) -> dict:
+def _validated_ratings(ratings, assignments, rubric, failure_categories):
+    staged = defaultdict(lambda: defaultdict(list))
+    seen = set()
+    for rating in ratings:
+        identity = (rating.origin, rating.assignment_id, rating.reviewer_id)
+        if (
+            not _label(rating.origin)
+            or rating.origin not in _RATING_ORIGINS
+            or not _label(rating.assignment_id)
+            or rating.assignment_id not in assignments
+            or not _label(rating.reviewer_id)
+            or identity in seen
+            or rating.preference not in ("left", "right", "tie", "unknown")
+        ):
+            raise ValueError("invalid or duplicate blinded rating")
+        _validate_scores(rating.left_scores, rubric)
+        _validate_scores(rating.right_scores, rubric)
+        for flags in (rating.left_hard_fails, rating.right_hard_fails):
+            if not _unique_labels(flags, minimum=0) <= failure_categories:
+                raise ValueError("unknown hard failure category")
+        seen.add(identity)
+        staged[rating.origin][rating.assignment_id].append(rating)
+    return staged
+
+
+def _conflicting_preferences(ratings: Sequence[BlindRating]) -> bool:
+    return len({rating.preference for rating in ratings} - {"unknown"}) > 1
+
+
+def _comparison_summary(variants, entries, observed, dimensions, resolved) -> dict:
     first, second = variants
     deltas = {dimension: [] for dimension in dimensions}
     orders = {variant: {"assignments": 0, "ratings": 0, "second_minus_first": []} for variant in variants}
@@ -205,18 +230,24 @@ def _comparison_summary(variants, entries, observed, dimensions) -> dict:
                 for dimension in dimensions
             }
             votes = Counter()
+            side_to_vote = {"left": -sign, "right": sign, "tie": 0}
             for rating in ratings:
                 failures[left].update(rating.left_hard_fails)
                 failures[right].update(rating.right_hard_fails)
                 if rating.preference != "unknown":
-                    vote = {"left": -sign, "right": sign, "tie": 0}[rating.preference]
-                    votes[vote] += 1
+                    votes[side_to_vote[rating.preference]] += 1
             vote_count = sum(votes.values())
             agreeing += sum(count * (count - 1) // 2 for count in votes.values())
             comparable += vote_count * (vote_count - 1) // 2
             order_means[left] = means
             conflicting_votes |= len(votes) > 1
-            order_votes[left] = next(iter(votes)) if len(votes) == 1 else None
+            decision = resolved.get(assignment_id)
+            if decision is None:
+                order_votes[left] = next(iter(votes)) if len(votes) == 1 else None
+            else:
+                order_votes[left] = side_to_vote.get(decision.preference)
+                failures[left].update(decision.left_hard_fails)
+                failures[right].update(decision.right_hard_fails)
             orders[left]["assignments"] += 1
             orders[left]["ratings"] += len(ratings)
             orders[left]["second_minus_first"].append(means)

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from evaluations.benchmark_protocol import BenchmarkError, load_frozen_benchmark
-from evaluations.benchmark_review import main, prepare_review, render_review, review_summary
+from evaluations.benchmark_review import adjudication_packet, main, prepare_review, render_review, review_summary
 
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "contracts" / "execute.json"
@@ -119,6 +119,76 @@ class BenchmarkReviewTests(unittest.TestCase):
         })
         self.assertNotIn("reviewer-1", json.dumps(report))
         self.assertNotIn("second-reviewer", json.dumps(report))
+
+    def test_adjudication_preserves_votes_and_requires_a_fresh_reviewer(self):
+        review = self.prepare()
+        first, second = review.packet(0), review.packet(1)
+        forward = first["assignments"][0]
+        reverse = next(row for row in second["assignments"]
+                       if row["left"] == forward["right"] and row["right"] == forward["left"])
+
+        def rating(packet, row, reviewer, preference):
+            entry = self.rating(packet, row)
+            entry["reviewer_id"] = reviewer
+            entry["ratings"][0]["preference"] = preference
+            return encode(entry)
+
+        original = [rating(first, forward, "rater-one", "left"), rating(first, forward, "rater-two", "right"),
+                    rating(second, reverse, "rater-three", "right")]
+        packet = adjudication_packet(review, 0, original)
+        self.assertEqual(packet["assignments"], [forward])
+        self.assertNotIn("rater-one", json.dumps(packet))
+        with self.assertRaises(BenchmarkError):
+            adjudication_packet(review, 1, original)
+
+        resolution = json.loads(rating(packet, forward, "fresh-reviewer", "left"))
+        resolution["ratings"][0]["left_hard_fails"] = ["fabricated facts"]
+        resolved = encode(resolution)
+        report = review_summary(review, original, adjudications=[resolved])
+        comparisons = report["paired"]["by_origin"]["human"]["comparisons"]
+        resolved_pair = next(item["summary"] for item in comparisons.values()
+                             if item["summary"]["preference_cases_with_conflicting_votes"] == 1)
+        self.assertEqual(resolved_pair["preference"]["unknown"], 0)
+        self.assertEqual(resolved_pair["preference_interval"]["decisive_cases"], 1)
+        self.assertEqual(resolved_pair["preference_agreement"], {"agreeing": 0, "comparable": 1, "rate": 0})
+        self.assertIn({"fabricated facts": 1}, resolved_pair["hard_failures"].values())
+        self.assertEqual(report["adjudicated_presentations"], 1)
+        self.assertNotIn("fresh-reviewer", json.dumps(report))
+
+        uncontested = next(row for row in first["assignments"] if row != forward)
+        for invalid in (rating(packet, forward, "rater-three", "left"), rating(packet, uncontested, "fresh-reviewer", "right"),
+                        rating(first, forward, "fresh-reviewer", "left"),
+                        rating(packet, reverse, "fresh-reviewer", "right")):
+            with self.assertRaises(BenchmarkError):
+                review_summary(review, original, adjudications=[invalid])
+        with self.assertRaises(BenchmarkError):
+            review_summary(review, original, adjudications=[resolved, resolved])
+        edited = [original[0], rating(first, forward, "rater-two", "tie"), original[2]]
+        with self.assertRaises(BenchmarkError):
+            review_summary(review, edited, adjudications=[resolved])
+        self.assertEqual(review_summary(review, original[::-1], adjudications=[resolved])["adjudicated_presentations"], 1)
+
+        both_conflicted = [*original, rating(second, reverse, "rater-five", "left")]
+        forward_packet = adjudication_packet(review, 0, both_conflicted)
+        reverse_packet = adjudication_packet(review, 1, both_conflicted)
+        first_resolution = rating(forward_packet, forward, "fresh-reviewer", "left")
+        with self.assertRaises(BenchmarkError):
+            review_summary(review, both_conflicted, adjudications=[
+                first_resolution, rating(reverse_packet, reverse, "fresh-reviewer", "right"),
+            ])
+        report = review_summary(review, both_conflicted, adjudications=[
+            first_resolution, rating(reverse_packet, reverse, "another-fresh-reviewer", "right"),
+        ])
+        self.assertEqual(report["adjudicated_presentations"], 2)
+
+        resolution["ratings"][0]["preference"] = "unknown"
+        abstention = review_summary(review, original, adjudications=[encode(resolution)])
+        self.assertEqual(abstention["adjudicated_presentations"], 0)
+        self.assertEqual(abstention["adjudication_abstentions"], 1)
+        comparisons = abstention["paired"]["by_origin"]["human"]["comparisons"]
+        self.assertEqual(sum(comparison["summary"]["preference"]["unknown"] for comparison in comparisons.values()), 1)
+        self.assertTrue(any({"fabricated facts": 1} in comparison["summary"]["hard_failures"].values()
+                            for comparison in comparisons.values()))
 
     def test_failed_slots_are_unrateable_and_missing_slots_fail_closed(self):
         self.responses["responses"][0]["result"] = None
