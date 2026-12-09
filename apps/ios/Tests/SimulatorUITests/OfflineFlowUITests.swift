@@ -173,6 +173,52 @@ final class OfflineFlowUITests: XCTestCase {
 
         export.tap()
         confirmation.buttons["選擇儲存資料夾"].tap()
+        saveExportInLocalFiles(app)
+        XCTAssertTrue(app.staticTexts["localPreferenceExportComplete"].waitForExistence(timeout: 8))
+    }
+
+    func testLocalCommunicationGoalExportRequiresConfirmationAndWritesToLocalFiles() {
+        let app = XCUIApplication()
+        app.launch()
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        let export = app.buttons["exportLocalCommunicationGoals"]
+        XCTAssertFalse(export.exists)
+        app.buttons["enableLocalMemory"].tap()
+
+        let goals = app.buttons["localCommunicationGoals"].firstMatch
+        scrollTo(goals, in: app, upwards: true)
+        goals.tap()
+        let value = app.textFields["localCommunicationGoalValue"]
+        scrollTo(value, in: app, upwards: true)
+        value.tap()
+        value.typeText("SYNTHETIC local Files goal")
+        let evidence = app.textFields["localCommunicationGoalEvidence"]
+        scrollTo(evidence, in: app, upwards: true)
+        evidence.tap()
+        evidence.typeText("SYNTHETIC Files goal evidence")
+        let save = app.buttons["saveLocalCommunicationGoal"]
+        scrollTo(save, in: app, upwards: true)
+        save.tap()
+
+        scrollTo(export, in: app, upwards: true)
+        let confirmation = app.alerts["匯出這段對話的溝通目標？"]
+        let done = app.staticTexts["localCommunicationGoalExportComplete"]
+        export.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["取消"].tap()
+        XCTAssertFalse(done.exists)
+
+        export.tap()
+        confirmation.buttons["選擇儲存資料夾"].tap()
+        saveExportInLocalFiles(app)
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["localPreferenceExportComplete"].exists)
+    }
+
+    private func saveExportInLocalFiles(_ app: XCUIApplication) {
         let localDirectory = app.otherElements.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "DOC.browsingRoot Source: com.apple.FileProvider.LocalStorage,"
         )).firstMatch
@@ -196,7 +242,6 @@ final class OfflineFlowUITests: XCTestCase {
         let open = app.buttons["Open"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         open.tap()
-        XCTAssertTrue(app.staticTexts["localPreferenceExportComplete"].waitForExistence(timeout: 8))
     }
 
     func testLocalMemoryForgettingWaitsForExplicitChoice() {

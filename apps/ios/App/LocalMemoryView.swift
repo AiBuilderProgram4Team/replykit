@@ -32,9 +32,33 @@ struct LocalMemoryView: View {
         }
     }
 
-    private struct PreferenceExportRequest: Identifiable {
+    private enum ExportKind: Sendable {
+        case preferences, communicationGoals
+
+        var label: String {
+            switch self {
+            case .preferences: "偏好"
+            case .communicationGoals: "溝通目標"
+            }
+        }
+
+        var accessibilityPrefix: String {
+            switch self {
+            case .preferences: "localPreferenceExport"
+            case .communicationGoals: "localCommunicationGoalExport"
+            }
+        }
+    }
+
+    private struct ExportRequest: Identifiable {
         let id = UUID()
         let consent: PreferenceConsent
+        let kind: ExportKind
+    }
+
+    private struct ExportStatus {
+        let kind: ExportKind
+        let succeeded: Bool
     }
 
     private struct ForgetRequest {
@@ -67,9 +91,10 @@ struct LocalMemoryView: View {
     @State private var showingResetConfirmation = false
     @State private var resetFailed = false
     @State private var confirmingExport = false
-    @State private var exportRequest: PreferenceExportRequest?
+    @State private var exportConfirmation: ExportRequest?
+    @State private var exportRequest: ExportRequest?
     @State private var exportWrite: Task<Void, Never>?
-    @State private var exportSucceeded: Bool?
+    @State private var exportStatus: ExportStatus?
     @State private var confirmingForget = false
     @State private var forgetRequest: ForgetRequest?
     @State private var goals: [LocalCommunicationGoal] = []
@@ -156,13 +181,17 @@ struct LocalMemoryView: View {
 
             Section("裝置上的資料") {
                 if selectedConsent != nil {
-                    Button("匯出這段對話的偏好") { confirmingExport = true }
+                    Button("匯出這段對話的偏好") { requestExport(.preferences) }
                         .accessibilityIdentifier("exportLocalPreferences")
                         .disabled(exportRequest != nil)
+                    Button("匯出這段對話的溝通目標") { requestExport(.communicationGoals) }
+                        .accessibilityIdentifier("exportLocalCommunicationGoals")
+                        .disabled(exportRequest != nil)
                 }
-                if let exportSucceeded {
-                    Text(exportSucceeded ? "已將偏好匯出為 JSON。" : "無法匯出。請確認記憶授權有效，並選擇可寫入的資料夾。")
-                        .accessibilityIdentifier(exportSucceeded ? "localPreferenceExportComplete" : "localPreferenceExportFailed")
+                if let exportStatus {
+                    Text(exportStatus.succeeded ? "已將\(exportStatus.kind.label)匯出為 JSON。" :
+                            "無法匯出。請確認記憶授權有效，並選擇可寫入的資料夾。")
+                        .accessibilityIdentifier(exportStatus.kind.accessibilityPrefix + (exportStatus.succeeded ? "Complete" : "Failed"))
                 }
                 Button("刪除所有本機記憶", role: .destructive) { showingResetConfirmation = true }
                     .accessibilityIdentifier("resetLocalMemory")
@@ -186,11 +215,12 @@ struct LocalMemoryView: View {
         } message: {
             Text("舊依據及所有使用它的偏好都會失效。只有這次重新確認的偏好會保留，到期日不變。")
         }
-        .alert("匯出這段對話的偏好？", isPresented: $confirmingExport) {
-            Button("取消", role: .cancel) {}
-            Button("選擇儲存資料夾", action: chooseExportFolder)
-        } message: {
-            Text("JSON 會包含這段對話的偏好及其依據。檔案不會加密或隨本機記憶刪除。若選擇雲端資料夾，檔案可能依該服務的設定同步。")
+        .alert("匯出這段對話的\(exportConfirmation?.kind.label ?? "偏好")？",
+               isPresented: $confirmingExport, presenting: exportConfirmation) { request in
+            Button("取消", role: .cancel, action: clearExport)
+            Button("選擇儲存資料夾") { chooseExportFolder(request) }
+        } message: { request in
+            Text("JSON 會包含這段對話的\(request.kind.label)及其依據。檔案不會加密或隨本機記憶刪除。若選擇雲端資料夾，檔案可能依該服務的設定同步。")
         }
         .alert("移除這項記憶？", isPresented: $confirmingForget, presenting: forgetRequest) { request in
             Button("取消", role: .cancel, action: clearForget)
@@ -610,35 +640,49 @@ struct LocalMemoryView: View {
         forgetRequest = nil
     }
 
-    private func chooseExportFolder() {
-        guard let consent = selectedConsent, scenePhase == .active else { return }
-        exportSucceeded = nil
-        exportRequest = PreferenceExportRequest(consent: consent)
+    private func requestExport(_ kind: ExportKind) {
+        guard let consent = selectedConsent, scenePhase == .active, exportRequest == nil else { return }
+        exportStatus = nil
+        exportConfirmation = ExportRequest(consent: consent, kind: kind)
+        confirmingExport = true
     }
 
-    private func receiveExportFolder(_ request: PreferenceExportRequest, result: Result<[URL], any Error>) {
-        guard exportRequest?.id == request.id, scope == request.consent.scope, scenePhase != .background else { return }
+    private func chooseExportFolder(_ request: ExportRequest) {
+        guard exportConfirmation?.id == request.id else { return }
+        guard selectedConsent == request.consent, scenePhase == .active else {
+            clearExport()
+            return
+        }
+        exportConfirmation = nil
+        exportRequest = request
+    }
+
+    private func receiveExportFolder(_ request: ExportRequest, result: Result<[URL], any Error>) {
+        guard exportRequest?.id == request.id, exportWrite == nil,
+              scope == request.consent.scope, scenePhase != .background else { return }
         guard case let .success(urls) = result, urls.count == 1 else {
             clearExport()
             if case let .failure(error) = result, (error as? CocoaError)?.code != .userCancelled {
-                exportSucceeded = false
+                exportStatus = ExportStatus(kind: request.kind, succeeded: false)
             }
             return
         }
         let folder = urls[0]
         let consent = request.consent
+        let kind = request.kind
         exportWrite = Task {
             let write = Task.detached(priority: .userInitiated) {
-                try Self.writePreferenceExport(for: consent, to: folder)
+                try Self.writeMemoryExport(kind, for: consent, to: folder)
             }
             let result = await withTaskCancellationHandler { await write.result } onCancel: { write.cancel() }
             guard exportRequest?.id == request.id else { return }
             clearExport()
-            if case .success = result { exportSucceeded = true } else { exportSucceeded = false }
+            let succeeded = if case .success = result { true } else { false }
+            exportStatus = ExportStatus(kind: kind, succeeded: succeeded)
         }
     }
 
-    private nonisolated static func writePreferenceExport(for consent: PreferenceConsent, to folder: URL) throws {
+    private nonisolated static func writeMemoryExport(_ kind: ExportKind, for consent: PreferenceConsent, to folder: URL) throws {
         try Task.checkCancellation()
         guard folder.isFileURL, folder.startAccessingSecurityScopedResource() else {
             throw CocoaError(.fileWriteNoPermission)
@@ -653,11 +697,21 @@ struct LocalMemoryView: View {
                 guard let store = try LocalMemoryPersistence.open() else {
                     throw LocalPreferenceStore.StoreError.inactiveConsent
                 }
-                let name = "ReplyKit-Preferences-\(UUID().uuidString).json"
+                let prefix = switch kind {
+                case .preferences: "ReplyKit-Preferences"
+                case .communicationGoals: "ReplyKit-Communication-Goals"
+                }
+                let name = "\(prefix)-\(UUID().uuidString).json"
                 let destination = folder.appending(path: name, directoryHint: .notDirectory)
-                try store.withPreferenceExport(for: consent, clock: { Date() }) { data in
+                let publish: (Data) throws -> Void = { data in
                     try Task.checkCancellation()
                     try data.write(to: destination, options: [.withoutOverwriting, .completeFileProtection])
+                }
+                switch kind {
+                case .preferences:
+                    try store.withPreferenceExport(for: consent, clock: { Date() }, publish: publish)
+                case .communicationGoals:
+                    try store.withCommunicationGoalExport(for: consent, clock: { Date() }, publish: publish)
                 }
             }
         }
@@ -668,15 +722,16 @@ struct LocalMemoryView: View {
 
     private func clearExport() {
         confirmingExport = false
+        exportConfirmation = nil
         exportRequest = nil
         exportWrite?.cancel()
         exportWrite = nil
-        exportSucceeded = nil
+        exportStatus = nil
     }
 
     private struct ExportFolderPicker: View {
-        let request: PreferenceExportRequest
-        let receive: (PreferenceExportRequest, Result<[URL], any Error>) -> Void
+        let request: ExportRequest
+        let receive: (ExportRequest, Result<[URL], any Error>) -> Void
         @State private var isPresented = false
 
         var body: some View {

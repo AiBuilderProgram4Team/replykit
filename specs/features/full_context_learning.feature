@@ -47,6 +47,14 @@ Feature: Verified context, learning, decision routing, and skills
     Then dependent knowledge is rechecked
     And deleted material is absent from retrieval, exports and the search index after reopening
 
+  @FR-FULL-015
+  Scenario: Goal export uses only the authorized conversation
+    Given the user has stored a communication goal and evidence for the current conversation
+    When the user confirms goal export and selects a Files directory
+    Then the export includes the goal, declared source, evidence and expiry for that conversation
+    And the preference export format remains unchanged
+    And expired or revoked content cannot reach the writer
+
   @FR-FULL-016
   Scenario: One observation cannot classify a new contact
     Given a new contact with one authorized response

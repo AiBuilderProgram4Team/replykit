@@ -85,7 +85,7 @@ In **本機記憶**, search the selected conversation's preferences and their ev
 
 **移除這項記憶…** lets you remove one preference or its evidence and all dependent preferences. The same evidence remains available to other preferences after a single preference is removed.
 
-Expand **溝通目標** to add goals and their reasons to the current conversation's encrypted memory. It has separate edit and removal controls. The preference search and its export still contain preferences.
+Expand **溝通目標** to add goals and their reasons to the current conversation's encrypted memory. It has separate edit and removal controls. **匯出這段對話的溝通目標** uses the same confirmation and Files destination flow to save a separate goals JSON.
 
 ## Release bundle verification
 

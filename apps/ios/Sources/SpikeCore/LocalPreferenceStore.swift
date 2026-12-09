@@ -68,6 +68,32 @@ final class LocalPreferenceStore {
         let preferences: [LocalPreference]
     }
 
+    private struct CommunicationGoalExport: Encodable {
+        struct Entry: Encodable {
+            let id: UUID
+            let value: String
+            let source: LocalCommunicationGoal.Source
+            let evidenceID: UUID
+            let evidenceNote: String
+            let evidenceRecordedAt: Date
+            let expiresAt: Date
+
+            init(_ goal: LocalCommunicationGoal) {
+                id = goal.id.rawValue
+                value = goal.value
+                source = goal.source
+                evidenceID = goal.evidenceID
+                evidenceNote = goal.evidenceNote
+                evidenceRecordedAt = goal.evidenceRecordedAt
+                expiresAt = goal.expiresAt
+            }
+        }
+
+        let format = "replykit-communication-goals/v1"
+        let conversationID: UUID
+        let goals: [Entry]
+    }
+
     private struct GoalPayload: Codable {
         let value: String
         let source: LocalCommunicationGoal.Source
@@ -313,24 +339,47 @@ final class LocalPreferenceStore {
 
     func communicationGoals(for consent: PreferenceConsent, at now: Date) throws -> [LocalCommunicationGoal] {
         try database.transaction {
-            try requireActive(consent, at: now)
-            return try database.collect(
-                """
-                SELECT id, created_at, expires_at, payload FROM communication_goal
-                WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
-                ORDER BY created_at, id
-                """,
-                consent.scope.bindings + [.date(now), .date(now)], limit: nil
-            ) { row in
-                let record = try PreferenceRecord(row: row, firstColumn: 0)
-                let payload = try openGoal(record, consent: consent)
-                guard payload.evidenceRecordedAt <= now else { return nil }
-                return LocalCommunicationGoal(
-                    id: .init(rawValue: record.id), scope: consent.scope, value: payload.value, source: payload.source,
-                    evidenceID: payload.evidenceID, evidenceNote: payload.evidenceNote,
-                    evidenceRecordedAt: payload.evidenceRecordedAt, expiresAt: record.expiresAt
-                )
+            try collectCommunicationGoals(for: consent, at: now)
+        }
+    }
+
+    func withCommunicationGoalExport<T>(for consent: PreferenceConsent, clock: () -> Date, publish: (Data) throws -> T) throws -> T {
+        try database.transaction {
+            let now = clock()
+            let snapshot = try collectCommunicationGoals(for: consent, at: now)
+            let export = CommunicationGoalExport(conversationID: consent.scope.conversationID,
+                                                 goals: snapshot.map(CommunicationGoalExport.Entry.init))
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .secondsSince1970
+            encoder.outputFormatting = .sortedKeys
+            let data = try encoder.encode(export)
+            let publishedAt = clock()
+            guard publishedAt >= now, snapshot.allSatisfy({ publishedAt < $0.expiresAt }) else {
+                throw StoreError.inactiveConsent
             }
+            try requireActive(consent, at: publishedAt)
+            return try publish(data)
+        }
+    }
+
+    private func collectCommunicationGoals(for consent: PreferenceConsent, at now: Date) throws -> [LocalCommunicationGoal] {
+        try requireActive(consent, at: now)
+        return try database.collect(
+            """
+            SELECT id, created_at, expires_at, payload FROM communication_goal
+            WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
+            ORDER BY created_at, id
+            """,
+            consent.scope.bindings + [.date(now), .date(now)], limit: nil
+        ) { row in
+            let record = try PreferenceRecord(row: row, firstColumn: 0)
+            let payload = try openGoal(record, consent: consent)
+            guard payload.evidenceRecordedAt <= now else { return nil }
+            return LocalCommunicationGoal(
+                id: .init(rawValue: record.id), scope: consent.scope, value: payload.value, source: payload.source,
+                evidenceID: payload.evidenceID, evidenceNote: payload.evidenceNote,
+                evidenceRecordedAt: payload.evidenceRecordedAt, expiresAt: record.expiresAt
+            )
         }
     }
 
