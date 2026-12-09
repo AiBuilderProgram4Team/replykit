@@ -14,7 +14,7 @@ from services.runtime.model_demo import load_demo_exchange, run_demo
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-_URL = "https://openrouter.ai/api/v1/chat/completions"
+_ROUTES = frozenset({"/api/v1/chat/completions", "/api/alpha/decisions"})
 _MODEL = "openai/gpt-5.4-mini"
 _INPUT_TOKENS = 4096
 _OUTPUT_TOKENS = 256
@@ -73,16 +73,18 @@ def _wire(prompt: GenerationInput, *, instruction: str = _DEMO_INSTRUCTION) -> b
     return wire
 
 
-async def _post(key: str, wire: bytes) -> bytes:
+async def _post(key: str, wire: bytes, *, path: str = "/api/v1/chat/completions") -> bytes:
+    if path not in _ROUTES or not _KEY_FORMAT.fullmatch(key):
+        raise ValueError("OpenRouter route or key is invalid")
     config = (
         f'header = "Authorization: Bearer {key}"\n'
         'header = "Content-Type: application/json"\n'
-        f"data-binary = {json.dumps(wire.decode('ascii'))}\n"
-    ).encode("ascii")
+        f"data-binary = {json.dumps(wire.decode('utf-8'), ensure_ascii=False)}\n"
+    ).encode("utf-8")
     process = await asyncio.create_subprocess_exec(
         "/usr/bin/curl", "--disable", "--config", "-", "--proto", "=https", "--noproxy", "*",
         "--silent", "--fail", "--max-time", "13", "--max-filesize", str(_MAX_REPLY_BYTES),
-        "--write-out", "\n%{http_code}", _URL,
+        "--write-out", "\n%{http_code}", f"https://openrouter.ai{path}",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={},
     )
     try:
@@ -105,7 +107,7 @@ def _reject_constant(_value: str) -> None:
     raise ValueError("nonfinite JSON constant")
 
 
-def parse_completion(raw: bytes) -> Completion:
+def parse_completion(raw: bytes, *, require_managed_billing: bool = False) -> Completion:
     try:
         response = json.loads(raw, parse_float=Decimal, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
         usage = response["usage"]
@@ -120,6 +122,7 @@ def parse_completion(raw: bytes) -> Completion:
             response.get("error")
             or response["model"] not in (_MODEL, f"{_MODEL}-20260317")
             or response["provider"].casefold() != "openai"
+            or require_managed_billing and usage.get("is_byok") is not False
             or type(cost) not in (int, Decimal) or not Decimal(cost).is_finite() or not 0 <= cost <= _BUDGET
             or type(prompt_tokens) is not int or not 0 < prompt_tokens <= _INPUT_TOKENS
             or type(completion_tokens) is not int or not 0 < completion_tokens <= _OUTPUT_TOKENS

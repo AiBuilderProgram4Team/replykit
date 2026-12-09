@@ -7,7 +7,8 @@ from pathlib import Path
 
 from evaluations.benchmark_protocol import BenchmarkError, FrozenBenchmark, load_frozen_benchmark
 from evaluations.benchmark_review import _write_private
-from evaluations.benchmark_variants import DecisionPort, GenerationPort, GenerationPrompt, VERSION, run_variant
+from evaluations.benchmark_study import StudyCapture, collect_study
+from evaluations.benchmark_variants import DecisionPort, GenerationPort, GenerationPrompt, VERSION
 from services.runtime.anyjev import AnyJevExperiment
 
 
@@ -15,16 +16,11 @@ def _json(data: object) -> bytes:
     return json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
 
 
-async def capture_rehearsal(benchmark: FrozenBenchmark, *, split: str) -> tuple[bytes, dict]:
+async def capture_rehearsal(benchmark: FrozenBenchmark, *, split: str) -> tuple[StudyCapture, dict]:
     if split not in ("smoke", "dev"):
         raise BenchmarkError("capture rehearsal requires the smoke or development partition")
     cases = tuple(case for case in benchmark.cases if case.split == split)
-    generation_calls = 0
-    decision_calls = 0
-
     async def generate(prompt: GenerationPrompt) -> bytes:
-        nonlocal generation_calls
-        generation_calls += 1
         request = prompt.input
         candidates = [{
             "intent": request.intent, "strategy": strategy, "style": "簡短", "text": text,
@@ -37,8 +33,6 @@ async def capture_rehearsal(benchmark: FrozenBenchmark, *, split: str) -> tuple[
                       "limitations": ["合成演練回覆"]})
 
     async def choose(_path: str, request: dict) -> dict:
-        nonlocal decision_calls
-        decision_calls += 1
         answer = "clarify" if json.loads(request["state"])["action"] == "understand" else "respond"
         options = request["options"]
         return {"answer": answer, "index": options.index(answer),
@@ -53,23 +47,15 @@ async def capture_rehearsal(benchmark: FrozenBenchmark, *, split: str) -> tuple[
     decision = DecisionPort("anyjev-experiment", anyjev.model_revision, decide)
     config = {"split": split, "variant_revision": VERSION, "generation_revision": generation.model_revision,
               "decision_revision": decision.model_revision, "external_calls": False}
-    responses = []
-    statuses: Counter[str] = Counter()
-    for case in cases:
-        for variant in "ABCD":
-            run = await run_variant(benchmark, case.case_id, variant, generation=generation, decision=decision)
-            statuses[run.status] += 1
-            responses.append({"case_id": case.case_id, "variant": variant, "result": run.result})
-
     origin = "synthetic_rehearsal"
-    artifact = _json({
-        "format": 1, "benchmark_digest": benchmark.digest,
-        "run_config_digest": hashlib.sha256(_json(config)).hexdigest(), "origin": origin, "responses": responses,
-    })
-    return artifact, {
-        "origin": origin, "split": split, "cases": len(cases), "response_slots": len(responses),
-        "slot_statuses": dict(statuses), "fixture_generation_calls": generation_calls,
-        "fixture_decision_calls": decision_calls, "external_model_calls": 0, "human_labels": 0, "release_evidence": False,
+    capture = await collect_study(benchmark, split=split, generation=generation, decision=decision,
+                                  run_config_digest=hashlib.sha256(_json(config)).hexdigest(), origin=origin)
+    statuses = Counter(row.status for row in capture.operations if row.stage in "ABCD")
+    return capture, {
+        "origin": origin, "split": split, "cases": len(cases), "response_slots": sum(statuses.values()),
+        "slot_statuses": dict(statuses), "fixture_generation_calls": sum(row.generation_calls for row in capture.operations),
+        "fixture_decision_calls": sum(row.decision_calls for row in capture.operations),
+        "external_model_calls": 0, "human_labels": 0, "release_evidence": False,
     }
 
 
@@ -77,10 +63,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Capture an offline benchmark rehearsal for blind review.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--split", choices=("smoke", "dev"), required=True)
+    parser.add_argument("--calibration-output", type=Path)
     args = parser.parse_args()
     try:
-        data, summary = asyncio.run(capture_rehearsal(load_frozen_benchmark(), split=args.split))
-        _write_private(args.output, data)
+        capture, summary = asyncio.run(capture_rehearsal(load_frozen_benchmark(), split=args.split))
+        _write_private(args.output, capture.responses)
+        if args.calibration_output:
+            _write_private(args.calibration_output, capture.calibration)
     except (OSError, ValueError):
         parser.exit(1, "Cannot capture the rehearsal. Choose a new output file outside the repository.\n")
     print(json.dumps(summary, sort_keys=True))

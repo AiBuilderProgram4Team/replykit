@@ -108,7 +108,7 @@ async def run_pilot(benchmark: FrozenBenchmark, *, key: str, marker: Path) -> di
             wire = _wire(prompt.input, instruction=_INSTRUCTION[case.task])
             attempted = True
             attempts += 1
-            usage = parse_completion(await _post(key, wire))
+            usage = parse_completion(await _post(key, wire), require_managed_billing=True)
             return usage.content
 
         if total + _ESTIMATE > _CAP_USD:

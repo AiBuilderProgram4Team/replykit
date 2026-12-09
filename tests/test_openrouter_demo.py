@@ -38,6 +38,13 @@ class OpenRouterDemoTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 parse_completion(raw.encode())
 
+    def test_managed_study_billing_requires_provider_attestation(self):
+        response = API_RESPONSE | {"usage": API_RESPONSE["usage"] | {"is_byok": False}}
+        self.assertEqual(parse_completion(json.dumps(response).encode(), require_managed_billing=True).content, GENERATED.encode())
+        for uncertain in (API_RESPONSE, response | {"usage": response["usage"] | {"is_byok": True}}):
+            with self.assertRaises(ValueError):
+                parse_completion(json.dumps(uncertain).encode(), require_managed_billing=True)
+
     async def test_one_approved_attempt_is_shared_by_concurrent_and_restarted_providers(self):
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory) / "attempt.started"

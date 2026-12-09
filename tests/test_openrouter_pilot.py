@@ -11,7 +11,7 @@ from evaluations.openrouter_pilot import plan, run_pilot
 def openrouter_response() -> bytes:
     return json.dumps({
         "model": "openai/gpt-5.4-mini", "provider": "OpenAI",
-        "usage": {"prompt_tokens": 260, "completion_tokens": 47, "cost": 0.0004075},
+        "usage": {"prompt_tokens": 260, "completion_tokens": 47, "cost": 0.0004075, "is_byok": False},
         "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
             "status": "ok", "candidates": [], "facts": [], "hypotheses": [], "limitations": [],
         })}}],

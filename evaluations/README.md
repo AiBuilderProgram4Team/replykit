@@ -19,14 +19,29 @@ Run each partition separately. The collector exercises all four variants through
 
 ```sh
 review_dir=$(mktemp -d)
-python -m evaluations.benchmark_collect "$review_dir/responses.json" --split smoke
+python -m evaluations.benchmark_collect "$review_dir/responses.json" --split smoke --calibration-output "$review_dir/decisions.json"
 python -m evaluations.benchmark_review new-seed "$review_dir/seed.txt"
 python -m evaluations.benchmark_review export "$review_dir/responses.json" "$review_dir/seed.txt" "$review_dir/pass-0.html" --pass 0
 python -m evaluations.benchmark_review export "$review_dir/responses.json" "$review_dir/seed.txt" "$review_dir/pass-1.html" --pass 1
+python -m evaluations.benchmark_calibration export "$review_dir/decisions.json" "$review_dir/seed.txt" "$review_dir/sufficiency.html"
 ```
 
 Open each HTML file locally to use its rubric and download a JSON rating. Share only the assigned HTML packet with a reviewer. Keep the private seed and response bundle coordinator-only. Import downloaded ratings with `python -m evaluations.benchmark_review import "$review_dir/responses.json" "$review_dir/seed.txt" <rating-files>`. Rehearsal imports retain their fixture provenance. For a measured packet, supply `--verified-artifact-digest` from the independent verifier who checked the live run and the response artifact. The digest binds the export and import to that artifact. See the [study design for review](study-design.md).
 
+The sufficiency form presents the context and intended action. Reviewers choose whether a grounded response is possible, clarification is needed, or the label is unknown. Import those labels with `python -m evaluations.benchmark_calibration import "$review_dir/decisions.json" "$review_dir/seed.txt" <label-files>`. Pass the independent verifier's decision artifact digest for measured calibration.
+
 ## OpenRouter baseline pilot
 
 `python -m evaluations.openrouter_pilot` prints the frozen three-case baseline plan without reading account credentials or sending a request. A live pilot requires approval for up to three calls under US$0.02, the effective retention confirmation, and `--approval-id <recorded-uuid> --confirm-budget-and-retention`. Its exclusive local marker prevents reuse. Requests stop if usage is unavailable or a reported charge exceeds its estimate. This pilot checks output shape and records per-case costs and local execution time for Reply, Understand and Review. It yields no human comparison or user-facing latency evidence.
+
+## Collect an authorized study partition
+
+`python -m evaluations.openrouter_study plan dev` prints the exact plan and estimated cost for the development split without reading credentials. The authorized `run` requires the plan's digest, an approval ID and the approved USD ceiling. Confirm the effective retention rules and synthetic candidate skill use before sending. Use a study key with a non-resetting provider limit within the approved ceiling that counts BYOK toward the limit. The requests also validate managed billing in their responses. Set `OPENROUTER_STUDY_API_KEY` when using a separate key. Reserve a new private output directory outside this repository.
+
+```sh
+python -m evaluations.openrouter_study run dev "$new_private_directory" \
+  --approval-id "$approved_uuid" --approved-plan-digest "$approved_digest" \
+  --max-usd "$approved_ceiling" --retention-confirmed --skill-preview-approved
+```
+
+The holdout additionally requires `--holdout-approved` for its exact plan. The private folder contains the responses, rotated decisions and redacted operation receipts. Inspect the receipts before requesting independent verification of the two artifact digests. The recorded timings cover CLI execution. Device latency requires its own measurement.
