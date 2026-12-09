@@ -53,7 +53,8 @@ def study_plan(benchmark: FrozenBenchmark, split: str) -> dict:
     source_paths = (
         "evaluations/study-design.md", "evaluations/benchmark_study.py", "evaluations/benchmark_variants.py",
         "evaluations/benchmark_protocol.py", "evaluations/benchmark_metrics.py", "evaluations/benchmark_review.py",
-        "evaluations/benchmark_calibration.py", "evaluations/openrouter_study.py", "evaluations/openrouter_decision.py",
+        "evaluations/benchmark_calibration.py", "evaluations/benchmark_report.py", "evaluations/openrouter_study.py",
+        "evaluations/openrouter_decision.py",
         "services/runtime/openrouter_demo.py", "services/runtime/harness.py", "services/runtime/builtin_skills.py",
         "starter/contracts.py", "starter/guards.py",
         *sorted(str(path.relative_to(_ROOT)) for path in (_ROOT / "specs/contracts").glob("*.schema.json")),

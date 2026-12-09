@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from evaluations.benchmark_protocol import BenchmarkError, FrozenBenchmark, load_frozen_benchmark
+from evaluations.benchmark_report import rehearsal_operations
 from evaluations.benchmark_review import _write_private
 from evaluations.benchmark_study import StudyCapture, collect_study
 from evaluations.benchmark_variants import DecisionPort, GenerationPort, GenerationPrompt, VERSION
@@ -64,12 +65,15 @@ def main() -> int:
     parser.add_argument("output", type=Path)
     parser.add_argument("--split", choices=("smoke", "dev"), required=True)
     parser.add_argument("--calibration-output", type=Path)
+    parser.add_argument("--operations-output", type=Path)
     args = parser.parse_args()
     try:
         capture, summary = asyncio.run(capture_rehearsal(load_frozen_benchmark(), split=args.split))
         _write_private(args.output, capture.responses)
         if args.calibration_output:
             _write_private(args.calibration_output, capture.calibration)
+        if args.operations_output:
+            _write_private(args.operations_output, rehearsal_operations(capture))
     except (OSError, ValueError):
         parser.exit(1, "Cannot capture the rehearsal. Choose a new output file outside the repository.\n")
     print(json.dumps(summary, sort_keys=True))
