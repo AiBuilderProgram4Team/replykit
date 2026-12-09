@@ -2,12 +2,6 @@ import CoreGraphics
 import Foundation
 import Vision
 
-enum ContextSpeaker: String, Encodable {
-    case me = "self"
-    case other
-    case unknown
-}
-
 enum SpeakerLayout {
     case unknown
     case otherOnLeft
@@ -19,55 +13,6 @@ enum ContextParserError: Error {
     case invalidObservation
     case invalidCorrection
     case invalidSnapshot
-}
-
-struct ContextMessage: Encodable {
-    let id: UUID
-    let speaker: ContextSpeaker
-    let text: String
-    let order: Int
-    let sourceRef: String
-    let bounds: CGRect
-
-    private enum CodingKeys: String, CodingKey {
-        case id, speaker, text, order
-        case sourceRef = "source_ref"
-    }
-}
-
-struct ContextSnapshot: Encodable {
-    let conversationID: UUID
-    let sessionID: UUID
-    let version: Int
-    let draftVersion: Int
-    let observedAt: String
-    let messages: [ContextMessage]
-    let draft: String
-    let historyComplete = false
-    let recipientVerified = false
-
-    fileprivate init(
-        conversationID: UUID, sessionID: UUID, version: Int, draftVersion: Int,
-        observedAt: String, messages: [ContextMessage], draft: String
-    ) {
-        self.conversationID = conversationID
-        self.sessionID = sessionID
-        self.version = version
-        self.draftVersion = draftVersion
-        self.observedAt = observedAt
-        self.messages = messages
-        self.draft = draft
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id"
-        case sessionID = "session_id"
-        case version, messages, draft
-        case draftVersion = "draft_version"
-        case observedAt = "observed_at"
-        case historyComplete = "history_complete"
-        case recipientVerified = "recipient_verified"
-    }
 }
 
 struct ContextDraft {
@@ -92,19 +37,12 @@ struct ContextDraft {
         conversationID: UUID, sessionID: UUID, version: Int, draftVersion: Int,
         observedAt: Date, draft: String
     ) throws -> ContextSnapshot {
-        guard version >= 0, draftVersion >= 0,
-              draft.unicodeScalars.count <= 8_000,
-              (-62_135_596_800.0..<253_402_300_800.0).contains(observedAt.timeIntervalSince1970),
-              !messages.isEmpty,
-              messages.reduce(0, { $0 + $1.text.utf8.count }) <= 32_768
-        else { throw ContextParserError.invalidSnapshot }
-        let timestamp = observedAt.ISO8601Format()
-        guard timestamp.utf8.count == 20, !timestamp.hasPrefix("0000")
-        else { throw ContextParserError.invalidSnapshot }
-        return ContextSnapshot(
+        guard let snapshot = ContextSnapshot(
             conversationID: conversationID, sessionID: sessionID, version: version,
-            draftVersion: draftVersion, observedAt: timestamp, messages: messages, draft: draft
+            draftVersion: draftVersion, observedAt: observedAt, messages: messages, draft: draft
         )
+        else { throw ContextParserError.invalidSnapshot }
+        return snapshot
     }
 }
 
@@ -118,7 +56,6 @@ enum ContextParser {
     static let recognitionRevision = VNRecognizeTextRequestRevision3
     static let recognitionLanguages = ["zh-Hant", "en-US"]
     private static let unitBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
-    private static let maxLines = 200
 
     static func scan(
         image: CGImage, region: CGRect, frameID: UUID, layout: SpeakerLayout = .unknown
@@ -141,7 +78,7 @@ enum ContextParser {
             throw ContextParserError.recognitionFailed
         }
         let observations = request.results ?? []
-        guard observations.count <= maxLines else { throw ContextParserError.invalidObservation }
+        guard observations.count <= ContextSnapshot.maxMessages else { throw ContextParserError.invalidObservation }
         let lines = observations.compactMap { observation -> RecognizedLine? in
             guard let best = observation.topCandidates(1).first else { return nil }
             let bounds = observation.boundingBox
@@ -159,7 +96,7 @@ enum ContextParser {
     static func parse(
         lines: [RecognizedLine], frameID: UUID, layout: SpeakerLayout = .unknown
     ) throws -> ContextDraft {
-        guard lines.count <= maxLines,
+        guard lines.count <= ContextSnapshot.maxMessages,
               lines.allSatisfy({ validText($0.text) && validBounds($0.bounds, inside: unitBounds)
                   && (0...1).contains($0.confidence) })
         else { throw ContextParserError.invalidObservation }

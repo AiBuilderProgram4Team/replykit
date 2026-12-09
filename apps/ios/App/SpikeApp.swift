@@ -21,6 +21,9 @@ private struct ManualContextView: View {
     @State private var assistance = OfflineAssistance()
     @State private var canRequestAssistance = false
     @State private var suggestionCopied = false
+    #if DEBUG
+    @State private var replyDuration: Duration?
+    #endif
     private let store = SnapshotStore.appGroupStore()
 
     var body: some View {
@@ -56,11 +59,34 @@ private struct ManualContextView: View {
                     }
                     switch assistance.state {
                     case let .result(suggestion):
-                        Text(suggestion.text)
-                            .accessibilityIdentifier("offlineSuggestion")
-                        Button("Copy suggestion", action: copySuggestion)
+                        switch suggestion.answer {
+                        case let .reply(primary, _):
+                            Text(primary.strategy).font(.headline)
+                            Text(primary.text).accessibilityIdentifier("offlineSuggestion")
+                            Text(primary.tradeoff)
+                        case let .understand(fact, unknown):
+                            LabeledContent("Observed", value: fact)
+                                .accessibilityIdentifier("offlineSuggestion")
+                            LabeledContent("Unknown", value: unknown)
+                        case let .review(guidance):
+                            Text(guidance).accessibilityIdentifier("offlineSuggestion")
+                        }
+                        Button("Copy suggestion") { copySuggestion() }
+                        if case let .reply(_, alternate) = suggestion.answer {
+                            Text(alternate.strategy).font(.headline)
+                            Text(alternate.text)
+                            Text(alternate.tradeoff)
+                            Button("Copy alternative") { copySuggestion(alternate: true) }
+                        }
                         if suggestionCopied { Text("Suggestion copied.") }
                         Button("Cancel suggestion") { assistance.cancel() }
+                        #if DEBUG
+                        if suggestion.action == .reply, let replyDuration {
+                            Text("Local reply \(replyDuration.formatted(.units(allowed: [.milliseconds], fractionalPart: .show(length: 2))))")
+                                .font(.caption)
+                                .accessibilityIdentifier("localReplyDuration")
+                        }
+                        #endif
                     case .cancelled:
                         Text("Suggestion cancelled.")
                     case .contextChanged:
@@ -140,19 +166,32 @@ private struct ManualContextView: View {
 
     private func request(_ action: AssistanceAction) {
         suggestionCopied = false
+        #if DEBUG
+        let start = ContinuousClock.now
+        #endif
         let snapshot = try? store?.read(at: Date())
         assistance.request(action, snapshot: snapshot, at: Date())
         updateAssistance(snapshot: snapshot)
+        #if DEBUG
+        replyDuration = action == .reply ? start.duration(to: .now) : nil
+        #endif
     }
 
-    private func copySuggestion() {
+    private func copySuggestion(alternate: Bool = false) {
         let snapshot = try? store?.read(at: Date())
         guard let suggestion = assistance.copy(snapshot: snapshot, at: Date()) else {
             updateAssistance(snapshot: snapshot)
             return
         }
+        let text: String
+        if alternate {
+            guard case let .reply(_, candidate) = suggestion.answer else { return }
+            text = candidate.text
+        } else {
+            text = suggestion.text
+        }
         UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: suggestion.text]],
+            [[UTType.plainText.identifier: text]],
             options: [.localOnly: true, .expirationDate: suggestion.expiresAt]
         )
         suggestionCopied = true

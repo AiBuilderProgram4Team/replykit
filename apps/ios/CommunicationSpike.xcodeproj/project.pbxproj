@@ -14,6 +14,8 @@
 		100000000000000000000005 /* SpikeKeyboard.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 200000000000000000000007; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		100000000000000000000007 /* OfflineAssistance.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
 		100000000000000000000008 /* OfflineAssistance.swift in Keyboard Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
+		100000000000000000000009 /* ContextSnapshot.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010; };
+		100000000000000000000010 /* ContextSnapshot.swift in Keyboard Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -34,10 +36,11 @@
 		200000000000000000000007 /* SpikeKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; path = SpikeKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000008 /* ContextParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/ContextParser.swift; sourceTree = "<group>"; };
 		200000000000000000000009 /* OfflineAssistance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/OfflineAssistance.swift; sourceTree = "<group>"; };
+		200000000000000000000010 /* ContextSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/ContextSnapshot.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
-		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 200000000000000000000009, 600000000000000000000002, ); sourceTree = "<group>"; };
+		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 200000000000000000000009, 200000000000000000000010, 600000000000000000000002, ); sourceTree = "<group>"; };
 		600000000000000000000002 /* Products */ = {isa = PBXGroup; children = (200000000000000000000006, 200000000000000000000007, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -84,8 +87,8 @@
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
-		500000000000000000000001 /* App Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001, 100000000000000000000002, 100000000000000000000006, 100000000000000000000007, ); runOnlyForDeploymentPostprocessing = 0; };
-		500000000000000000000002 /* Keyboard Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000003, 100000000000000000000004, 100000000000000000000008, ); runOnlyForDeploymentPostprocessing = 0; };
+		500000000000000000000001 /* App Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001, 100000000000000000000002, 100000000000000000000006, 100000000000000000000007, 100000000000000000000009, ); runOnlyForDeploymentPostprocessing = 0; };
+		500000000000000000000002 /* Keyboard Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000003, 100000000000000000000004, 100000000000000000000008, 100000000000000000000010, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -102,6 +105,7 @@
 				MARKETING_VERSION = 0.1.0;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

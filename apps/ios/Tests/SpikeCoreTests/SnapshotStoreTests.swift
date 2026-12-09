@@ -74,4 +74,22 @@ final class SnapshotStoreTests: XCTestCase {
         try Data(repeating: 32, count: 70_000).write(to: file)
         XCTAssertNil(try store.read(at: now))
     }
+
+    func testStagedContextSupportsOfflinePreviewAndExplicitCopyUntilRevoked() throws {
+        let keyboardStore = SnapshotStore(container: directory)
+        var app = OfflineAssistance()
+        var keyboard = OfflineAssistance()
+        try store.stage("Synthetic: Can we practice at three?", at: now)
+
+        keyboard.request(.reply, snapshot: try keyboardStore.read(at: now), at: now)
+        XCTAssertNil(app.copy(snapshot: try store.read(at: now), at: now))
+        app.request(.reply, snapshot: try store.read(at: now), at: now)
+        let copied = try XCTUnwrap(app.copy(snapshot: try store.read(at: now), at: now))
+        XCTAssertEqual(keyboard.state, .result(copied))
+
+        try store.revoke()
+        keyboard.recheck(snapshot: try keyboardStore.read(at: now), at: now)
+        XCTAssertEqual(keyboard.state, .contextChanged)
+        XCTAssertNil(app.copy(snapshot: try store.read(at: now), at: now))
+    }
 }

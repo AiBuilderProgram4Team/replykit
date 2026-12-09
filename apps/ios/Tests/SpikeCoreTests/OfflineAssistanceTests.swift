@@ -60,6 +60,55 @@ final class OfflineAssistanceTests: XCTestCase {
         }
     }
 
+    func testChangedSelectedTextUnderSameRevisionInvalidatesCopy() {
+        let revision = UUID()
+        let original = ManualSnapshot(text: fixture, createdAt: now, revision: revision)
+        let altered = ManualSnapshot(text: "Synthetic practice was cancelled.", createdAt: now, revision: revision)
+        var assistance = OfflineAssistance()
+        assistance.request(.reply, snapshot: original, at: now)
+        XCTAssertNotNil(assistance.state.result)
+
+        XCTAssertNil(assistance.copy(snapshot: altered, at: now), "A revision cannot authorize changed content")
+        XCTAssertEqual(assistance.state, .contextChanged)
+        XCTAssertNil(assistance.copy(snapshot: original, at: now))
+    }
+
+    func testManualCapsuleContainsOnlyTheSelectedTextAndAnonymousScope() throws {
+        let original = ManualSnapshot(text: fixture, createdAt: now)
+        let capsule = try XCTUnwrap(original.context(at: now))
+        let encoded = try JSONEncoder().encode(capsule)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
+        let message = try XCTUnwrap(messages.first)
+
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(message["text"] as? String, fixture)
+        XCTAssertEqual(message["speaker"] as? String, "unknown")
+        XCTAssertEqual(message["order"] as? Int, 0)
+        XCTAssertEqual(message["source_ref"] as? String, "manual:\(try XCTUnwrap(original.revision))")
+        XCTAssertNil(message["bounds"])
+        XCTAssertEqual(body["draft"] as? String, "")
+        XCTAssertEqual(body["recipient_verified"] as? Bool, false)
+        XCTAssertEqual(body["history_complete"] as? Bool, false)
+        XCTAssertNotEqual(capsule.sessionID, ManualSnapshot(text: fixture, createdAt: now).context(at: now)?.sessionID)
+        XCTAssertNil(original.context(at: original.expiresAt))
+    }
+
+    func testReplyOffersTwoDifferentStrategiesWithTradeoffs() throws {
+        let snapshot = ManualSnapshot(text: fixture, createdAt: now)
+        var assistance = OfflineAssistance()
+        assistance.request(.reply, snapshot: snapshot, at: now)
+        let result = try XCTUnwrap(assistance.copy(snapshot: snapshot, at: now))
+
+        guard case let .reply(primary, alternate) = result.answer else {
+            return XCTFail("Reply must show both choices")
+        }
+        XCTAssertNotEqual(primary.strategy, alternate.strategy)
+        XCTAssertNotEqual(primary.text, alternate.text)
+        XCTAssertFalse(primary.tradeoff.isEmpty)
+        XCTAssertFalse(alternate.tradeoff.isEmpty)
+    }
+
     func testCancelRemovesCopyEligibilityUntilExplicitNewRequest() {
         let snapshot = ManualSnapshot(text: fixture, createdAt: now)
         var assistance = OfflineAssistance()

@@ -24,6 +24,18 @@ struct ManualSnapshot: Codable {
     func isCurrent(at now: Date) -> Bool {
         createdAt <= now && now < expiresAt
     }
+
+    func context(at now: Date) -> ContextSnapshot? {
+        guard let revision, containsValidText, isCurrent(at: now) else { return nil }
+        let message = ContextMessage(
+            id: revision, speaker: .unknown, text: text, order: 0,
+            sourceRef: "manual:\(revision.uuidString)", bounds: .null
+        )
+        return ContextSnapshot(
+            conversationID: revision, sessionID: revision, version: 0, draftVersion: 0,
+            observedAt: createdAt, messages: [message], draft: ""
+        )
+    }
 }
 
 struct SnapshotStore {
