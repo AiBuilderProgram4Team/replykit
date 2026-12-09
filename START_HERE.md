@@ -24,4 +24,4 @@ Read START_HERE.md and run ./dev next. Execute one ready Unit at a time using ps
 ```
 
 ## 3. 每個 Unit
-讀相關契約、BDD、ADR；提出最小方案；先寫會失敗的行為測試，再實作、重構、執行驗證；独立 reviewer；提交 evidence 與更新狀態。若需改契約，先提出 ADR 與消費方相容性測試。真機不可用時標記 BLOCKED，不以 mock 代替真機驗收。
+讀相關契約、BDD、ADR；提出最小方案；先寫會失敗的行為測試，再實作、重構、執行驗證；由獨立 reviewer 審查；提交 evidence 與更新狀態。若需改契約，先提出 ADR 與消費方相容性測試。iOS 開發先用 Simulator 跑合成資料流程，依 [驗證準則](engineering/verification.md) 集中執行必要的真機測試。分別記錄 Simulator 和真機結果，缺少必要真機證據時保留對應關卡的阻礙。
