@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "status": {"$ref": "structured-decision-result.schema.json#/properties/status"},
+    "provider": {"$ref": "structured-decision-result.schema.json#/properties/provider"},
+    "model_revision": {"$ref": "structured-decision-result.schema.json#/properties/model_revision"},
+    "limitations": {"$ref": "structured-decision-result.schema.json#/properties/limitations"},
+    "answer": {
+      "type": ["array", "null"],
+      "minItems": 2,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"$ref": "batch-decision.schema.json#/$defs/questionId"},
+          "answer": {
+            "type": "object",
+            "oneOf": [
+              {"$ref": "structured-decision-result.schema.json#/properties/answer"},
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {"const": "choice"},
+                  "choice": {"type": "string", "minLength": 1},
+                  "distribution": {
+                    "$ref": "decision-result.schema.json#/properties/distribution",
+                    "minProperties": 2,
+                    "maxProperties": 26
+                  }
+                },
+                "required": ["kind", "choice", "distribution"]
+              }
+            ]
+          }
+        },
+        "required": ["id", "answer"]
+      }
+    }
+  },
+  "required": ["status", "answer", "provider", "model_revision", "limitations"],
+  "if": {"properties": {"status": {"const": "ok"}}},
+  "then": {"properties": {"answer": {"type": "array"}}},
+  "else": {"properties": {"answer": {"type": "null"}}}
+}

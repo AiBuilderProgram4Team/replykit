@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "questionId": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}(?![\\s\\S])"}
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kind": {"const": "batch"},
+    "state": {"type": "string"},
+    "questions": {
+      "type": "object",
+      "minProperties": 2,
+      "maxProperties": 8,
+      "propertyNames": {"$ref": "#/$defs/questionId"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {"enum": ["choice", "score", "noul"]},
+          "question": {"$ref": "structured-decision.schema.json#/properties/question"},
+          "options": {
+            "$ref": "decision.schema.json#/properties/options",
+            "items": {"pattern": "\\S"},
+            "maxItems": 26
+          },
+          "levels": {"$ref": "structured-decision.schema.json#/properties/levels"},
+          "criteria": {"$ref": "structured-decision.schema.json#/properties/criteria"}
+        },
+        "required": ["kind", "question"],
+        "oneOf": [
+          {
+            "properties": {"kind": {"const": "choice"}},
+            "required": ["options"],
+            "not": {"anyOf": [{"required": ["levels"]}, {"required": ["criteria"]}]}
+          },
+          {
+            "properties": {"kind": {"const": "score"}},
+            "required": ["levels"],
+            "not": {"anyOf": [{"required": ["options"]}, {"required": ["criteria"]}]}
+          },
+          {
+            "properties": {"kind": {"const": "noul"}},
+            "not": {"anyOf": [{"required": ["options"]}, {"required": ["levels"]}]}
+          }
+        ]
+      }
+    }
+  },
+  "required": ["kind", "state", "questions"]
+}

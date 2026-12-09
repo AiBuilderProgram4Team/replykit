@@ -2,6 +2,8 @@ import json
 import unittest
 from pathlib import Path
 
+from starter.contracts import check_contracts
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -25,18 +27,7 @@ class SpecTests(unittest.TestCase):
             self.assertTrue(row['unit'] == 'P3' or (ROOT / 'units' / (row['unit'] + '.md')).is_file(), key)
 
     def test_contract_json_and_local_references(self):
-        contracts = ROOT / 'specs/contracts'
-        def walk(value):
-            if isinstance(value, dict):
-                if '$ref' in value and not value['$ref'].startswith('#'):
-                    self.assertTrue((contracts / value['$ref']).is_file())
-                for v in value.values():
-                    walk(v)
-            elif isinstance(value, list):
-                for v in value:
-                    walk(v)
-        for path in contracts.glob('*.json'):
-            walk(json.loads(path.read_text()))
+        check_contracts(ROOT / 'specs/contracts')
 
     def test_synthetic_fixtures(self):
         rows = [json.loads(line) for line in (ROOT / 'evaluations/fixtures/synthetic.jsonl').read_text().splitlines()]

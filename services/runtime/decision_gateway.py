@@ -309,7 +309,7 @@ async def execute_decision(
 ) -> dict[str, Any]:
     pin = route.pin
 
-    def prepare(request: object, budget: Budget) -> PreparedDecision:
+    def prepare(request: object, lease: DecisionLease) -> PreparedDecision:
         operation = DecisionOperation(request.get("kind")) if isinstance(request, dict) else None
         if operation is None:
             raise ValueError("missing decision operation")
@@ -323,7 +323,7 @@ async def execute_decision(
             return _result(pin, "abstain", "unsupported_decision")
 
         async def dispatch() -> dict[str, Any]:
-            return _bounded_choice(await route._dispatch(request), options, pin, budget.max_response_bytes)
+            return _bounded_choice(await route._dispatch(request), options, pin, lease.budget.max_response_bytes)
 
         return dispatch
 
@@ -343,7 +343,7 @@ async def _execute_bound_decision(
     owner_id: str,
     authorized_lease: Callable[[], DecisionLease | None],
     pin: DecisionPin,
-    prepare: Callable[[object, Budget], PreparedDecision],
+    prepare: Callable[[object, DecisionLease], PreparedDecision],
     result: Callable[[str, str], dict[str, Any]],
     clock: Callable[[], datetime],
     supports_circuit: bool,
@@ -401,7 +401,7 @@ async def _execute_bound_decision(
         return timed_out if loop.time() >= deadline else None
 
     try:
-        prepared = prepare(_decode(raw), lease.budget)
+        prepared = prepare(_decode(raw), lease)
     except (RecursionError, TypeError, ValueError):
         return result("error", "invalid_request")
     if isinstance(prepared, dict):
