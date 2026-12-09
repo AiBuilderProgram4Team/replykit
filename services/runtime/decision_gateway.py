@@ -1,11 +1,13 @@
 import asyncio
 import math
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from hashlib import sha256
 from threading import Lock
+from time import monotonic
 from typing import Any
 
 from services.runtime.anyjev import (
@@ -40,13 +42,87 @@ class DecisionPin:
 
 
 @dataclass(frozen=True)
+class _CircuitPermit:
+    epoch: int
+    probe: bool
+
+
+class DecisionCircuit:
+    def __init__(
+        self, pin: DecisionPin, *, failure_limit: int, cooldown_seconds: float,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        if (type(failure_limit) is not int or failure_limit < 1
+                or type(cooldown_seconds) not in (int, float)
+                or not math.isfinite(cooldown_seconds) or cooldown_seconds <= 0):
+            raise ValueError("decision circuit limits must be positive and finite")
+        self._pin = pin
+        self._failure_limit = failure_limit
+        self._cooldown_seconds = cooldown_seconds
+        self._clock = clock
+        self._lock = Lock()
+        self._epoch = 0
+        self._failures = 0
+        self._retry_at: float | None = None
+        self._probe: _CircuitPermit | None = None
+
+    @property
+    def pin(self) -> DecisionPin:
+        return self._pin
+
+    def _now(self) -> float | None:
+        try:
+            now = self._clock()
+            return now if type(now) in (float, int) and math.isfinite(now) else None
+        except Exception:
+            return None
+
+    def _admit(self) -> _CircuitPermit | None:
+        with self._lock:
+            now = self._now()
+            if now is None or self._probe is not None:
+                return None
+            if self._retry_at is None:
+                return _CircuitPermit(self._epoch, probe=False)
+            if now < self._retry_at:
+                return None
+            self._probe = _CircuitPermit(self._epoch, probe=True)
+            return self._probe
+
+    def _observe(self, permit: _CircuitPermit, success: bool | None) -> None:
+        with self._lock:
+            if success is None or permit.epoch != self._epoch:
+                return
+            if success:
+                self._failures = 0
+                if permit.probe:
+                    self._retry_at = None
+                    self._epoch += 1
+                return
+            self._failures += 1
+            if permit.probe or self._failures >= self._failure_limit:
+                now = self._now()
+                self._retry_at = math.inf if now is None else now + self._cooldown_seconds
+                self._failures = 0
+                self._epoch += 1
+
+    def _release(self, permit: _CircuitPermit) -> None:
+        if not permit.probe:
+            return
+        with self._lock:
+            if self._probe is permit:
+                self._probe = None
+
+
+@dataclass(frozen=True)
 class ChoiceRoute:
     pin: DecisionPin
     choice_limit: int
     _dispatch: Callable[[dict[str, Any]], Awaitable[object]] = field(repr=False)
+    supports_circuit: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.choice_limit) is not int or self.choice_limit < 2:
+        if type(self.choice_limit) is not int or self.choice_limit < 2 or type(self.supports_circuit) is not bool:
             raise ValueError("invalid decision capability")
 
     @property
@@ -75,14 +151,49 @@ class DecisionLease:
     budget: Budget = Budget()
     synthetic_approved: bool = False
     admission: _DispatchAdmission = field(default_factory=_DispatchAdmission, kw_only=True, repr=False)
+    circuit: DecisionCircuit | None = field(default=None, kw_only=True, repr=False)
+
+
+class _ProbeCleanup:
+    def __init__(self) -> None:
+        self._pending = 0
+        self._release: Callable[[], None] | None = None
+
+    def track(self, task: asyncio.Task[object] | None) -> None:
+        if task is not None:
+            self._pending += 1
+            task.add_done_callback(self._completed)
+
+    def _completed(self, _task: asyncio.Task[object]) -> None:
+        self._pending -= 1
+        if not self._pending and self._release is not None:
+            self._release()
+            self._release = None
+
+    def release_when_idle(self, release: Callable[[], None]) -> None:
+        if self._pending:
+            self._release = release
+        else:
+            release()
+
+
+_probe_cleanup: ContextVar[_ProbeCleanup | None] = ContextVar("decision_probe_cleanup", default=None)
 
 
 def anyjev_choice_route(experiment: AnyJevExperiment) -> ChoiceRoute:
     async def decide(request: dict[str, Any]) -> object:
-        return await experiment.decide(request, synthetic_approved=True)
+        cleanup = _probe_cleanup.get()
+        if cleanup is None:
+            return await experiment.decide(request, synthetic_approved=True)
+
+        async def dispatch(path: str, body: dict[str, Any]) -> object:
+            cleanup.track(asyncio.current_task())
+            return await experiment.transport(path, body)
+
+        return await replace(experiment, transport=dispatch).decide(request, synthetic_approved=True)
 
     pin = DecisionPin("anyjev-experiment", experiment.model_revision, ANYJEV_DECIDE_PATH)
-    return ChoiceRoute(pin, _ANYJEV_MAX_CHOICES, decide)
+    return ChoiceRoute(pin, _ANYJEV_MAX_CHOICES, decide, supports_circuit=True)
 
 
 def _read_lease(authorize: Callable[[], DecisionLease | None]) -> DecisionLease | None:
@@ -120,6 +231,8 @@ def _bounded_choice(
         return _result(pin, "abstain", "invalid_provider_result")
     if raw["status"] == "blocked":
         return _result(pin, "blocked", "decision_scope_denied")
+    if raw["status"] == "abstain" and raw["limitations"] == ["provider_unavailable"]:
+        return _result(pin, "abstain", "provider_unavailable")
     if raw["status"] != "ok":
         return _result(pin, "abstain", "provider_abstained")
     answer, distribution = raw["answer"], raw["distribution"]
@@ -165,6 +278,7 @@ async def execute_decision(
     return await _execute_bound_decision(
         raw, owner_id=owner_id, authorized_lease=authorized_lease, pin=pin,
         prepare=prepare, result=lambda status, reason: _result(pin, status, reason), clock=clock,
+        supports_circuit=route.supports_circuit,
     )
 
 
@@ -180,6 +294,7 @@ async def _execute_bound_decision(
     prepare: Callable[[object, Budget], PreparedDecision],
     result: Callable[[str, str], dict[str, Any]],
     clock: Callable[[], datetime],
+    supports_circuit: bool,
 ) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -188,6 +303,9 @@ async def _execute_bound_decision(
         return result("error", "invalid_request")
     lease = _read_lease(authorized_lease)
     if lease is None or lease.synthetic_approved is not True or lease.pin != pin:
+        return blocked
+    circuit = lease.circuit
+    if circuit is not None and (not isinstance(circuit, DecisionCircuit) or circuit.pin != pin):
         return blocked
     scope = lease.authority
     if (
@@ -209,6 +327,8 @@ async def _execute_bound_decision(
         return blocked
     if now >= expiry:
         return blocked
+    if circuit is not None and not supports_circuit:
+        return result("blocked", "decision_circuit_unsupported")
     deadline = min(started + lease.budget.timeout_seconds, loop.time() + (expiry - now).total_seconds())
     timed_out = result("abstain", "decision_timeout")
 
@@ -229,26 +349,63 @@ async def _execute_bound_decision(
     if isinstance(prepared, dict):
         return gate() or prepared
 
+    permit: _CircuitPermit | None = None
+    cleanup: _ProbeCleanup | None = None
+    dispatched = False
+
     async def invoke() -> dict[str, Any]:
+        nonlocal permit, cleanup, dispatched
         if denial := gate():
             return denial
+        if circuit is not None:
+            permit = circuit._admit()
+            if permit is None:
+                return result("abstain", "decision_circuit_open")
         if not lease.admission.reserve():
             return result("blocked", "decision_budget_exhausted")
-        return await prepared()
+        if permit is not None and permit.probe:
+            cleanup = _ProbeCleanup()
+            cleanup.track(asyncio.current_task())
+        dispatched = True
+        token = _probe_cleanup.set(cleanup)
+        try:
+            return await prepared()
+        finally:
+            _probe_cleanup.reset(token)
 
     task = asyncio.create_task(invoke())
     task.add_done_callback(_consume_transport_exception)
+    success = None
     try:
         done, _ = await asyncio.wait({task}, timeout=max(0.0, deadline - loop.time()))
         if denial := gate():
+            if denial is timed_out:
+                success = False
             return denial
         if not done:
+            success = False
             return timed_out
         if task.cancelled():
+            success = False
             return result("abstain", "provider_unavailable")
-        return task.result()
+        outcome = task.result()
+        if outcome["status"] == "ok":
+            success = True
+        elif outcome["status"] == "abstain" and outcome["limitations"] == ["provider_unavailable"]:
+            success = False
+        return outcome
     except Exception:
-        return gate() or result("abstain", "provider_unavailable")
+        denial = gate()
+        if denial is None or denial is timed_out:
+            success = False
+        return denial or result("abstain", "provider_unavailable")
     finally:
         if not task.done():
             task.cancel()
+        if circuit is not None and permit is not None:
+            if dispatched:
+                circuit._observe(permit, success)
+            if cleanup is None:
+                circuit._release(permit)
+            else:
+                cleanup.release_when_idle(lambda: circuit._release(permit))

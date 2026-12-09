@@ -154,5 +154,5 @@ async def execute_structured_decision(
 
     return await _execute_bound_decision(
         raw, owner_id=owner_id, authorized_lease=authorized_lease, pin=OPENROUTER_JEV_PIN,
-        prepare=prepare, result=_result, clock=clock,
+        prepare=prepare, result=_result, clock=clock, supports_circuit=True,
     )
