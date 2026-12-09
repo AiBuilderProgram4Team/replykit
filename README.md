@@ -28,9 +28,9 @@ python -m pip install --require-hashes --only-binary=:all: \
 
 已安裝的 pstack 隨 Git 工作樹取得。離線驗證會核對其鎖定版本與完整性。更新 pstack 時依 [開發入口](START_HERE.md) 審查並固定來源版本。
 
-`python -m services.runtime.smoke_gateway --limited-fixture` 使用合成資料驗證 Gateway 的帳戶驗證、路由與限額。Local-only、Self-hosted 與 Managed 的分工見 [架構](docs/architecture.md#data--deployment)。
+`./dev verify gateway` 使用合成資料驗證 Gateway 的帳戶驗證、路由與限額。Local-only、Self-hosted 與 Managed 的分工見 [架構](docs/architecture.md#data--deployment)。
 
-`python -m deploy.fixture.verify` 用 Docker Compose 驗證 Linux 自架版的合成請求、啟動與重建。需要 Docker 引擎。 [自架測試說明](deploy/fixture/README.md)
+`./dev verify self-host` 用 Docker Compose 驗證 Linux 自架版的合成請求、啟動與重建。需要 Docker 引擎。 [自架測試說明](deploy/fixture/README.md)
 
 ## 執行與驗證 iOS
 

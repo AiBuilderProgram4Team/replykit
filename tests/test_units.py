@@ -1,5 +1,6 @@
 import io
 import runpy
+import sys
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -88,6 +89,22 @@ class UnitPlanningTests(unittest.TestCase):
             call("apps/ios/Tests/SimulatorUITests/run.sh"),
             call("apps/ios/Tests/check-release-bundle.sh"),
         ])
+
+    def test_gateway_and_self_host_verification_run_synthetic_routes(self):
+        checks = {
+            "gateway": [
+                call(sys.executable, "-m", "services.runtime.smoke_gateway"),
+                call(sys.executable, "-m", "services.runtime.smoke_gateway", "--limited-fixture"),
+            ],
+            "self-host": [call(sys.executable, "-m", "deploy.fixture.verify")],
+        }
+        cli = DEV["main"]
+        for gate, expected in checks.items():
+            with self.subTest(gate=gate):
+                run = Mock()
+                with patch("sys.argv", ["./dev", "verify", gate]), patch.dict(cli.__globals__, run=run):
+                    cli()
+                self.assertEqual(run.call_args_list, expected)
 
     def test_rejects_invalid_graph_state_and_unexplained_blockers(self):
         with self.assertRaisesRegex(ValueError, "unknown or out-of-order dependency"):

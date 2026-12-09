@@ -200,6 +200,11 @@ def main():
     elif args == ['verify', 'offline']:
         verify()
         offline_tests()
+    elif args == ['verify', 'gateway']:
+        run(sys.executable, '-m', 'services.runtime.smoke_gateway')
+        run(sys.executable, '-m', 'services.runtime.smoke_gateway', '--limited-fixture')
+    elif args == ['verify', 'self-host']:
+        run(sys.executable, '-m', 'deploy.fixture.verify')
     elif args in (['verify', 'ios'], ['verify', 'ios-simulator']):
         run('swift', 'test', '--package-path', 'apps/ios')
         if args[1] == 'ios-simulator':
@@ -212,7 +217,10 @@ def main():
     elif args == ['pstack', 'verify']:
         verify()
     else:
-        raise ValueError('Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | verify offline|ios|ios-simulator | pstack prepare | pstack install SHA | pstack verify')
+        raise ValueError(
+            'Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | '
+            'verify offline|gateway|self-host|ios|ios-simulator | pstack prepare | pstack install SHA | pstack verify'
+        )
 
 
 if __name__ == '__main__':
