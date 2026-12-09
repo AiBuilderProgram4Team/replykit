@@ -61,6 +61,16 @@ struct LocalCommunicationGoal: Identifiable {
     let expiresAt: Date
 }
 
+struct LocalCommunicationGoalMatch {
+    enum Field: Equatable {
+        case goal
+        case evidence
+    }
+
+    let goal: LocalCommunicationGoal
+    let field: Field
+}
+
 final class LocalPreferenceStore {
     private struct PreferenceExport: Encodable {
         let format = "replykit-preferences/v1"
@@ -261,16 +271,12 @@ final class LocalPreferenceStore {
     func retrievePreferences(
         matching text: String, for consent: PreferenceConsent, at now: Date, limit: Int = 20
     ) throws -> [LocalPreferenceMatch] {
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...100).contains(limit) else { throw StoreError.invalidInput }
-        _ = try textBytes(query)
-        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
-        let locale = Locale(identifier: "en_US_POSIX")
+        let matches = try keywordMatcher(text, limit: limit)
         return try readPreferences(for: consent, at: now, newestFirst: true, limit: limit) { preference in
             let field: LocalPreferenceMatch.Field
-            if preference.value.range(of: query, options: options, locale: locale) != nil {
+            if matches(preference.value) {
                 field = .preference
-            } else if preference.evidenceNote.range(of: query, options: options, locale: locale) != nil {
+            } else if matches(preference.evidenceNote) {
                 field = .evidence
             } else {
                 return nil
@@ -339,14 +345,27 @@ final class LocalPreferenceStore {
 
     func communicationGoals(for consent: PreferenceConsent, at now: Date) throws -> [LocalCommunicationGoal] {
         try database.transaction {
-            try collectCommunicationGoals(for: consent, at: now)
+            try collectCommunicationGoals(for: consent, at: now) { $0 }
+        }
+    }
+
+    func retrieveCommunicationGoals(
+        matching text: String, for consent: PreferenceConsent, at now: Date, limit: Int = 20
+    ) throws -> [LocalCommunicationGoalMatch] {
+        let matches = try keywordMatcher(text, limit: limit)
+        return try database.transaction {
+            try collectCommunicationGoals(for: consent, at: now, newestFirst: true, limit: limit) { goal in
+                if matches(goal.value) { return LocalCommunicationGoalMatch(goal: goal, field: .goal) }
+                if matches(goal.evidenceNote) { return LocalCommunicationGoalMatch(goal: goal, field: .evidence) }
+                return nil
+            }
         }
     }
 
     func withCommunicationGoalExport<T>(for consent: PreferenceConsent, clock: () -> Date, publish: (Data) throws -> T) throws -> T {
         try database.transaction {
             let now = clock()
-            let snapshot = try collectCommunicationGoals(for: consent, at: now)
+            let snapshot = try collectCommunicationGoals(for: consent, at: now) { $0 }
             let export = CommunicationGoalExport(conversationID: consent.scope.conversationID,
                                                  goals: snapshot.map(CommunicationGoalExport.Entry.init))
             let encoder = JSONEncoder()
@@ -362,24 +381,28 @@ final class LocalPreferenceStore {
         }
     }
 
-    private func collectCommunicationGoals(for consent: PreferenceConsent, at now: Date) throws -> [LocalCommunicationGoal] {
+    private func collectCommunicationGoals<T>(
+        for consent: PreferenceConsent, at now: Date, newestFirst: Bool = false,
+        limit: Int? = nil, transform: (LocalCommunicationGoal) -> T?
+    ) throws -> [T] {
         try requireActive(consent, at: now)
+        let order = newestFirst ? "created_at DESC, id DESC" : "created_at, id"
         return try database.collect(
             """
             SELECT id, created_at, expires_at, payload FROM communication_goal
             WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
-            ORDER BY created_at, id
+            ORDER BY \(order)
             """,
-            consent.scope.bindings + [.date(now), .date(now)], limit: nil
+            consent.scope.bindings + [.date(now), .date(now)], limit: limit
         ) { row in
             let record = try PreferenceRecord(row: row, firstColumn: 0)
             let payload = try openGoal(record, consent: consent)
             guard payload.evidenceRecordedAt <= now else { return nil }
-            return LocalCommunicationGoal(
+            return transform(LocalCommunicationGoal(
                 id: .init(rawValue: record.id), scope: consent.scope, value: payload.value, source: payload.source,
                 evidenceID: payload.evidenceID, evidenceNote: payload.evidenceNote,
                 evidenceRecordedAt: payload.evidenceRecordedAt, expiresAt: record.expiresAt
-            )
+            ))
         }
     }
 
@@ -532,6 +555,15 @@ final class LocalPreferenceStore {
             throw StoreError.invalidInput
         }
         return Data(text.utf8)
+    }
+
+    private func keywordMatcher(_ text: String, limit: Int) throws -> (String) -> Bool {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...100).contains(limit) else { throw StoreError.invalidInput }
+        _ = try textBytes(query)
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        let locale = Locale(identifier: "en_US_POSIX")
+        return { $0.range(of: query, options: options, locale: locale) != nil }
     }
 
     private func consentProof(_ consent: PreferenceConsent) -> Data {

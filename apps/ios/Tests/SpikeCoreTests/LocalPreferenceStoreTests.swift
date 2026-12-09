@@ -566,6 +566,79 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertEqual(try openedAgain.preferences(for: consent, at: later).map(\.id), [pref])
     }
 
+    func testCommunicationGoalSearchMatchesOnlyCurrentScopedGoalsAndEvidence() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let otherScopes = [PreferenceScope(ownerID: scope.ownerID, conversationID: UUID()),
+                           PreferenceScope(ownerID: UUID(), conversationID: scope.conversationID)]
+        for otherScope in otherScopes {
+            let otherConsent = try store.optIn(for: otherScope, until: end, at: now)
+            _ = try store.saveCommunicationGoal("Synthetic resume target in other scope", evidenceNote: "Synthetic source",
+                                                for: otherConsent, until: end, at: now)
+        }
+        _ = try store.savePreference("Synthetic resume preference", evidenceNote: "Synthetic source",
+                                     for: consent, until: end, at: now)
+        _ = try store.saveCommunicationGoal("Synthetic résumé expired", evidenceNote: "Synthetic source",
+                                            for: consent, until: now.addingTimeInterval(1), at: now)
+        let older = try store.saveCommunicationGoal("Synthetic follow-up", evidenceNote: "Synthetic résumé evidence",
+                                                    for: consent, until: end, at: now)
+        let later = now.addingTimeInterval(2)
+        let newer = try store.saveCommunicationGoal("Synthetic résumé wording", evidenceNote: "Synthetic résumé reference",
+                                                    for: consent, until: end, at: later)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        let matches = try reopened.retrieveCommunicationGoals(matching: " ＲＥＳＵＭＥ ", for: consent, at: later)
+        XCTAssertEqual(matches.map(\.goal.id), [newer, older])
+        XCTAssertEqual(matches.map(\.field), [.goal, .evidence])
+        XCTAssertEqual(matches.map(\.goal.scope), [scope, scope])
+        XCTAssertEqual(matches.map(\.goal.source), [.userDeclared, .userDeclared])
+        XCTAssertEqual(matches.last?.goal.evidenceRecordedAt, now)
+        XCTAssertEqual(matches.last?.goal.expiresAt, end)
+
+        let original = try XCTUnwrap(matches.last?.goal)
+        let correctedAt = later.addingTimeInterval(1)
+        try reopened.correctCommunicationGoal(older, expectedEvidenceID: original.evidenceID, value: original.value,
+                                               evidenceNote: "Synthetic revised evidence", for: consent, at: correctedAt)
+        XCTAssertEqual(try reopened.retrieveCommunicationGoals(matching: "resume", for: consent, at: correctedAt)
+            .map(\.goal.id), [newer])
+        let revised = try XCTUnwrap(reopened.retrieveCommunicationGoals(matching: "revised", for: consent, at: correctedAt).first)
+        XCTAssertNotEqual(revised.goal.evidenceID, original.evidenceID)
+        try reopened.deleteCommunicationGoal(older, expectedEvidenceID: revised.goal.evidenceID, for: consent, at: correctedAt)
+        XCTAssertTrue(try reopened.retrieveCommunicationGoals(matching: "revised", for: consent, at: correctedAt).isEmpty)
+        XCTAssertThrowsError(try reopened.retrieveCommunicationGoals(matching: "resume", for: consent, at: end)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+        try reopened.revoke(consent)
+        let renewed = try reopened.optIn(for: scope, until: end, at: correctedAt)
+        XCTAssertThrowsError(try store.retrieveCommunicationGoals(matching: "resume", for: consent, at: correctedAt)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+        XCTAssertTrue(try store.retrieveCommunicationGoals(matching: "resume", for: renewed, at: correctedAt).isEmpty)
+    }
+
+    func testCommunicationGoalSearchBoundsVerifiedMatchesAndRejectsInvalidQueries() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let older = try store.saveCommunicationGoal("Synthetic boundary old", evidenceNote: "Synthetic source",
+                                                    for: consent, until: end, at: now)
+        let later = now.addingTimeInterval(1)
+        let newer = try store.saveCommunicationGoal("Synthetic boundary new", evidenceNote: "Synthetic source",
+                                                    for: consent, until: end, at: later)
+        let asOf = later.addingTimeInterval(1)
+        _ = try store.saveCommunicationGoal("Synthetic unrelated current goal", evidenceNote: "Synthetic source",
+                                            for: consent, until: end, at: asOf)
+        try execute("UPDATE communication_goal SET payload = zeroblob(28) WHERE id = '\(older.rawValue.uuidString)'")
+        XCTAssertEqual(try store.retrieveCommunicationGoals(matching: "boundary", for: consent, at: asOf, limit: 1)
+            .map(\.goal.id), [newer])
+        XCTAssertThrowsError(try store.retrieveCommunicationGoals(matching: "boundary", for: consent, at: asOf, limit: 2)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .unreadable)
+        }
+        for (query, limit) in [(" ", 1), (String(repeating: "x", count: 8_193), 1), ("boundary", 0), ("boundary", 101)] {
+            XCTAssertThrowsError(try store.retrieveCommunicationGoals(matching: query, for: consent, at: asOf, limit: limit)) {
+                XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .invalidInput)
+            }
+        }
+    }
+
     func testCommunicationGoalCiphertextCannotCrossKindContactOrExpiry() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let first = try store.optIn(for: scope, until: end, at: now)

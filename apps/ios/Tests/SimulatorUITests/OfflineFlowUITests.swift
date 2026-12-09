@@ -340,6 +340,70 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["SYNTHETIC separate source"].exists)
     }
 
+    func testLocalCommunicationGoalSearchFindsEvidenceAndReflectsDeletion() {
+        let app = XCUIApplication()
+        app.launch()
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        app.buttons["enableLocalMemory"].tap()
+
+        let goals = app.buttons["localCommunicationGoals"].firstMatch
+        scrollTo(goals, in: app, upwards: true)
+        goals.tap()
+        let value = app.textFields["localCommunicationGoalValue"]
+        let evidence = app.textFields["localCommunicationGoalEvidence"]
+        let save = app.buttons["saveLocalCommunicationGoal"]
+        for (title, note) in [("SYNTHETIC clarify the plan", "SYNTHETIC routing marker"),
+                              ("SYNTHETIC acknowledge the message", "SYNTHETIC separate source")] {
+            scrollTo(value, in: app, upwards: true)
+            value.tap()
+            value.typeText(title)
+            scrollTo(evidence, in: app, upwards: true)
+            evidence.tap()
+            evidence.typeText(note)
+            scrollTo(save, in: app, upwards: true)
+            save.tap()
+        }
+
+        let query = app.textFields["localCommunicationGoalQuery"]
+        scrollTo(query, in: app, upwards: false)
+        query.tap()
+        query.typeText("routing marker\n")
+        let matchedField = app.staticTexts["localCommunicationGoalMatchField"].firstMatch
+        scrollTo(matchedField, in: app, upwards: true)
+        XCTAssertEqual(matchedField.label, "符合目標依據")
+        XCTAssertTrue(app.staticTexts["SYNTHETIC clarify the plan"].exists)
+        XCTAssertFalse(app.staticTexts["SYNTHETIC acknowledge the message"].exists)
+
+        let preferenceQuery = app.textFields["localMemoryQuery"]
+        scrollTo(preferenceQuery, in: app, upwards: false)
+        preferenceQuery.tap()
+        preferenceQuery.typeText("absent preference\n")
+        let clearPreference = app.buttons["clearLocalMemorySearch"]
+        scrollTo(clearPreference, in: app, upwards: true)
+        clearPreference.tap()
+        scrollTo(matchedField, in: app, upwards: true)
+        XCTAssertEqual(matchedField.label, "符合目標依據")
+
+        let remove = app.buttons["removeLocalCommunicationGoal"].firstMatch
+        scrollTo(remove, in: app, upwards: true)
+        remove.tap()
+        let confirm = app.alerts["移除這項溝通目標？"].buttons["移除目標與依據"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let empty = app.staticTexts["localCommunicationGoalNoMatches"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["SYNTHETIC clarify the plan"].exists)
+
+        let clear = app.buttons["clearLocalCommunicationGoalSearch"]
+        scrollTo(clear, in: app, upwards: false)
+        clear.tap()
+        scrollTo(app.staticTexts["SYNTHETIC acknowledge the message"], in: app, upwards: true)
+        XCTAssertFalse(empty.exists)
+    }
+
     func testLocalSessionKeepsUnconfirmedRepeatedLines() {
         let app = XCUIApplication()
         app.launch()

@@ -55,6 +55,14 @@ Feature: Verified context, learning, decision routing, and skills
     And the preference export format remains unchanged
     And expired or revoked content cannot reach the writer
 
+  @FR-FULL-015
+  Scenario: Goal search stays in the authorized conversation
+    Given the current conversation and another conversation have similarly worded goals
+    When the user searches goals by their wording or declared evidence
+    Then only current goals from the authorized conversation appear
+    And a corrected or removed goal is reflected in the active results
+    And changing the conversation clears the search
+
   @FR-FULL-016
   Scenario: One observation cannot classify a new contact
     Given a new contact with one authorized response

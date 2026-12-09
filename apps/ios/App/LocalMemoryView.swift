@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 struct LocalMemoryView: View {
     private enum Field: Hashable {
-        case conversation, value, evidence, search, goalValue, goalEvidence
+        case conversation, value, evidence, search, goalSearch, goalValue, goalEvidence
     }
 
     private enum Editor: Equatable {
@@ -74,6 +74,13 @@ struct LocalMemoryView: View {
         let consent: PreferenceConsent
     }
 
+    private struct PresentedGoal: Identifiable {
+        let goal: LocalCommunicationGoal
+        var matchField: LocalCommunicationGoalMatch.Field? = nil
+
+        var id: LocalCommunicationGoal.ID { goal.id }
+    }
+
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -97,8 +104,10 @@ struct LocalMemoryView: View {
     @State private var exportStatus: ExportStatus?
     @State private var confirmingForget = false
     @State private var forgetRequest: ForgetRequest?
-    @State private var goals: [LocalCommunicationGoal] = []
+    @State private var goals: [PresentedGoal] = []
     @State private var showingGoals = false
+    @State private var goalSearchText = ""
+    @State private var submittedGoalQuery = ""
     @State private var goalValue = ""
     @State private var goalEvidence = ""
     @State private var goalEditor: GoalSelection?
@@ -119,10 +128,11 @@ struct LocalMemoryView: View {
     private var refreshDeadline: Date? {
         guard let consent = selectedConsent else { return nil }
         return [consent.expiresAt, preferences.map(\.expiresAt).min(), editor.expiresAt,
-                goals.map(\.expiresAt).min(), goalEditor?.expiresAt].compactMap { $0 }.min()
+                goals.map(\.goal.expiresAt).min(), goalEditor?.expiresAt].compactMap { $0 }.min()
     }
 
     private var searchQuery: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var goalSearchQuery: String { goalSearchText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         Form {
@@ -154,7 +164,7 @@ struct LocalMemoryView: View {
                             clearForget()
                             clearGoalActions()
                             clearExport()
-                            clearSearch()
+                            clearSearches()
                             change { store, consent in try store.revoke(consent) }
                             clearEditor()
                         }
@@ -249,16 +259,19 @@ struct LocalMemoryView: View {
             clearExport()
             clearForget()
             clearGoalActions()
+            clearGoalSearch()
+            goals = []
         }
         .onChange(of: scope) {
             clearExport()
             clearForget()
             clearGoalActions()
             clearEditor()
-            clearSearch()
+            clearSearches()
             reload()
         }
-        .onChange(of: scenePhase, initial: true) {
+        .onAppear { if scenePhase == .active { reload() } }
+        .onChange(of: scenePhase) {
             if scenePhase == .active {
                 reload()
             } else {
@@ -266,7 +279,7 @@ struct LocalMemoryView: View {
                 clearForget()
                 clearGoalActions()
                 clearEditor()
-                clearSearch()
+                clearSearches()
                 consent = nil
                 preferences = []
                 goals = []
@@ -284,7 +297,7 @@ struct LocalMemoryView: View {
                 clearForget()
                 clearGoalActions()
                 clearEditor()
-                clearSearch()
+                clearSearches()
             }
         }
     }
@@ -338,7 +351,7 @@ struct LocalMemoryView: View {
                 .disabled(searchQuery.isEmpty || searchQuery.utf8.count > 8_192)
             if !submittedQuery.isEmpty {
                 Button("清除搜尋") {
-                    clearSearch()
+                    clearPreferenceSearch()
                     reload()
                 }
                 .accessibilityIdentifier("clearLocalMemorySearch")
@@ -393,7 +406,12 @@ struct LocalMemoryView: View {
         Section {
             Button {
                 showingGoals.toggle()
-                if !showingGoals { clearGoalActions() }
+                if !showingGoals {
+                    clearGoalActions()
+                    let wasSearching = !submittedGoalQuery.isEmpty
+                    clearGoalSearch()
+                    if wasSearching { reload() }
+                }
             } label: {
                 HStack {
                     Text("溝通目標")
@@ -406,11 +424,23 @@ struct LocalMemoryView: View {
             .accessibilityValue(showingGoals ? "已展開" : "已收合")
             .accessibilityIdentifier("localCommunicationGoals")
             if showingGoals {
+                goalSearchControls
                 if goalVersionChanged { Text("這項目標已更新或移除，請重新選擇後再操作。") }
-                ForEach(goals) { goal in
+                if goals.isEmpty && !submittedGoalQuery.isEmpty && !unavailable {
+                    Text("沒有符合的溝通目標。")
+                        .accessibilityIdentifier("localCommunicationGoalNoMatches")
+                }
+                ForEach(goals) { entry in
+                    let goal = entry.goal
                     VStack(alignment: .leading, spacing: 4) {
                         Text(goal.value).font(.headline)
                         Text(goal.evidenceNote).font(.subheadline)
+                        if let field = entry.matchField {
+                            Text(field == .goal ? "符合目標內容" : "符合目標依據")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("localCommunicationGoalMatchField")
+                        }
                         LabeledContent("由你確認於", value: goal.evidenceRecordedAt.formatted())
                         LabeledContent("到期時間", value: goal.expiresAt.formatted())
                     }
@@ -441,6 +471,26 @@ struct LocalMemoryView: View {
                     .disabled(!canSaveGoal)
                 if goalEditor != nil { Button("取消編輯目標", action: clearGoalActions) }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var goalSearchControls: some View {
+        TextField("輸入目標或依據關鍵字", text: $goalSearchText)
+            .focused($editingField, equals: .goalSearch)
+            .submitLabel(.search)
+            .onSubmit(searchGoals)
+            .accessibilityIdentifier("localCommunicationGoalQuery")
+            .privacySensitive()
+        Button("搜尋目前對話的目標", action: searchGoals)
+            .accessibilityIdentifier("searchLocalCommunicationGoals")
+            .disabled(goalSearchQuery.isEmpty || goalSearchQuery.utf8.count > 8_192)
+        if !submittedGoalQuery.isEmpty {
+            Button("清除目標搜尋") {
+                clearGoalSearch()
+                reload()
+            }
+            .accessibilityIdentifier("clearLocalCommunicationGoalSearch")
         }
     }
 
@@ -507,7 +557,7 @@ struct LocalMemoryView: View {
         requestedID = ""
         clearEditor()
         clearGoalActions()
-        clearSearch()
+        clearSearches()
         reload()
     }
 
@@ -538,7 +588,7 @@ struct LocalMemoryView: View {
         conversationID = ""
         requestedID = ""
         clearEditor()
-        clearSearch()
+        clearSearches()
         reload()
     }
 
@@ -565,6 +615,14 @@ struct LocalMemoryView: View {
         reload()
     }
 
+    private func searchGoals() {
+        let query = goalSearchQuery
+        guard selectedConsent != nil, !query.isEmpty, query.utf8.count <= 8_192 else { return }
+        editingField = nil
+        submittedGoalQuery = query
+        reload()
+    }
+
     private func change(_ operation: (LocalPreferenceStore, PreferenceConsent) throws -> Void) {
         guard let consent = selectedConsent else { return }
         clearExport()
@@ -586,16 +644,19 @@ struct LocalMemoryView: View {
     }
 
     private func reload() {
+        let previousConsent = selectedConsent
         consent = nil
         preferences = []
         goals = []
         unavailable = false
+        defer { if selectedConsent == nil { clearGoalSearch() } }
         guard let scope else { return }
         do {
             guard let store = try LocalMemoryPersistence.open() else { return }
             let now = Date()
             try store.purgeExpired(at: now)
             guard let current = try store.activeConsent(for: scope, at: now) else { return }
+            if current != previousConsent { clearGoalSearch() }
             consent = current
             if submittedQuery.isEmpty {
                 preferences = try store.preferences(for: current, at: now)
@@ -603,7 +664,12 @@ struct LocalMemoryView: View {
                 preferences = try store.retrievePreferences(matching: submittedQuery, for: current, at: now)
                     .map(\.preference)
             }
-            goals = try store.communicationGoals(for: current, at: now)
+            if submittedGoalQuery.isEmpty {
+                goals = try store.communicationGoals(for: current, at: now).map { PresentedGoal(goal: $0) }
+            } else {
+                goals = try store.retrieveCommunicationGoals(matching: submittedGoalQuery, for: current, at: now)
+                    .map { PresentedGoal(goal: $0.goal, matchField: $0.field) }
+            }
         } catch {
             unavailable = true
         }
@@ -617,9 +683,20 @@ struct LocalMemoryView: View {
         confirmingEvidenceReplacement = false
     }
 
-    private func clearSearch() {
+    private func clearSearches() {
+        clearPreferenceSearch()
+        clearGoalSearch()
+    }
+
+    private func clearPreferenceSearch() {
         searchText = ""
         submittedQuery = ""
+    }
+
+    private func clearGoalSearch() {
+        if editingField == .goalSearch { editingField = nil }
+        goalSearchText = ""
+        submittedGoalQuery = ""
     }
 
     private func forget(_ request: ForgetRequest, includingEvidence: Bool) {
