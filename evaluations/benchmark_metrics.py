@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from statistics import NormalDist, fmean
 from typing import Protocol
 
+from evaluations.confirmation_size import PRIMARY_COMPARISONS, primary_sign_diagnostic
+
 
 HARD_FAILURES = (
     "fabricated facts",
@@ -158,7 +160,8 @@ def paired_summary(
                     tags[tag][case_id] = positions
             dimensions_in_order = tuple(sorted(rubric))
             results["/".join(variants)] = {
-                "summary": _comparison_summary(variants, entries, observed, dimensions_in_order, resolved),
+                "summary": _comparison_summary(variants, entries, observed, dimensions_in_order, resolved,
+                                               primary=variants in PRIMARY_COMPARISONS),
                 "by_language": {
                     language: _comparison_summary(variants, group, observed, dimensions_in_order, resolved)
                     for language, group in sorted(languages.items())
@@ -206,7 +209,14 @@ def _conflicting_preferences(ratings: Sequence[BlindRating]) -> bool:
     return len({rating.preference for rating in ratings} - {"unknown"}) > 1
 
 
-def _comparison_summary(variants, entries, observed, dimensions, resolved) -> dict:
+def _has_separate_reviewers(positions: Mapping[str, str], observed: Mapping[str, Sequence[BlindRating]]) -> bool:
+    reviewer_sets = [{rating.reviewer_id for rating in observed.get(assignment_id, ())}
+                     for assignment_id in positions.values()]
+    return (len(reviewer_sets) == 2 and all(len(reviewers) >= 2 for reviewers in reviewer_sets)
+            and reviewer_sets[0].isdisjoint(reviewer_sets[1]))
+
+
+def _comparison_summary(variants, entries, observed, dimensions, resolved, *, primary: bool = False) -> dict:
     first, second = variants
     deltas = {dimension: [] for dimension in dimensions}
     orders = {variant: {"assignments": 0, "ratings": 0, "second_minus_first": []} for variant in variants}
@@ -214,6 +224,7 @@ def _comparison_summary(variants, entries, observed, dimensions, resolved) -> di
     failures = {variant: Counter() for variant in variants}
     complete_cases = agreeing = comparable = 0
     conflicting_cases = 0
+    eligible_cases = decisive_cases = later_arm_wins = 0
 
     for _, positions in sorted(entries.items()):
         order_means = {}
@@ -256,6 +267,8 @@ def _comparison_summary(variants, entries, observed, dimensions, resolved) -> di
         if len(order_means) != 2:
             continue
         complete_cases += 1
+        eligible = primary and _has_separate_reviewers(positions, observed)
+        eligible_cases += eligible
         for dimension in dimensions:
             deltas[dimension].append(fmean(means[dimension] for means in order_means.values()))
         vote_first, vote_second = order_votes[first], order_votes[second]
@@ -266,6 +279,8 @@ def _comparison_summary(variants, entries, observed, dimensions, resolved) -> di
             preferences["order_flips"] += 1
         winner = _sign(vote_first + vote_second)
         preferences[{-1: "first_wins", 0: "ties", 1: "second_wins"}[winner]] += 1
+        decisive_cases += eligible and winner != 0
+        later_arm_wins += eligible and winner == 1
 
     order_summary = {}
     for variant, label in ((first, "first_left"), (second, "second_left")):
@@ -278,7 +293,7 @@ def _comparison_summary(variants, entries, observed, dimensions, resolved) -> di
                 dimension: fmean(row[dimension] for row in means) if means else None for dimension in dimensions
             },
         }
-    return {
+    summary = {
         "cases": len(entries),
         "complete_cases": complete_cases,
         "incomplete_cases": len(entries) - complete_cases,
@@ -292,6 +307,9 @@ def _comparison_summary(variants, entries, observed, dimensions, resolved) -> di
         "hard_failures": {variant: dict(sorted(counts.items())) for variant, counts in failures.items()},
         "order": order_summary,
     }
+    if primary:
+        summary["primary_sign_test"] = primary_sign_diagnostic(len(entries), eligible_cases, decisive_cases, later_arm_wins)
+    return summary
 
 
 def _preference_interval(first_wins: int, second_wins: int) -> dict:

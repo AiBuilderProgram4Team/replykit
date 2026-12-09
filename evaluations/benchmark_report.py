@@ -12,6 +12,7 @@ from evaluations.benchmark_metrics import OperationObservation, _number, operati
 from evaluations.benchmark_protocol import BenchmarkError, FrozenBenchmark, _object, load_frozen_benchmark
 from evaluations.benchmark_review import _MAX_BYTES, _read_private, prepare_review, review_summary
 from evaluations.benchmark_study import StudyCapture, StudyOperation
+from evaluations.confirmation_size import PRIMARY_COMPARISONS, primary_sign_diagnostic
 from services.runtime.harness import SUPPORTED_TASKS
 
 
@@ -257,7 +258,15 @@ def build_report(
     human = review_summary(review, ratings, adjudications=adjudications)
     decision = calibration_report(calibration, decision_labels)
     paired = human["paired"]
-    rated = paired["by_origin"].get(review.rating_origin, {}).get("observed_assignments", 0)
+    rated_origin = paired["by_origin"].get(review.rating_origin, {})
+    comparisons = rated_origin.get("comparisons", {})
+    empty_diagnostic = primary_sign_diagnostic(len(review.cases), 0, 0, 0)
+    primary_diagnostics = {
+        f"{later}>{first}": comparisons[f"{first}/{later}"]["summary"]["primary_sign_test"]
+        if f"{first}/{later}" in comparisons else empty_diagnostic.copy()
+        for first, later in PRIMARY_COMPARISONS
+    }
+    rated = rated_origin.get("observed_assignments", 0)
     total_pairs = paired["expected_assignments"]
     return {
         "origin": origin, "case_split": calibration.split, "release_evidence": False,
@@ -273,6 +282,7 @@ def build_report(
         "operational": {"latency_scope": "local_cli_stage_elapsed", "decision_reuse": "C_to_D",
                         **operation_summary(observations)},
         "billing": billing, "paired_review": paired, "review_coverage": human["review_coverage"],
+        "primary_preference_diagnostic": primary_diagnostics,
         "adjudicated_presentations": human["adjudicated_presentations"],
         "adjudication_abstentions": human["adjudication_abstentions"], "decision_calibration": decision,
     }

@@ -38,19 +38,20 @@ class OpenRouterStudyTests(unittest.TestCase):
         with patch.object(Path, "read_bytes", changed):
             self.assertNotEqual(study_plan(benchmark, "dev")["digest"], agreed["digest"])
 
-    def test_both_plans_bind_the_shared_one_attempt_reservation(self):
+    def test_both_plans_bind_the_shared_reservation_and_analysis_sources(self):
         benchmark = load_frozen_benchmark()
         original = study_plan(benchmark, "dev"), decision_probe_plan(benchmark)
         read = Path.read_bytes
 
-        def changed(path):
-            content = read(path)
-            return content + b"\n" if path.name == "openrouter_pilot.py" else content
+        for name in ("openrouter_pilot.py", "confirmation_size.py"):
+            def changed(path):
+                content = read(path)
+                return content + b"\n" if path.name == name else content
 
-        with patch.object(Path, "read_bytes", changed):
-            revised = study_plan(benchmark, "dev"), decision_probe_plan(benchmark)
-        for previous, updated in zip(original, revised, strict=True):
-            self.assertNotEqual(previous["digest"], updated["digest"])
+            with self.subTest(name=name), patch.object(Path, "read_bytes", changed):
+                revised = study_plan(benchmark, "dev"), decision_probe_plan(benchmark)
+            for previous, updated in zip(original, revised, strict=True):
+                self.assertNotEqual(previous["digest"], updated["digest"])
 
     def test_key_needs_a_nonresetting_finite_ceiling_inside_approval(self):
         expected = {"limit": Decimal("0.15"), "limit_remaining": Decimal("0.15"), "limit_reset": None,

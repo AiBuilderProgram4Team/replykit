@@ -3,10 +3,10 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
-from math import ceil
+from math import ceil, comb
 
 
-_CONTRASTS = ("B>A", "C>B", "D>C")
+PRIMARY_COMPARISONS = (("A", "B"), ("B", "C"), ("C", "D"))
 _MAX_CASES = 10_000
 
 
@@ -19,7 +19,27 @@ class Sensitivity:
 
     @property
     def all_primary_power_lower_bound(self) -> Decimal:
-        return max(Decimal(0), 1 - len(_CONTRASTS) * (1 - self.power))
+        return max(Decimal(0), 1 - len(PRIMARY_COMPARISONS) * (1 - self.power))
+
+
+def primary_sign_diagnostic(cases: int, eligible_cases: int, decisive_cases: int, later_arm_wins: int) -> dict:
+    if decisive_cases:
+        equally_likely = 1 << decisive_cases
+        if later_arm_wins * 2 <= decisive_cases:
+            tail_count = equally_likely - sum(comb(decisive_cases, wins) for wins in range(later_arm_wins))
+        else:
+            tail_count = sum(comb(decisive_cases, losses) for losses in range(decisive_cases - later_arm_wins + 1))
+        with localcontext() as context:
+            context.prec = 50
+            one_sided_p = str(Decimal(tail_count) / equally_likely)
+            bonferroni_p = str(Decimal(min(equally_likely, len(PRIMARY_COMPARISONS) * tail_count)) / equally_likely)
+    else:
+        one_sided_p = bonferroni_p = None
+    return {
+        "cases": cases, "eligible_cases": eligible_cases,
+        "decisive_cases": decisive_cases, "later_arm_wins": later_arm_wins,
+        "one_sided_p": one_sided_p, "bonferroni_p": bonferroni_p,
+    }
 
 
 def _sensitivity(cases: int, alpha: Fraction, win_rate: Decimal) -> Sensitivity:
@@ -122,13 +142,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "plan" and (not 0 < args.target_power < 1 or args.nondecisive_rate >= 1):
         parser.error("require target power between 0 and 1 and a nondecisive rate below 1")
 
-    alpha = Fraction(args.family_alpha) / len(_CONTRASTS)
+    alpha = Fraction(args.family_alpha) / len(PRIMARY_COMPARISONS)
     if args.command == "plan":
         row, planning = _plan(args, alpha)
     else:
         row, planning = _sensitivity(args.decisive_cases, alpha, args.decisive_win_rate), {}
     print(json.dumps({
-        "method": "one_sided_exact_sign_test_bonferroni", "primary_contrasts": _CONTRASTS,
+        "method": "one_sided_exact_sign_test_bonferroni",
+        "primary_contrasts": [f"{later}>{first}" for first, later in PRIMARY_COMPARISONS],
         "family_alpha": str(args.family_alpha), "per_contrast_alpha": str(alpha),
         "decisive_win_rate": str(args.decisive_win_rate), "decisive_cases": row.decisive_cases,
         "critical_wins": row.critical_wins,

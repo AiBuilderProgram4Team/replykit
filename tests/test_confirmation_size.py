@@ -2,7 +2,10 @@ import json
 import subprocess
 import sys
 import unittest
+from decimal import Decimal
 from pathlib import Path
+
+from evaluations.confirmation_size import primary_sign_diagnostic
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +19,14 @@ def run_cli(*arguments):
 
 
 class ConfirmationSizeTests(unittest.TestCase):
+    def test_primary_sign_test_preserves_small_nonzero_tails(self):
+        result = primary_sign_diagnostic(2000, 2000, 2000, 2000)
+        one_sided = Decimal(result["one_sided_p"])
+        adjusted = Decimal(result["bonferroni_p"])
+        self.assertGreater(one_sided, 0)
+        self.assertEqual(one_sided.adjusted(), -603)
+        self.assertEqual(float(adjusted / one_sided), 3)
+
     def read_report(self, result, expected_code=0):
         self.assertEqual(result.returncode, expected_code, result.stderr)
         report = json.loads(result.stdout)

@@ -73,6 +73,76 @@ class BenchmarkReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("fixture-reviewer", json.dumps(report))
         self.assertNotIn("fixture-generation-v1", json.dumps(report))
 
+    async def test_primary_preference_diagnostic_has_no_p_value_without_ratings(self):
+        report = self.build()
+        self.assertEqual(report["primary_preference_diagnostic"], {
+            contrast: {"cases": 4, "eligible_cases": 0, "decisive_cases": 0, "later_arm_wins": 0,
+                       "one_sided_p": None, "bonferroni_p": None}
+            for contrast in ("B>A", "C>B", "D>C")
+        })
+        self.assertFalse(report["release_evidence"])
+
+    async def test_primary_preference_diagnostic_counts_independent_decisive_cases_once(self):
+        review = prepare_review(self.benchmark, self.capture.responses, seed=_SEED)
+        assignments = {
+            (item.case_id, "".join(sorted((item.left_variant, item.right_variant))), item.pass_index): item
+            for item in review.assignments
+        }
+        documents = []
+
+        def rate(case, pair, pass_index, winners, reviewers=None):
+            assignment = assignments[case, pair, pass_index]
+            packet = review.packet(pass_index)
+            row = next(row for row in packet["assignments"] if row["assignment_id"] == assignment.assignment_id)
+            self.assertTrue(row["rateable"])
+            if reviewers is None:
+                reviewers = tuple(f"{case}-{pair}-{pass_index}-reviewer-{index}" for index in range(len(winners)))
+            for winner, reviewer in zip(winners, reviewers, strict=True):
+                preference = winner if winner in {"tie", "unknown"} else (
+                    "left" if winner == assignment.left_variant else "right"
+                )
+                scores = dict.fromkeys(review.dimensions, 3)
+                documents.append(_json({"receipt": packet["receipt"], "reviewer_id": reviewer, "ratings": [{
+                    **{key: row[key] for key in ("assignment_id", "left_response_id", "right_response_id")},
+                    "left_scores": scores, "right_scores": scores, "preference": preference,
+                    "left_hard_fails": [], "right_hard_fails": [],
+                }]}))
+
+        rate("S03", "AB", 0, ("B", "B"))
+        rate("S03", "AB", 1, ("B", "B"))
+        rate("S06", "AB", 0, ("B", "B"))
+        rate("S06", "AB", 1, ("B",))
+        rate("S03", "BC", 0, ("C", "C"))
+        rate("S03", "BC", 1, ("B", "B"))
+        rate("S06", "BC", 0, ("C", "C"), ("repeated-reviewer", "fresh-first-reviewer"))
+        rate("S06", "BC", 1, ("C", "C"), ("repeated-reviewer", "fresh-second-reviewer"))
+        rate("S03", "CD", 0, ("tie", "tie"))
+        rate("S03", "CD", 1, ("tie", "tie"))
+        rate("S06", "CD", 0, ("C", "D"))
+        rate("S06", "CD", 1, ("D", "D"))
+        rate("S03", "AD", 0, ("D", "D"))
+        rate("S03", "AD", 1, ("D", "D"))
+
+        report = self.build(ratings=documents)
+        self.assertEqual(report["primary_preference_diagnostic"], {
+            "B>A": {"cases": 4, "eligible_cases": 1, "decisive_cases": 1, "later_arm_wins": 1,
+                    "one_sided_p": "0.5", "bonferroni_p": "1"},
+            "C>B": {"cases": 4, "eligible_cases": 1, "decisive_cases": 0, "later_arm_wins": 0,
+                    "one_sided_p": None, "bonferroni_p": None},
+            "D>C": {"cases": 4, "eligible_cases": 2, "decisive_cases": 0, "later_arm_wins": 0,
+                    "one_sided_p": None, "bonferroni_p": None},
+        })
+        self.assertEqual(report["origin"], "synthetic_rehearsal")
+        self.assertFalse(report["release_evidence"])
+        encoded = json.dumps(report)
+        self.assertNotIn("repeated-reviewer", encoded)
+        self.assertNotIn("S03-AB-0-reviewer-0", encoded)
+
+        rate("S06", "AB", 1, ("B",), ("fresh-s06-ab-1",))
+        now_eligible = self.build(ratings=documents)["primary_preference_diagnostic"]["B>A"]
+        self.assertEqual(now_eligible, {"cases": 4, "eligible_cases": 2, "decisive_cases": 2, "later_arm_wins": 2,
+                                        "one_sided_p": "0.25", "bonferroni_p": "0.75"})
+
     async def test_rejects_swapped_configuration_and_incomplete_operations(self):
         decisions = json.loads(self.capture.calibration)
         decisions["run_config_digest"] = "b" * 64

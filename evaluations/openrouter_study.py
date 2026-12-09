@@ -54,7 +54,8 @@ def _source_digests() -> dict[str, str]:
     source_paths = (
         "evaluations/study-design.md", "evaluations/benchmark_study.py", "evaluations/benchmark_variants.py",
         "evaluations/benchmark_protocol.py", "evaluations/benchmark_metrics.py", "evaluations/benchmark_review.py",
-        "evaluations/benchmark_calibration.py", "evaluations/benchmark_report.py", "evaluations/openrouter_study.py",
+        "evaluations/benchmark_calibration.py", "evaluations/benchmark_report.py", "evaluations/confirmation_size.py",
+        "evaluations/openrouter_study.py",
         "evaluations/openrouter_decision.py", "evaluations/openrouter_pilot.py",
         "services/runtime/openrouter_demo.py", "services/runtime/harness.py", "services/runtime/builtin_skills.py",
         "starter/contracts.py", "starter/guards.py",
