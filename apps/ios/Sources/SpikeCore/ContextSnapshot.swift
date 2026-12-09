@@ -1,10 +1,147 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 enum ContextSpeaker: String, Encodable {
     case me = "self"
     case other
     case unknown
+}
+
+struct ContextSelection {
+    let snapshot: ContextSnapshot
+    let coverage: ContextCoverage
+}
+
+struct ContextCoverage: Encodable {
+    enum Mode: String, Encodable {
+        case manualImport = "manual_import"
+        case snapshot, session, live
+    }
+
+    enum Certainty: String, Encodable {
+        case confirmed, unconfirmed
+        case ocrUncertain = "ocr_uncertain"
+    }
+
+    struct Observation: Encodable {
+        let messageID: UUID
+        let sourceRef: String
+        let certainty: Certainty
+
+        private enum CodingKeys: String, CodingKey {
+            case messageID = "message_id"
+            case sourceRef = "source_ref"
+            case certainty
+        }
+    }
+
+    enum Gap: Hashable, Encodable {
+        enum Location: String, Encodable {
+            case beforeSelection = "before_selection"
+            case afterSelection = "after_selection"
+            case betweenMessages = "between_messages"
+            case unknown
+        }
+
+        enum Reason: String, Encodable {
+            case outsideSelection = "outside_selection"
+            case missingFrames = "missing_frames"
+            case uncertainAlignment = "uncertain_alignment"
+            case unobserved
+        }
+
+        case before(Reason)
+        case after(Reason)
+        case between(after: UUID, before: UUID, reason: Reason)
+        case unknown(Reason)
+
+        var location: Location {
+            switch self {
+            case .before: .beforeSelection
+            case .after: .afterSelection
+            case .between: .betweenMessages
+            case .unknown: .unknown
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case location, reason
+            case afterMessageID = "after_message_id"
+            case beforeMessageID = "before_message_id"
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(location, forKey: .location)
+            switch self {
+            case let .before(reason), let .after(reason), let .unknown(reason):
+                try values.encode(reason, forKey: .reason)
+            case let .between(after, before, reason):
+                try values.encode(after, forKey: .afterMessageID)
+                try values.encode(before, forKey: .beforeMessageID)
+                try values.encode(reason, forKey: .reason)
+            }
+        }
+    }
+
+    let conversationID: UUID
+    let sessionID: UUID
+    let version: Int
+    let sourceMode: Mode
+    let historyComplete = false
+    let observations: [Observation]
+    let gaps: [Gap]
+    private let fingerprint: SHA256.Digest
+
+    init?(snapshot: ContextSnapshot, sourceMode: Mode, certainties: [UUID: Certainty], gaps: [Gap]) {
+        let messages = snapshot.messages
+        guard certainties.count == messages.count, Set(messages.map(\.id)).count == messages.count,
+              messages.enumerated().allSatisfy({ order, message in
+                  message.order == order && (1...256).contains(message.sourceRef.utf8.count)
+                      && !message.sourceRef.contains(where: { $0.isWhitespace })
+              }),
+              (1...(ContextSnapshot.maxMessages + 1)).contains(gaps.count), Set(gaps).count == gaps.count,
+              let fingerprint = Self.fingerprint(of: snapshot)
+        else { return nil }
+        let positions = Dictionary(uniqueKeysWithValues: messages.enumerated().map { ($1.id, $0) })
+        guard gaps.allSatisfy({ gap in
+            guard case let .between(after, before, _) = gap else { return true }
+            guard let start = positions[after], let end = positions[before] else { return false }
+            return start + 1 == end
+        }) else { return nil }
+        let observations = messages.compactMap { message in
+            certainties[message.id].map {
+                Observation(messageID: message.id, sourceRef: message.sourceRef, certainty: $0)
+            }
+        }
+        guard observations.count == messages.count else { return nil }
+        self.conversationID = snapshot.conversationID
+        self.sessionID = snapshot.sessionID
+        self.version = snapshot.version
+        self.sourceMode = sourceMode
+        self.observations = observations
+        self.gaps = gaps
+        self.fingerprint = fingerprint
+    }
+
+    func matches(_ snapshot: ContextSnapshot) -> Bool {
+        Self.fingerprint(of: snapshot) == fingerprint
+    }
+
+    private static func fingerprint(of snapshot: ContextSnapshot) -> SHA256.Digest? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(snapshot)).map { SHA256.hash(data: $0) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case conversationID = "conversation_id"
+        case sessionID = "session_id"
+        case sourceMode = "source_mode"
+        case historyComplete = "history_complete"
+        case version, observations, gaps
+    }
 }
 
 struct ContextMessage: Encodable, Equatable {

@@ -135,6 +135,64 @@ final class CaptureSessionTests: XCTestCase {
         XCTAssertNil(revoked.view(at: start))
     }
 
+    func testSessionCoverageUsesCurrentScopedRevisionAndExpiresWithSession() throws {
+        var session = try makeSession()
+        let frame = try frame(["合成片段", "合成片段"], in: session)
+        let certainties = [frame.messages[0].id: ContextCoverage.Certainty.ocrUncertain,
+                           frame.messages[1].id: .unconfirmed]
+        let coverage = try XCTUnwrap(ContextCoverage(
+            snapshot: frame, sourceMode: .snapshot, certainties: certainties, gaps: [.before(.outsideSelection)]
+        ))
+        try session.append(frame, coverage: coverage, at: start)
+        let segment = try XCTUnwrap(session.view(at: start)).segments[0]
+        let initial = try XCTUnwrap(session.selection(for: segment.id, draft: "", draftVersion: 0, at: start))
+        XCTAssertEqual(initial.coverage.observations.map(\.certainty), [.ocrUncertain, .unconfirmed])
+        XCTAssertEqual(initial.coverage.sourceMode, .session)
+        try session.correct(message: segment.lines[0].id, text: "合成更正", speaker: .unknown,
+                            expectedVersion: session.version, at: start)
+        let corrected = try XCTUnwrap(session.selection(for: segment.id, draft: "", draftVersion: 0, at: start))
+        XCTAssertEqual(corrected.coverage.observations.map(\.certainty), [.confirmed, .unconfirmed])
+        XCTAssertFalse(initial.coverage.matches(corrected.snapshot))
+        session.revoke()
+        XCTAssertNil(session.selection(for: segment.id, draft: "", draftVersion: 0, at: start))
+    }
+
+    func testImageOCRCacheReusesRecognitionWithoutMergingFramesOrCrossingLease() throws {
+        var session = try makeSession()
+        let bytes = Data("synthetic image bytes".utf8)
+        var runs = 0
+        let recognize: (Data) throws -> [RecognizedLine] = { _ in
+            runs += 1
+            return [RecognizedLine(text: "合成片段", bounds: CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.1),
+                                   confidence: 0.8)]
+        }
+        let firstID = UUID()
+        let nextID = UUID()
+        let first = try session.recognizeImportedFrame(
+            bytes, frameID: firstID, expectedVersion: 0, at: start, recognize: recognize
+        )
+        let next = try session.recognizeImportedFrame(
+            bytes, frameID: nextID, expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(runs, 1)
+        XCTAssertNotEqual(first.messages[0].id, next.messages[0].id)
+        XCTAssertEqual(first.messages[0].sourceRef, "\(firstID.uuidString)#0")
+        XCTAssertEqual(next.messages[0].sourceRef, "\(nextID.uuidString)#0")
+
+        _ = try session.recognizeImportedFrame(
+            Data([1, 2, 3]), frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(runs, 2)
+        XCTAssertThrowsError(try session.recognizeImportedFrame(
+            bytes, frameID: UUID(), expectedVersion: 1, at: start, recognize: recognize
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .staleVersion) }
+        session.revoke()
+        XCTAssertThrowsError(try session.recognizeImportedFrame(
+            bytes, frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .inactive) }
+        XCTAssertEqual(runs, 2)
+    }
+
     func testCaptureTimestampsAndEvidenceCountAreBounded() throws {
         var session = try makeSession()
         let beforeStart = try frame(["Previous"], in: session, capturedAt: start.addingTimeInterval(-2))

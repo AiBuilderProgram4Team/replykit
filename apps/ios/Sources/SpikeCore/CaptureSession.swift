@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 struct CaptureSession {
@@ -35,12 +36,14 @@ struct CaptureSession {
         let id: UUID
         fileprivate(set) var text: String
         fileprivate(set) var speaker: ContextSpeaker
+        fileprivate(set) var certainty: ContextCoverage.Certainty
         fileprivate(set) var sources: [Source]
 
-        fileprivate init(_ message: ContextMessage, observedAt: Date) {
+        fileprivate init(_ message: ContextMessage, observedAt: Date, certainty: ContextCoverage.Certainty) {
             id = message.id
             text = message.text
             speaker = message.speaker
+            self.certainty = certainty
             sources = [Source(
                 messageID: message.id, reference: message.sourceRef, bounds: message.bounds, observedAt: observedAt
             )]
@@ -67,6 +70,7 @@ struct CaptureSession {
     let expiresAt: Date
     private(set) var version = 0
     private var segments: [Segment]? = []
+    private var lastRecognition: (digest: SHA256.Digest, lines: [RecognizedLine], observedAt: Date)?
 
     init(conversationID: UUID, id: UUID = UUID(), startedAt: Date, expiresAt: Date) throws {
         let duration = expiresAt.timeIntervalSince(startedAt)
@@ -80,7 +84,8 @@ struct CaptureSession {
     }
 
     mutating func append(
-        _ snapshot: ContextSnapshot, confirming overlap: ConfirmedOverlap? = nil, at now: Date
+        _ snapshot: ContextSnapshot, coverage: ContextCoverage? = nil,
+        confirming overlap: ConfirmedOverlap? = nil, at now: Date
     ) throws {
         guard var updated = activeSegments(at: now) else { throw Failure.inactive }
         guard snapshot.conversationID == conversationID, snapshot.sessionID == id else {
@@ -88,6 +93,7 @@ struct CaptureSession {
         }
         guard snapshot.version == version, overlap.map({ $0.expectedVersion == version }) ?? true
         else { throw Failure.staleVersion }
+        guard coverage?.matches(snapshot) != false else { throw Failure.invalidObservation }
 
         guard let observedAt = try? Date.ISO8601FormatStyle().parse(snapshot.observedAt),
               observedAt.timeIntervalSince1970 >= floor(startedAt.timeIntervalSince1970), observedAt <= now,
@@ -99,12 +105,15 @@ struct CaptureSession {
 
         var usedIDs = Set(sources.map(\.messageID))
         var usedReferences = Set(sources.map(\.reference))
+        let certaintyByID = Dictionary(uniqueKeysWithValues: (coverage?.observations ?? []).map {
+            ($0.messageID, $0.certainty)
+        })
         let lines = try snapshot.messages.enumerated().map { order, message in
             guard message.order == order, Self.validText(message.text),
                   (1...256).contains(message.sourceRef.utf8.count),
                   usedIDs.insert(message.id).inserted, usedReferences.insert(message.sourceRef).inserted
             else { throw Failure.invalidObservation }
-            return Line(message, observedAt: observedAt)
+            return Line(message, observedAt: observedAt, certainty: certaintyByID[message.id] ?? .unconfirmed)
         }
         if let overlap {
             guard var segment = updated.popLast() else { throw Failure.invalidOverlap }
@@ -123,8 +132,38 @@ struct CaptureSession {
         activeSegments(at: now).map { View(version: version, segments: $0) }
     }
 
+    mutating func recognizeImportedFrame(
+        _ bytes: Data, frameID: UUID, expectedVersion: Int, at now: Date,
+        recognize: (Data) throws -> [RecognizedLine] = ContextParser.recognizeImportedImage
+    ) throws -> ContextDraft {
+        guard activeSegments(at: now) != nil else { throw Failure.inactive }
+        guard expectedVersion == version else { throw Failure.staleVersion }
+        guard (1...ContextParser.maximumImportBytes).contains(bytes.count) else { throw Failure.invalidObservation }
+        let digest = SHA256.hash(data: bytes)
+        let lines = try lastRecognition.flatMap { $0.digest == digest ? $0.lines : nil } ?? recognize(bytes)
+        let draft = try ContextParser.parse(lines: lines, frameID: frameID)
+        lastRecognition = (digest, lines, now)
+        return draft
+    }
+
     mutating func snapshot(for segmentID: UUID, draft: String, draftVersion: Int, at now: Date) -> ContextSnapshot? {
         guard let segment = activeSegments(at: now)?.first(where: { $0.id == segmentID }) else { return nil }
+        return snapshot(of: segment, draft: draft, draftVersion: draftVersion)
+    }
+
+    mutating func selection(for segmentID: UUID, draft: String, draftVersion: Int, at now: Date) -> ContextSelection? {
+        guard let segment = activeSegments(at: now)?.first(where: { $0.id == segmentID }),
+              let snapshot = snapshot(of: segment, draft: draft, draftVersion: draftVersion),
+              let coverage = ContextCoverage(
+                  snapshot: snapshot, sourceMode: .session,
+                  certainties: Dictionary(uniqueKeysWithValues: segment.lines.map { ($0.id, $0.certainty) }),
+                  gaps: [.before(.outsideSelection), .after(.outsideSelection)]
+              )
+        else { return nil }
+        return ContextSelection(snapshot: snapshot, coverage: coverage)
+    }
+
+    private func snapshot(of segment: Segment, draft: String, draftVersion: Int) -> ContextSnapshot? {
         let messages = segment.lines.enumerated().map { order, line in
             ContextMessage(
                 id: line.id, speaker: line.speaker, text: line.text, order: order,
@@ -147,6 +186,7 @@ struct CaptureSession {
         else { throw Failure.invalidCorrection }
         updated[segment].lines[line].text = text
         updated[segment].lines[line].speaker = speaker
+        updated[segment].lines[line].certainty = .confirmed
         guard Self.fitsTextBudget(updated), version < Int.max else { throw Failure.capacityExceeded }
         segments = updated
         version += 1
@@ -154,10 +194,14 @@ struct CaptureSession {
 
     mutating func revoke() {
         segments = nil
+        lastRecognition = nil
     }
 
     private mutating func activeSegments(at now: Date) -> [Segment]? {
-        if now >= expiresAt || segments?.last.map({ now < $0.observedAt }) == true { revoke() }
+        if now >= expiresAt || segments?.last.map({ now < $0.observedAt }) == true
+            || lastRecognition.map({ now < $0.observedAt }) == true {
+            revoke()
+        }
         return startedAt <= now && now < expiresAt ? segments : nil
     }
 
@@ -172,6 +216,11 @@ struct CaptureSession {
             else { throw Failure.invalidOverlap }
             var combined = stored
             combined.sources += captured.sources
+            if stored.certainty == .confirmed || captured.certainty == .confirmed {
+                combined.certainty = .confirmed
+            } else if captured.certainty == .ocrUncertain {
+                combined.certainty = .ocrUncertain
+            }
             return combined
         }
         segment.lines = isNewer

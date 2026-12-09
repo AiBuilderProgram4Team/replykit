@@ -1,6 +1,8 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import SpikeCore
 
@@ -25,6 +27,64 @@ final class ContextParserTests: XCTestCase {
     func testUnknownLayoutCannotImplySpeakerEvenWithHighConfidence() throws {
         let draft = try ContextParser.parse(lines: [line("Maybe a chat", x: 0.04, y: 0.7)], frameID: frameID)
         XCTAssertEqual(draft.messages.first?.speaker, .unknown)
+    }
+
+    func testCoverageDistinguishesOCRUncertaintyCorrectionAndMissingHistory() throws {
+        var draft = try ContextParser.parse(lines: [
+            line("合成訊息 A", x: 0.05, y: 0.8, confidence: 0.2),
+            line("合成訊息 B", x: 0.05, y: 0.5),
+            line("合成訊息 C", x: 0.05, y: 0.2),
+        ], frameID: frameID)
+        try draft.correct(message: draft.messages[2].id, text: "合成修正", speaker: .other)
+        let selection = try draft.confirmWithCoverage(
+            conversationID: scopeID, sessionID: UUID(), version: 4, draftVersion: 0,
+            observedAt: Date(timeIntervalSince1970: 1_800_000_000), draft: ""
+        )
+        XCTAssertEqual(selection.coverage.observations.map(\.certainty), [.ocrUncertain, .unconfirmed, .confirmed])
+        XCTAssertEqual(selection.snapshot.messages.map(\.speaker), [.unknown, .unknown, .other])
+        XCTAssertEqual(selection.coverage.observations.map(\.sourceRef), selection.snapshot.messages.map(\.sourceRef))
+        XCTAssertTrue(selection.coverage.matches(selection.snapshot))
+        XCTAssertFalse(selection.coverage.historyComplete)
+        XCTAssertEqual(selection.coverage.gaps.map(\.location), [.beforeSelection, .afterSelection])
+        let encoded = try JSONEncoder().encode(selection.coverage)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("合成"))
+    }
+
+    func testCoverageRejectsReversedOrForeignGapAnchorsAndEditedSnapshot() throws {
+        let draft = try ContextParser.parse(lines: [
+            line("Same", x: 0.05, y: 0.8), line("Same", x: 0.05, y: 0.5),
+        ], frameID: frameID)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let snapshot = try draft.confirm(
+            conversationID: scopeID, sessionID: UUID(), version: 4, draftVersion: 0,
+            observedAt: now, draft: ""
+        )
+        let earlier = snapshot.messages[0].id
+        let later = snapshot.messages[1].id
+        let certainty = [earlier: ContextCoverage.Certainty.unconfirmed, later: .unconfirmed]
+        let valid = ContextCoverage.Gap.between(after: earlier, before: later, reason: .missingFrames)
+        let reversed = ContextCoverage.Gap.between(after: later, before: earlier, reason: .missingFrames)
+        let foreign = ContextCoverage.Gap.between(after: earlier, before: UUID(), reason: .missingFrames)
+        let coverage = try XCTUnwrap(ContextCoverage(snapshot: snapshot, sourceMode: .snapshot,
+                                                     certainties: certainty, gaps: [valid]))
+        XCTAssertNil(ContextCoverage(snapshot: snapshot, sourceMode: .snapshot, certainties: certainty, gaps: [reversed]))
+        XCTAssertNil(ContextCoverage(snapshot: snapshot, sourceMode: .snapshot, certainties: certainty, gaps: [foreign]))
+        XCTAssertNil(ContextCoverage(snapshot: snapshot, sourceMode: .snapshot, certainties: certainty, gaps: []))
+        let edited = try XCTUnwrap(ContextSnapshot(
+            conversationID: snapshot.conversationID, sessionID: snapshot.sessionID, version: snapshot.version,
+            draftVersion: 1, observedAt: now, messages: snapshot.messages, draft: "New draft"
+        ))
+        XCTAssertFalse(coverage.matches(edited))
+
+        let duplicated = snapshot.messages.map {
+            ContextMessage(id: $0.id, speaker: $0.speaker, text: $0.text, order: 0,
+                           sourceRef: $0.sourceRef, bounds: $0.bounds)
+        }
+        let malformed = try XCTUnwrap(ContextSnapshot(
+            conversationID: snapshot.conversationID, sessionID: snapshot.sessionID, version: snapshot.version,
+            draftVersion: 0, observedAt: now, messages: duplicated, draft: ""
+        ))
+        XCTAssertNil(ContextCoverage(snapshot: malformed, sourceMode: .snapshot, certainties: certainty, gaps: [valid]))
     }
 
     func testCorrectionPreservesProvenanceAndConfirmationKeepsRecipientUnverified() throws {
@@ -84,6 +144,21 @@ final class ContextParserTests: XCTestCase {
         XCTAssertThrowsError(try ContextParser.scan(
             image: image, region: CGRect(x: 0.5, y: 0, width: 40, height: 40), frameID: frameID
         ))
+    }
+
+    func testImportedImageUsesLocalOCRAndRejectsUnreadableBytes() throws {
+        let image = try SyntheticFrame.render(lines: [.init("Synthetic import", speaker: .other, y: 510)])
+        let data = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(
+            data, UTType.png.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(writer, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let draft = try ContextParser.scanImportedImage(data as Data, frameID: frameID)
+        XCTAssertEqual(draft.messages.map(\.text), ["Synthetic import"])
+        XCTAssertEqual(draft.messages.map(\.speaker), [.unknown])
+        XCTAssertThrowsError(try ContextParser.scanImportedImage(Data("synthetic invalid file".utf8), frameID: frameID))
+        XCTAssertThrowsError(try ContextParser.scanImportedImage(Data(count: 12_000_001), frameID: frameID))
     }
 
     private func line(_ text: String, x: CGFloat, y: CGFloat, confidence: Float = 0.98) -> RecognizedLine {

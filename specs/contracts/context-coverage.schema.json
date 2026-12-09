@@ -18,7 +18,7 @@
         "required": ["message_id", "source_ref", "certainty"],
         "properties": {
           "message_id": {"type": "string", "minLength": 1},
-          "source_ref": {"type": "string", "minLength": 1},
+          "source_ref": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^\\S+$"},
           "certainty": {"enum": ["confirmed", "unconfirmed", "ocr_uncertain"]}
         }
       }

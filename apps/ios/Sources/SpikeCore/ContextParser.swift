@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import Vision
 
 enum SpeakerLayout {
@@ -17,9 +19,11 @@ enum ContextParserError: Error {
 
 struct ContextDraft {
     private(set) var messages: [ContextMessage]
+    private var certainties: [UUID: ContextCoverage.Certainty]
 
-    fileprivate init(messages: [ContextMessage]) {
+    fileprivate init(messages: [ContextMessage], certainties: [UUID: ContextCoverage.Certainty]) {
         self.messages = messages
+        self.certainties = certainties
     }
 
     mutating func correct(message id: UUID, text: String, speaker: ContextSpeaker) throws {
@@ -31,6 +35,7 @@ struct ContextDraft {
             id: id, speaker: speaker, text: text, order: original.order,
             sourceRef: original.sourceRef, bounds: original.bounds
         )
+        certainties[id] = .confirmed
     }
 
     func confirm(
@@ -44,6 +49,21 @@ struct ContextDraft {
         else { throw ContextParserError.invalidSnapshot }
         return snapshot
     }
+
+    func confirmWithCoverage(
+        conversationID: UUID, sessionID: UUID, version: Int, draftVersion: Int,
+        observedAt: Date, draft: String
+    ) throws -> ContextSelection {
+        let snapshot = try confirm(
+            conversationID: conversationID, sessionID: sessionID, version: version,
+            draftVersion: draftVersion, observedAt: observedAt, draft: draft
+        )
+        guard let coverage = ContextCoverage(
+            snapshot: snapshot, sourceMode: .snapshot, certainties: certainties,
+            gaps: [.before(.outsideSelection), .after(.outsideSelection)]
+        ) else { throw ContextParserError.invalidSnapshot }
+        return ContextSelection(snapshot: snapshot, coverage: coverage)
+    }
 }
 
 struct RecognizedLine {
@@ -55,14 +75,43 @@ struct RecognizedLine {
 enum ContextParser {
     static let recognitionRevision = VNRecognizeTextRequestRevision3
     static let recognitionLanguages = ["zh-Hant", "en-US"]
+    static let maximumImportBytes = 12_000_000
     private static let unitBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private static let minimumConfidence: Float = 0.5
+    private static let importedImageTypes = Set([UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier])
+
+    static func scanImportedImage(_ data: Data, frameID: UUID, layout: SpeakerLayout = .unknown) throws -> ContextDraft {
+        try parse(lines: recognizeImportedImage(data), frameID: frameID, layout: layout)
+    }
+
+    static func recognizeImportedImage(_ data: Data) throws -> [RecognizedLine] {
+        guard (1...maximumImportBytes).contains(data.count),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) == 1,
+              let type = CGImageSourceGetType(source), importedImageTypes.contains(type as String),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int,
+              let height = info[kCGImagePropertyPixelHeight] as? Int,
+              validFrameSize(width: width, height: height),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+                  kCGImageSourceShouldCache: false,
+              ] as CFDictionary)
+        else { throw ContextParserError.invalidFrame }
+        return try recognize(image: image, region: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    }
 
     static func scan(
         image: CGImage, region: CGRect, frameID: UUID, layout: SpeakerLayout = .unknown
     ) throws -> ContextDraft {
+        try parse(lines: recognize(image: image, region: region), frameID: frameID, layout: layout)
+    }
+
+    private static func recognize(image: CGImage, region: CGRect) throws -> [RecognizedLine] {
         let imageBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        guard image.width <= 8_192, image.height <= 8_192,
-              image.width * image.height <= 12_000_000,
+        guard validFrameSize(width: image.width, height: image.height),
               validBounds(region, inside: imageBounds), region == region.integral,
               let cropped = image.cropping(to: region)
         else { throw ContextParserError.invalidFrame }
@@ -79,7 +128,7 @@ enum ContextParser {
         }
         let observations = request.results ?? []
         guard observations.count <= ContextSnapshot.maxMessages else { throw ContextParserError.invalidObservation }
-        let lines = observations.compactMap { observation -> RecognizedLine? in
+        return observations.compactMap { observation -> RecognizedLine? in
             guard let best = observation.topCandidates(1).first else { return nil }
             let bounds = observation.boundingBox
             let fullImageBounds = CGRect(
@@ -90,7 +139,6 @@ enum ContextParser {
             )
             return RecognizedLine(text: best.string, bounds: fullImageBounds, confidence: best.confidence)
         }
-        return try parse(lines: lines, frameID: frameID, layout: layout)
     }
 
     static func parse(
@@ -108,18 +156,26 @@ enum ContextParser {
             if lhs.minX != rhs.minX { return lhs.minX < rhs.minX }
             return first.offset < second.offset
         }
-        let candidates = ordered.enumerated().map { order, item in
+        let candidates = ordered.enumerated().map { order, item -> (ContextMessage, ContextCoverage.Certainty) in
             let line = item.element
-            return ContextMessage(
+            let message = ContextMessage(
                 id: UUID(), speaker: classify(line, layout: layout), text: line.text,
                 order: order, sourceRef: "\(frameID.uuidString)#\(order)", bounds: line.bounds
             )
+            return (message, line.confidence >= minimumConfidence ? .unconfirmed : .ocrUncertain)
         }
-        return ContextDraft(messages: candidates)
+        return ContextDraft(
+            messages: candidates.map(\.0),
+            certainties: Dictionary(uniqueKeysWithValues: candidates.map { message, certainty in (message.id, certainty) })
+        )
     }
 
     fileprivate static func validText(_ text: String) -> Bool {
         text.utf8.count <= 2_048 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func validFrameSize(width: Int, height: Int) -> Bool {
+        (1...8_192).contains(width) && (1...8_192).contains(height) && width * height <= 12_000_000
     }
 
     private static func validBounds(_ bounds: CGRect, inside enclosing: CGRect) -> Bool {
@@ -129,7 +185,7 @@ enum ContextParser {
     }
 
     private static func classify(_ line: RecognizedLine, layout: SpeakerLayout) -> ContextSpeaker {
-        guard layout == .otherOnLeft, line.confidence >= 0.5 else { return .unknown }
+        guard layout == .otherOnLeft, line.confidence >= minimumConfidence else { return .unknown }
         let bounds = line.bounds
         if bounds.minX <= 0.17 && bounds.maxX <= 0.48 { return .other }
         if bounds.maxX >= 0.83 && bounds.minX >= 0.52 { return .me }
