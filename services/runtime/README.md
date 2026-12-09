@@ -32,7 +32,7 @@ model_demo_pid=$!
 
 Set `approved_uuid` to the UUID of the recorded approval. The launcher creates a local attempt marker before dispatch. A timeout, cancellation or upstream error still uses the attempt. The request caps the provider's token rates and output tokens. The launcher checks reported usage and cost before returning the model's reply. The pre-dispatch USD estimate uses the fixed prompt size and capped rates. Provider-level spending locks are a separate account control.
 
-Build and install the app with the Debug Simulator scheme. In the shell with the same loopback token and port, run the following command. Open **Model reply demo**, then tap **Generate practice replies** once.
+Build and install the app with the Debug Simulator scheme. In the shell with the same loopback token and port, run the following command. Open **模型回覆展示** in ReplyKit, then tap **Generate practice replies** once.
 
 ```sh
 SIMCTL_CHILD_COMM_MODEL_DEMO_TOKEN="$COMM_MODEL_DEMO_TOKEN" \

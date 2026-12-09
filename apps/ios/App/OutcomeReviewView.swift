@@ -43,54 +43,67 @@ struct OutcomeReviewView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Observed exchange") {
-                    TextField("Original goal", text: $input.goal)
-                    Picker("Outgoing line", selection: selectedOutgoing) {
-                        Text("Choose a sent line").tag(UUID?.none)
+                Section {
+                    TextField("原本想達成什麼？", text: $input.goal)
+                        .accessibilityIdentifier("outcomeGoal")
+                    Picker("已送出的訊息", selection: selectedOutgoing) {
+                        Text("選擇已送出的訊息").tag(UUID?.none)
                         ForEach(source.segment.lines.filter { $0.speaker == .me }) { line in
                             Text(line.text).tag(Optional(line.id))
                         }
                     }
+                    .privacySensitive()
                     if input.outgoing != nil {
-                        Toggle("I observed that this line was sent", isOn: $input.actualSend)
+                        Toggle("我確認這則訊息已送出", isOn: $input.actualSend)
                     }
-                    Picker("Later reply", selection: selectedReply) {
-                        Text("No reply observed").tag(UUID?.none)
+                    Picker("後續回覆", selection: selectedReply) {
+                        Text("沒有看到後續回覆").tag(UUID?.none)
                         ForEach(source.segment.lines.filter { $0.speaker == .other }) { line in
                             Text(line.text).tag(Optional(line.id))
                         }
                     }
+                    .privacySensitive()
                     if input.outgoing != nil && input.reply != nil {
-                        Toggle("I observed this was a reply to that line", isOn: $input.linkedReply)
+                        Toggle("我確認這則回覆對應上面的訊息", isOn: $input.linkedReply)
                     }
-                    Button("Review this exchange", action: evaluate)
+                    Button("查看溝通結果", action: evaluate)
+                        .accessibilityIdentifier("evaluateOutcome")
                         .disabled(input.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Text("This review is available until it is closed or the Session ends.")
+                } header: {
+                    Text("你看到的對話")
+                } footer: {
+                    Text("關閉畫面或結束整理對話後，這份回顧就會清除。")
                 }
 
                 if let record {
-                    Section("Confirmed outcome") {
-                        LabeledContent("Goal", value: record.goal)
+                    Section("已確認的結果") {
                         Text(label(for: record.outcome))
-                        Text("The observed reply does not explain why the outcome occurred.")
+                            .font(.headline)
+                        LabeledContent("原本的目標", value: record.goal)
+                            .privacySensitive()
+                        Text("這份結果只反映你觀察到的回覆。")
+                            .foregroundStyle(.secondary)
                     }
                 } else if let review {
-                    Section("Outcome") {
+                    Section("溝通結果") {
                         switch review {
                         case .unknown:
-                            Text("Outcome unknown. A matching sent line and later reply are required.")
+                            Text("目前無法判定。需要確認已送出的訊息和對應的後續回覆。")
+                                .accessibilityIdentifier("outcomeUnknown")
                         case let .needsConfirmation(pending):
-                            Text("How did the observed exchange match your goal?")
-                            ForEach([RelationshipOutcome.GoalOutcome.achieved, .notAchieved, .ambiguous], id: \.self) { result in
-                                Button(label(for: result)) { confirm(pending, as: result) }
-                            }
+                            Text("依你觀察，這次對話有達成原本的目標嗎？")
+                            Button(label(for: .achieved)) { confirm(pending, as: .achieved) }
+                                .accessibilityIdentifier("confirmGoalAchieved")
+                            Button(label(for: .notAchieved)) { confirm(pending, as: .notAchieved) }
+                            Button(label(for: .ambiguous)) { confirm(pending, as: .ambiguous) }
                         }
                     }
                 }
             }
-            .navigationTitle("Review outcome")
+            .navigationTitle("回顧溝通結果")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
             .onChange(of: input) {
                 consent = nil
@@ -132,11 +145,11 @@ struct OutcomeReviewView: View {
         )
     }
 
-    private func label(for outcome: RelationshipOutcome.GoalOutcome) -> String {
+    private func label(for outcome: RelationshipOutcome.GoalOutcome) -> LocalizedStringKey {
         switch outcome {
-        case .achieved: "Goal achieved"
-        case .notAchieved: "Goal not achieved"
-        case .ambiguous: "Ambiguous"
+        case .achieved: "達成目標"
+        case .notAchieved: "未達成目標"
+        case .ambiguous: "還不確定"
         }
     }
 }

@@ -1,4 +1,4 @@
-# Native iOS spike
+# ReplyKit for iOS
 
 U02 includes a SwiftUI app, a UIKit keyboard extension, and a manual context store. It stages explicitly entered text for at most five minutes. The keyboard runs with Full Access off and does basic local input. If you need to transfer staged text, copy it from the app and confirm the destination yourself. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
 
@@ -19,9 +19,9 @@ xcrun simctl install "$simulator" DerivedData/Build/Products/Debug-iphonesimulat
 xcrun simctl launch "$simulator" local.communication.spike
 ```
 
-1. Type a synthetic phrase into **Context to stage**. Tap **Stage context**, then **Copy staged text**. Paste into **Practice message** to verify the explicit copy.
-2. Enable **Communication Spike** under **Settings → General → Keyboard → Keyboards**. In the practice field, use the globe to select the extension. If the software keyboard is hidden, use Simulator’s **I/O → Keyboard → Toggle Software Keyboard**.
-3. Type a letter, add a space, delete it, then switch back using the globe. Tap **Revoke staged context** and confirm further copy is disabled.
+1. Type a synthetic phrase into **貼入對話**. Tap **確認這段對話**, then **複製已確認的原文**. Open the help button and paste into **在這裡練習輸入** to verify the explicit copy.
+2. Enable **ReplyKit** under **Settings → General → Keyboard → Keyboards**. In the practice field in **使用指南**, use the globe to select the extension. If the software keyboard is hidden, use Simulator’s **I/O → Keyboard → Toggle Software Keyboard**.
+3. Type a letter, add a space, delete it, then switch back using the globe. Return to the workspace, tap **撤銷暫存** and confirm further copy is disabled.
 
 ## Automated Simulator UI replay
 
@@ -31,7 +31,7 @@ From the repository root, run the XCUITests on a fresh iPhone 17 simulator with 
 apps/ios/Tests/SimulatorUITests/run.sh
 ```
 
-The runner builds the app and its actual keyboard extension, installs the separate Synthetic Chat fixture, and exercises the copy-only flow and third-party keyboard. It prints test counts and removes its temporary simulator and result bundle. Use the Xcode Simulator tests for UI regressions and the Debug **Local reply** row to check that timing is displayed. Device performance requires physical measurement.
+The runner builds the app and its actual keyboard extension, installs the separate Synthetic Chat fixture, and exercises the copy-only flow and third-party keyboard. It prints test counts and removes its temporary simulator and result bundle. Use the Xcode Simulator tests for UI regressions and the Debug **本機建議耗時** row to check that timing is displayed. Device performance requires physical measurement.
 
 ## Cross-app simulator verification
 
@@ -49,7 +49,7 @@ xcrun simctl install "$simulator" "$host_app"
 xcrun simctl launch "$simulator" local.communication.synthetic-host
 ```
 
-Terminate `local.communication.spike` with `xcrun simctl terminate` if it is running. Tap **Synthetic composer**, choose the Communication Spike keyboard with Full Access off, type a letter and space, delete the space, then switch back with the globe. The letter should remain in the separate host's draft.
+Terminate `local.communication.spike` with `xcrun simctl terminate` if it is running. Tap **Synthetic composer**, choose the ReplyKit keyboard with Full Access off, type a letter and space, delete the space, then switch back with the globe. The letter should remain in the separate host's draft.
 
 A physical test requires a signing team with provisioning for both bundle identifiers and their shared App Group. Use only authorized test hardware and a synthetic host conversation. The project targets iOS 17 at build time. The simulator verification targets iOS 26.5.
 
@@ -61,22 +61,22 @@ Run `swift test --package-path apps/ios` from the repository root. The held-out 
 
 ## Offline actions and explicit copy
 
-Stage a synthetic phrase with a question mark in the app, then open **Synthetic Chat** and select the Communication Spike keyboard. **Reply**, **Understand**, and **Review** show deterministic mock previews from that staged revision. Each preview identifies the action to choose in **Offline suggestions** in the containing app. There, choose the same action and tap **Copy suggestion**. The pasteboard item is local and expires with the staged revision. Check the unverified destination before pasting.
+Stage a synthetic phrase with a question mark in ReplyKit, then open **Synthetic Chat** and select the ReplyKit keyboard. **Reply**, **Understand**, and **Review** show deterministic previews from that staged revision. The matching app actions are **擬回覆**, **理解對話**, and **檢查草稿** in **回覆工作台**. The pasteboard item is local and expires with the staged revision. Check the recipient before pasting.
 
 **Cancel** or a change to the host draft or selection clears the keyboard preview. When the app revokes, replaces, or expires the staged snapshot, a pending suggestion cannot be copied, even if the text of the replacement matches. Close and reopen the keyboard to test the host lifecycle. The ordinary keys remain available without context or Full Access. The mock reads only explicitly staged input.
 
-The app's **Reply** result shows two strategies with their tradeoffs. **Copy suggestion** copies the first reply, and **Copy alternative** copies the second. The local request uses the staged text as one message with an unknown speaker and recipient.
+The app's **擬回覆** action shows two strategies with their tradeoffs. Select a card, then tap **複製選中的回覆**. The local request uses the staged text as one message with an unknown speaker and recipient. Typing a different fragment disables suggestions and copying until you confirm it or clear the draft.
 
-On a Debug iPhone build, stage a synthetic question and tap **Reply** in **Offline suggestions**. Record the **Local reply** duration shown below the result for each successful replay. The sample measures the App Group read, context validation and mock result preparation. It excludes switching apps, drawing the result and using the clipboard.
+On a Debug iPhone build, stage a synthetic question and tap **擬回覆** in **回覆工作台**. Record the **本機建議耗時** duration for each successful replay. The sample measures the App Group read, context validation and local result preparation. It excludes switching apps, drawing the result and using the clipboard.
 
 ## Local memory and Session
 
-**Local memory** lets you create or open a local conversation by its ID. Explicitly enable memory for that conversation before entering a preference and its evidence. You can edit a preference, delete its evidence and dependent preference, or turn memory off and delete it for the active conversation. Memory expires after seven days and is stored only in the app's private encrypted database. The keyboard continues to use the separate transient staging area.
+**本機記憶** lets you create or open a local conversation by its ID. Explicitly enable memory for that conversation before entering a preference and its evidence. You can edit a preference, delete its evidence and dependent preference, or turn memory off and delete it for the active conversation. Memory expires after seven days and is stored only in the app's private encrypted database. The keyboard continues to use the separate transient staging area.
 
-**Delete all local memory** asks for confirmation, then removes the private store and its Keychain item. Use it if the encrypted store cannot be opened or to clear memory for every conversation. Enabling memory again requires new consent.
+**刪除所有本機記憶** asks for confirmation, then removes the private store and its Keychain item. Use it if the encrypted store cannot be opened or to clear memory for every conversation. Enabling memory again requires new consent.
 
-**Local session** keeps manually selected lines in memory for up to five minutes. New segments stay separate until you confirm and match an older or newer overlap. Tap a line to correct its text or speaker. Stopping the session discards it.
+**對話整理** keeps manually selected lines in memory for up to five minutes. New segments stay separate until you confirm and match an older or newer overlap. Tap a line to correct its text or speaker. Stopping the session discards it.
 
 ## Release bundle verification
 
-Run `apps/ios/Tests/check-release-bundle.sh` from the repository root for the unsigned Simulator package. To check the unsigned iPhoneOS package, export the approved public HTTPS address as `COMMUNICATION_PRIVACY_POLICY_URL` and run `apps/ios/Tests/check-release-bundle.sh --app-store`. The app shows **Privacy policy** when built with a valid address. Use the same approved URL in App Store Connect and the signed candidate.
+Run `apps/ios/Tests/check-release-bundle.sh` from the repository root for the unsigned Simulator package. To check the unsigned iPhoneOS package, export the approved public HTTPS address as `COMMUNICATION_PRIVACY_POLICY_URL` and run `apps/ios/Tests/check-release-bundle.sh --app-store`. The app shows **隱私權政策** when built with a valid address. Use the same approved URL in App Store Connect and the signed candidate.

@@ -109,6 +109,32 @@ final class OfflineAssistanceTests: XCTestCase {
         XCTAssertFalse(alternate.tradeoff.isEmpty)
     }
 
+    func testTraditionalChineseSuggestionsRemainBoundToTheirSnapshot() throws {
+        let snapshot = ManualSnapshot(text: "明天下午三點可以嗎？", createdAt: now)
+        let language = OfflineResponseLanguage.forReply(to: snapshot.text)
+        XCTAssertEqual(language, .traditionalChinese)
+        XCTAssertEqual(OfflineResponseLanguage.forReply(to: fixture), .english)
+        XCTAssertEqual(OfflineResponseLanguage.forReply(to: "明日は会えますか？"), .english)
+        var assistance = OfflineAssistance()
+        assistance.request(.reply, snapshot: snapshot, at: now, language: language)
+        let reply = try XCTUnwrap(assistance.copy(snapshot: snapshot, at: now))
+        XCTAssertEqual(reply.text, "我先確認一下，再回覆你。")
+        XCTAssertNil(assistance.copy(snapshot: snapshot, at: snapshot.expiresAt))
+
+        assistance.request(.understand, snapshot: snapshot, at: now, language: .traditionalChinese)
+        XCTAssertEqual(assistance.copy(snapshot: snapshot, at: now)?.text, "選取的文字裡有問號。 說話者的意圖仍不確定。")
+
+        assistance.request(.review, snapshot: snapshot, at: now, language: .traditionalChinese)
+        XCTAssertTrue(try XCTUnwrap(assistance.copy(snapshot: snapshot, at: now)).text.contains("確認人名"))
+
+        let english = ManualSnapshot(text: fixture, createdAt: now)
+        assistance.request(.reply, snapshot: english, at: now, language: .traditionalChinese, replyLanguage: .english)
+        let localizedEnglish = try XCTUnwrap(assistance.copy(snapshot: english, at: now))
+        guard case let .reply(primary, _) = localizedEnglish.answer else { return XCTFail("Expected a reply") }
+        XCTAssertEqual(primary.strategy, "先回覆收到")
+        XCTAssertEqual(primary.text, "Let me check and get back to you.")
+    }
+
     func testCancelRemovesCopyEligibilityUntilExplicitNewRequest() {
         let snapshot = ManualSnapshot(text: fixture, createdAt: now)
         var assistance = OfflineAssistance()

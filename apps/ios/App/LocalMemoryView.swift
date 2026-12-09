@@ -2,7 +2,7 @@ import SwiftUI
 
 struct LocalMemoryView: View {
     private enum Field: Hashable {
-        case value, evidence
+        case conversation, value, evidence
     }
 
     @AppStorage("localMemoryOwner") private var ownerID = ""
@@ -26,14 +26,18 @@ struct LocalMemoryView: View {
 
     var body: some View {
         Form {
-            Section("Conversation") {
-                Button("New local conversation") { select(UUID()) }
-                TextField("Existing conversation ID", text: $requestedID)
+            Section("選擇對話") {
+                Button("新增本機對話") { select(UUID()) }
+                    .accessibilityIdentifier("newLocalConversation")
+                TextField("輸入現有對話代碼", text: $requestedID)
+                    .focused($editingField, equals: .conversation)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button("Open local conversation") {
+                    .accessibilityIdentifier("requestedConversationID")
+                Button("開啟本機對話") {
                     if let id = UUID(uuidString: requestedID) { select(id) }
                 }
+                .accessibilityIdentifier("openLocalConversation")
                 .disabled(UUID(uuidString: requestedID) == nil)
 
                 if scope != nil {
@@ -42,48 +46,60 @@ struct LocalMemoryView: View {
             }
 
             if scope != nil {
-                Section("Local memory") {
-                    if unavailable { Text("Local memory is unavailable. Try again.") }
+                Section {
+                    if unavailable { Text("暫時無法讀取本機記憶，請再試一次。") }
                     if let consent {
-                        LabeledContent("Expires", value: consent.expiresAt.formatted())
-                        Button("Turn off and delete memory", role: .destructive) {
+                        LabeledContent("到期時間", value: consent.expiresAt.formatted())
+                        Button("關閉並刪除這段對話的記憶", role: .destructive) {
                             change { store, consent in try store.revoke(consent) }
                             clearEditor()
                         }
+                        .accessibilityIdentifier("revokeLocalMemory")
                     } else if !unavailable {
-                        Text("Local memory is off.")
-                        Button("Enable local memory", action: enable)
-                        Text("Stores preferences you enter here on this device for up to seven days.")
+                        Text("這段對話的記憶已關閉。")
+                            .accessibilityIdentifier("localMemoryDisabled")
+                        Button("開啟本機記憶", action: enable)
+                            .accessibilityIdentifier("enableLocalMemory")
                     }
+                } header: {
+                    Text("記憶設定")
+                } footer: {
+                    Text("你輸入的偏好會留在這部裝置，最多保存 7 天。")
                 }
             }
 
             if consent != nil {
-                Section(editingID == nil ? "New preference" : "Edit preference") {
-                    TextField("Preference", text: $value)
+                Section(editingID == nil ? "新增偏好" : "編輯偏好") {
+                    TextField("偏好，例如回覆簡短一點", text: $value)
                         .focused($editingField, equals: .value)
                         .accessibilityIdentifier("preferenceValue")
                     if editingID == nil {
-                        TextField("Evidence", text: $evidence)
+                        TextField("為什麼要記住這項偏好？", text: $evidence)
                             .focused($editingField, equals: .evidence)
                             .accessibilityIdentifier("preferenceEvidence")
                     }
-                    Button("Save preference", action: save)
+                    Button("儲存偏好", action: save)
+                        .accessibilityIdentifier("savePreference")
                         .disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                   (editingID == nil && evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    if editingID != nil { Button("Cancel edit", action: clearEditor) }
+                    if editingID != nil { Button("取消編輯", action: clearEditor) }
                 }
 
                 if !preferences.isEmpty {
-                    Section("Saved preferences") {
+                    Section("已儲存的偏好") {
                         ForEach(preferences, id: \.id) { preference in
-                            Text(preference.value)
-                            Text(preference.evidenceNote).foregroundStyle(.secondary)
-                            Button("Edit preference") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(preference.value).font(.headline)
+                                Text(preference.evidenceNote)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .privacySensitive()
+                            Button("編輯這項偏好") {
                                 editingID = preference.id
                                 value = preference.value
                             }
-                            Button("Delete evidence and preference", role: .destructive) {
+                            Button("刪除這項偏好及理由", role: .destructive) {
                                 change { store, consent in try store.deleteEvidence(preference.evidenceID, for: consent) }
                                 clearEditor()
                             }
@@ -92,18 +108,22 @@ struct LocalMemoryView: View {
                 }
             }
 
-            Section {
-                Button("Delete all local memory", role: .destructive) { showingResetConfirmation = true }
+            Section("裝置上的資料") {
+                Button("刪除所有本機記憶", role: .destructive) { showingResetConfirmation = true }
                     .accessibilityIdentifier("resetLocalMemory")
-                if resetFailed { Text("Local memory reset did not finish. Try again.") }
+                if resetFailed {
+                    Text("未能刪除所有本機記憶，請再試一次。")
+                        .accessibilityIdentifier("localMemoryResetFailed")
+                }
             }
         }
-        .navigationTitle("Local memory")
-        .alert("Delete all local memory?", isPresented: $showingResetConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete all memory", role: .destructive, action: reset)
+        .navigationTitle("本機記憶")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("刪除所有本機記憶？", isPresented: $showingResetConfirmation) {
+            Button("取消", role: .cancel) {}
+            Button("刪除所有記憶", role: .destructive, action: reset)
         } message: {
-            Text("This deletes saved preferences and evidence for every local conversation.")
+            Text("這會清除所有本機對話的偏好及理由。")
         }
         .onChange(of: scenePhase, initial: true) {
             if scenePhase == .active {

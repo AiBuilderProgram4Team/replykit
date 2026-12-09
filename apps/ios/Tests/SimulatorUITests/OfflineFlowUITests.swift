@@ -6,6 +6,53 @@ final class OfflineFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testReplyKitHomeExplainsTheFirstReply() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let title = app.staticTexts["workspaceTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "The first screen should identify ReplyKit.")
+        XCTAssertEqual(title.label, "ReplyKit")
+        let stage = app.buttons["stageContext"]
+        scrollTo(stage, in: app, upwards: true)
+        XCTAssertEqual(stage.label, "確認這段對話")
+        XCTAssertFalse(stage.isEnabled)
+
+        app.buttons["workspaceHelp"].tap()
+        XCTAssertTrue(app.staticTexts["workspaceHelpTitle"].waitForExistence(timeout: 5))
+        app.buttons["closeWorkspaceHelp"].tap()
+        XCTAssertTrue(title.exists)
+    }
+
+    func testUnconfirmedDraftCannotUseAnEarlierConversation() {
+        let app = XCUIApplication()
+        app.launch()
+        stageContext(in: app)
+        let reply = app.buttons["suggestionReply"]
+        scrollTo(reply, in: app, upwards: true)
+        XCTAssertTrue(reply.isEnabled)
+        reply.tap()
+        XCTAssertTrue(app.buttons["primaryReply"].exists)
+
+        let input = app.textViews["contextInput"]
+        scrollTo(input, in: app, upwards: false)
+        input.tap()
+        input.typeText("New synthetic statement")
+        XCTAssertFalse(app.buttons["primaryReply"].exists)
+        XCTAssertFalse(reply.isEnabled)
+        XCTAssertFalse(app.buttons["copyStagedText"].isEnabled)
+
+        let stage = app.buttons["stageContext"]
+        scrollTo(stage, in: app, upwards: true)
+        stage.tap()
+        scrollTo(reply, in: app, upwards: true)
+        XCTAssertTrue(reply.isEnabled)
+        reply.tap()
+        let primary = app.buttons["primaryReply"]
+        scrollTo(primary, in: app, upwards: true)
+        XCTAssertTrue(primary.label.contains("Thanks for the update."))
+    }
+
     func testLocalMemoryRequiresOptInAndRevocationPersists() {
         let app = XCUIApplication()
         app.launch()
@@ -13,10 +60,10 @@ final class OfflineFlowUITests: XCTestCase {
         let memory = app.buttons["localMemory"].firstMatch
         scrollTo(memory, in: app, upwards: true)
         memory.tap()
-        app.buttons["New local conversation"].tap()
-        XCTAssertTrue(app.staticTexts["Local memory is off."].exists)
+        app.buttons["newLocalConversation"].tap()
+        XCTAssertTrue(app.staticTexts["localMemoryDisabled"].exists)
         XCTAssertFalse(app.textFields["preferenceValue"].exists)
-        app.buttons["Enable local memory"].tap()
+        app.buttons["enableLocalMemory"].tap()
 
         let value = app.textFields["preferenceValue"]
         scrollTo(value, in: app, upwards: true)
@@ -25,7 +72,7 @@ final class OfflineFlowUITests: XCTestCase {
         let evidence = app.textFields["preferenceEvidence"]
         evidence.tap()
         evidence.typeText("SYNTHETIC manual choice")
-        let save = app.buttons["Save preference"]
+        let save = app.buttons["savePreference"]
         scrollTo(save, in: app, upwards: true)
         save.tap()
         let saved = app.staticTexts["SYNTHETIC brief replies"]
@@ -42,10 +89,10 @@ final class OfflineFlowUITests: XCTestCase {
         scrollTo(savedEvidence, in: app, upwards: true)
         XCTAssertTrue(savedEvidence.exists)
 
-        let revoke = app.buttons["Turn off and delete memory"]
+        let revoke = app.buttons["revokeLocalMemory"]
         scrollTo(revoke, in: app, upwards: false)
         revoke.tap()
-        XCTAssertTrue(app.staticTexts["Local memory is off."].exists)
+        XCTAssertTrue(app.staticTexts["localMemoryDisabled"].exists)
         XCTAssertFalse(saved.exists)
     }
 
@@ -55,10 +102,11 @@ final class OfflineFlowUITests: XCTestCase {
         let session = app.buttons["localSession"].firstMatch
         scrollTo(session, in: app, upwards: true)
         session.tap()
-        app.buttons["Start local session"].tap()
+        let start = app.buttons["startLocalSession"]
+        start.tap()
 
         let input = app.descendants(matching: .any)["sessionInput"].firstMatch
-        let add = app.buttons["Add separate segment"]
+        let add = app.buttons["addSessionSegment"]
         for _ in 0..<2 {
             input.tap()
             input.typeText("SYNTHETIC repeated line")
@@ -67,8 +115,8 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
         XCTAssertTrue(app.staticTexts["sessionSegment1"].exists)
 
-        app.buttons["Stop and discard session"].tap()
-        XCTAssertTrue(app.buttons["Start local session"].exists)
+        app.buttons["stopLocalSession"].tap()
+        XCTAssertTrue(start.exists)
         XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
     }
@@ -80,11 +128,11 @@ final class OfflineFlowUITests: XCTestCase {
         let memory = app.buttons["localMemory"].firstMatch
         scrollTo(memory, in: app, upwards: true)
         memory.tap()
-        app.buttons["New local conversation"].tap()
+        app.buttons["newLocalConversation"].tap()
         let selectedID = app.staticTexts.containing(NSPredicate(format: "label MATCHES %@", "[0-9A-F-]{36}")).firstMatch
         XCTAssertTrue(selectedID.exists)
         let originalID = selectedID.label
-        app.buttons["Enable local memory"].tap()
+        app.buttons["enableLocalMemory"].tap()
 
         let value = app.textFields["preferenceValue"]
         scrollTo(value, in: app, upwards: true)
@@ -93,7 +141,7 @@ final class OfflineFlowUITests: XCTestCase {
         let evidence = app.textFields["preferenceEvidence"]
         evidence.tap()
         evidence.typeText("SYNTHETIC reset evidence")
-        let save = app.buttons["Save preference"]
+        let save = app.buttons["savePreference"]
         scrollTo(save, in: app, upwards: true)
         save.tap()
         let saved = app.staticTexts["SYNTHETIC reset preference"]
@@ -102,29 +150,31 @@ final class OfflineFlowUITests: XCTestCase {
         let reset = app.buttons["resetLocalMemory"]
         scrollTo(reset, in: app, upwards: true)
         reset.tap()
-        let confirmation = app.alerts["Delete all local memory?"]
+        let confirmation = app.alerts["刪除所有本機記憶？"]
         XCTAssertTrue(confirmation.exists)
-        confirmation.buttons["Cancel"].tap()
+        confirmation.buttons["取消"].tap()
         XCTAssertTrue(saved.exists)
 
         reset.tap()
-        confirmation.buttons["Delete all memory"].tap()
+        confirmation.buttons["刪除所有記憶"].tap()
         XCTAssertFalse(selectedID.exists)
         XCTAssertFalse(value.exists)
         XCTAssertFalse(saved.exists)
 
         scrollTo(reset, in: app, upwards: true)
         reset.tap()
-        confirmation.buttons["Delete all memory"].tap()
-        XCTAssertFalse(app.staticTexts["Local memory reset did not finish. Try again."].exists)
+        confirmation.buttons["刪除所有記憶"].tap()
+        XCTAssertFalse(app.staticTexts["localMemoryResetFailed"].exists)
 
-        let requested = app.textFields["Existing conversation ID"]
+        let requested = app.textFields["requestedConversationID"]
         scrollTo(requested, in: app, upwards: false)
         requested.tap()
         requested.typeText(originalID)
-        app.buttons["Open local conversation"].tap()
-        XCTAssertTrue(app.staticTexts["Local memory is off."].exists)
-        app.buttons["Enable local memory"].tap()
+        app.buttons["openLocalConversation"].tap()
+        XCTAssertTrue(app.staticTexts["localMemoryDisabled"].exists)
+        let enable = app.buttons["enableLocalMemory"]
+        scrollTo(enable, in: app, upwards: true)
+        tapVisible(enable, in: app)
         scrollTo(value, in: app, upwards: true)
         XCTAssertFalse(saved.exists)
         XCTAssertFalse(app.staticTexts["SYNTHETIC reset evidence"].exists)
@@ -137,35 +187,35 @@ final class OfflineFlowUITests: XCTestCase {
         let memory = app.buttons["localMemory"].firstMatch
         scrollTo(memory, in: app, upwards: true)
         memory.tap()
-        app.buttons["New local conversation"].tap()
+        app.buttons["newLocalConversation"].tap()
         app.navigationBars.buttons.firstMatch.tap()
 
         let session = app.buttons["localSession"].firstMatch
         scrollTo(session, in: app, upwards: true)
         session.tap()
-        let start = app.buttons["Start session for selected conversation"]
+        let start = app.buttons["startScopedSession"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         start.tap()
         let input = app.descendants(matching: .any)["sessionInput"].firstMatch
         input.tap()
         input.typeText("SYNTHETIC selected line")
-        app.buttons["Add separate segment"].tap()
+        app.buttons["addSessionSegment"].tap()
 
-        let review = app.buttons["Review outcome"]
+        let review = app.buttons["reviewSessionOutcome"]
         scrollTo(review, in: app, upwards: true)
         review.tap()
-        let goal = app.textFields["Original goal"]
+        let goal = app.textFields["outcomeGoal"]
         XCTAssertTrue(goal.waitForExistence(timeout: 5))
         goal.tap()
         goal.typeText("SYNTHETIC confirm practice time")
 
-        let evaluate = app.buttons["Review this exchange"]
+        let evaluate = app.buttons["evaluateOutcome"]
         scrollTo(evaluate, in: app, upwards: true)
         evaluate.tap()
-        let unknown = app.staticTexts["Outcome unknown. A matching sent line and later reply are required."]
+        let unknown = app.staticTexts["outcomeUnknown"]
         scrollTo(unknown, in: app, upwards: true)
         XCTAssertTrue(unknown.exists)
-        XCTAssertFalse(app.buttons["Goal achieved"].exists)
+        XCTAssertFalse(app.buttons["confirmGoalAchieved"].exists)
     }
 
     func testOfflineReplyRequiresExplicitCopyAndRevocationStopsAssistance() {
@@ -174,23 +224,41 @@ final class OfflineFlowUITests: XCTestCase {
 
         stageContext(in: app)
 
-        let reply = app.buttons["Reply"]
+        let reply = app.buttons["suggestionReply"]
         scrollTo(reply, in: app, upwards: true)
         XCTAssertTrue(reply.isEnabled)
         reply.tap()
-        let copy = app.buttons["Copy suggestion"]
-        scrollTo(copy, in: app, upwards: true)
-        XCTAssertTrue(app.staticTexts["Acknowledge first"].exists)
-        XCTAssertTrue(app.staticTexts["Keeps the reply brief. Details can wait for a follow-up."].exists)
-        copy.tap()
-        let alternate = app.buttons["Copy alternative"]
+
+        let primary = app.buttons["primaryReply"]
+        scrollTo(primary, in: app, upwards: true)
+        XCTAssertTrue(primary.isEnabled)
+        XCTAssertTrue(primary.label.contains("先回覆收到") || primary.staticTexts["先回覆收到"].exists)
+        XCTAssertTrue(primary.label.contains("先簡短回覆，細節可以留到下一則訊息。")
+                      || primary.staticTexts["先簡短回覆，細節可以留到下一則訊息。"].exists)
+        let alternate = app.buttons["alternateReply"]
         scrollTo(alternate, in: app, upwards: true)
-        XCTAssertTrue(app.staticTexts["Clarify next steps"].exists)
-        XCTAssertTrue(app.staticTexts["Clarifies expectations and adds another turn."].exists)
         XCTAssertTrue(alternate.isEnabled)
+        XCTAssertTrue(alternate.label.contains("釐清下一步") || alternate.staticTexts["釐清下一步"].exists)
+        XCTAssertTrue(alternate.label.contains("把需要確認的事問清楚，但會多一輪對話。")
+                      || alternate.staticTexts["把需要確認的事問清楚，但會多一輪對話。"].exists)
+
+        let copy = app.buttons["copySuggestion"]
+        scrollTo(copy, in: app, upwards: true)
+        XCTAssertFalse(copy.isEnabled)
+
+        scrollTo(alternate, in: app, upwards: false)
+        alternate.tap()
+        scrollTo(copy, in: app, upwards: true)
+        XCTAssertTrue(copy.isEnabled)
+
+        scrollTo(primary, in: app, upwards: false)
+        primary.tap()
+        scrollTo(copy, in: app, upwards: true)
+        XCTAssertTrue(copy.isEnabled)
+        copy.tap()
         let timing = app.staticTexts["localReplyDuration"]
         scrollTo(timing, in: app, upwards: true)
-        XCTAssertTrue(timing.label.hasPrefix("Local reply "))
+        XCTAssertTrue(timing.label.hasPrefix("本機建議耗時 "))
 
         let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
         host.launch()
@@ -212,10 +280,11 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Let me check and get back to you.")
 
         app.activate()
-        let revoke = app.buttons["Revoke staged context"]
+        let revoke = app.buttons["revokeContext"]
+        app.swipeDown()
         scrollTo(revoke, in: app, upwards: false)
-        revoke.tap()
-        XCTAssertTrue(app.staticTexts["Staged context revoked."].exists)
+        tapVisible(revoke, in: app)
+        XCTAssertEqual(app.staticTexts["contextStatus"].label, "已撤銷這段對話。")
 
         scrollTo(reply, in: app, upwards: true)
         XCTAssertFalse(reply.isEnabled)
@@ -235,12 +304,12 @@ final class OfflineFlowUITests: XCTestCase {
             row.tap()
         }
         settings.buttons["KEYBOARDS"].firstMatch.tap()
-        let installed = settings.staticTexts["Communication Spike"].firstMatch
+        let installed = settings.staticTexts["ReplyKit"].firstMatch
         if !installed.exists {
             settings.descendants(matching: .any)
                 .matching(NSPredicate(format: "label BEGINSWITH %@", "Add New Keyboard"))
                 .firstMatch.tap()
-            let keyboard = settings.staticTexts["Communication Spike"].firstMatch
+            let keyboard = settings.staticTexts["ReplyKit"].firstMatch
             scrollTo(keyboard, in: settings, upwards: true)
             keyboard.tap()
             XCTAssertTrue(installed.waitForExistence(timeout: 5))
@@ -256,7 +325,7 @@ final class OfflineFlowUITests: XCTestCase {
             let globe = host.buttons.matching(NSPredicate(format: "label IN %@", ["Next keyboard", "Switch Keyboard", "Switch keyboard"])).firstMatch
             XCTAssertTrue(globe.waitForExistence(timeout: 5))
             globe.press(forDuration: 1)
-            host.descendants(matching: .any)["Communication Spike"].firstMatch.tap()
+            host.descendants(matching: .any)["ReplyKit"].firstMatch.tap()
         }
 
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
@@ -274,10 +343,11 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Synthetic composer")
 
         app.activate()
-        let revoke = app.buttons["Revoke staged context"]
+        let revoke = app.buttons["revokeContext"]
+        app.swipeDown()
         scrollTo(revoke, in: app, upwards: false)
-        revoke.tap()
-        XCTAssertTrue(app.staticTexts["Staged context revoked."].exists)
+        tapVisible(revoke, in: app)
+        XCTAssertEqual(app.staticTexts["contextStatus"].label, "已撤銷這段對話。")
 
         host.activate()
         composer.tap()
@@ -288,12 +358,14 @@ final class OfflineFlowUITests: XCTestCase {
     }
 
     private func stageContext(in app: XCUIApplication) {
-        let input = app.textViews["Context to stage"]
+        let input = app.textViews["contextInput"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.tap()
         input.typeText("SYNTHETIC: 3 PM?")
-        app.buttons["Stage context"].tap()
-        XCTAssertTrue(app.staticTexts["Staged for up to five minutes."].exists)
+        let stage = app.buttons["stageContext"]
+        scrollTo(stage, in: app, upwards: true)
+        stage.tap()
+        XCTAssertEqual(app.staticTexts["contextStatus"].label, "對話已就緒，最多保留 5 分鐘。")
     }
 
     private func scrollTo(_ element: XCUIElement, in app: XCUIApplication, upwards: Bool) {
@@ -306,5 +378,14 @@ final class OfflineFlowUITests: XCTestCase {
             }
         }
         XCTAssertTrue(element.isHittable)
+    }
+
+    private func tapVisible(_ element: XCUIElement, in app: XCUIApplication) {
+        let viewport = app.frame
+        let visible = element.frame.intersection(viewport)
+        XCTAssertFalse(visible.isEmpty)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: visible.midX - viewport.minX, dy: visible.midY - viewport.minY))
+            .tap()
     }
 }

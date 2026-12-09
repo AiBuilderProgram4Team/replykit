@@ -2,9 +2,9 @@ import SwiftUI
 
 struct LocalSessionView: View {
     private enum Overlap: String, CaseIterable, Identifiable {
-        case separate = "Keep separate"
-        case newer = "Newer lines"
-        case older = "Older lines"
+        case separate = "另存一段"
+        case newer = "接在後面"
+        case older = "接在前面"
 
         var id: Self { self }
     }
@@ -37,24 +37,26 @@ struct LocalSessionView: View {
     var body: some View {
         Form {
             if let current, let session {
-                Section("Manual collection") {
-                    LabeledContent("Expires", value: session.expiresAt.formatted(date: .omitted, time: .standard))
+                Section("整理對話") {
+                    LabeledContent("到期時間", value: session.expiresAt.formatted(date: .omitted, time: .standard))
                     if let sessionScope {
-                        LabeledContent("Conversation", value: sessionScope.conversationID.uuidString)
+                        LabeledContent("對話代碼", value: sessionScope.conversationID.uuidString)
                     }
-                    TextField("One message per line", text: $input, axis: .vertical)
+                    TextField("貼上對話，每行一則訊息", text: $input, axis: .vertical)
                         .accessibilityIdentifier("sessionInput")
                     if !current.segments.isEmpty {
-                        Picker("Overlap with last segment", selection: $overlap) {
+                        Picker("和上一段的重疊方式", selection: $overlap) {
                             ForEach(Overlap.allCases) { Text($0.rawValue).tag($0) }
                         }
                         if overlap != .separate {
-                            Stepper("Matching lines \(overlapCount)", value: $overlapCount, in: 1...max(current.segments.last?.lines.count ?? 1, 1))
+                            Stepper("重疊 \(overlapCount) 行", value: $overlapCount, in: 1...max(current.segments.last?.lines.count ?? 1, 1))
                         }
                     }
-                    Button(overlap == .separate ? "Add separate segment" : "Confirm overlap and add", action: append)
+                    Button(overlap == .separate ? "新增對話段落" : "確認重疊並加入", action: append)
+                        .accessibilityIdentifier("addSessionSegment")
                         .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Stop and discard session", role: .destructive, action: stop)
+                    Button("結束並清除對話內容", role: .destructive, action: stop)
+                        .accessibilityIdentifier("stopLocalSession")
                 }
 
                 ForEach(Array(current.segments.enumerated()), id: \.element.id) { index, segment in
@@ -65,33 +67,43 @@ struct LocalSessionView: View {
                                     correction = Correction(id: line.id, version: current.version, text: line.text, speaker: line.speaker)
                                 }
                             } label: {
-                                LabeledContent(line.speaker.rawValue, value: line.text)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(Self.speakerLabel(line.speaker))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(line.text).foregroundStyle(.primary)
+                                }
                             }
                             .privacySensitive()
                         }
                         if let sessionScope {
-                            Button("Review outcome") {
+                            Button("回顧溝通結果") {
                                 guard refresh(at: Date()), self.current?.version == current.version else { return }
                                 outcomeReview = OutcomeReviewSource(scope: sessionScope, version: current.version,
                                                                     segment: segment, expiresAt: session.expiresAt)
                             }
+                            .accessibilityIdentifier("reviewSessionOutcome")
                         }
                     } header: {
-                        Text("Segment \(index + 1)").accessibilityIdentifier("sessionSegment\(index)")
+                        Text("第 \(index + 1) 段").accessibilityIdentifier("sessionSegment\(index)")
                     }
                 }
             } else {
                 Section {
-                    Text("Add only messages you select. Session text expires in five minutes.")
-                    Button("Start local session") { start() }
+                    Button("開始整理新對話") { start() }
+                        .accessibilityIdentifier("startLocalSession")
                     if let selectedScope {
-                        Button("Start session for selected conversation") { start(for: selectedScope) }
+                        Button("整理目前選取的對話") { start(for: selectedScope) }
+                            .accessibilityIdentifier("startScopedSession")
                     }
+                } footer: {
+                    Text("只貼上你選取的訊息。內容最多在這部裝置保留五分鐘。")
                 }
             }
             if !status.isEmpty { Text(status) }
         }
-        .navigationTitle("Local session")
+        .navigationTitle("對話整理")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: session?.id) {
             while !Task.isCancelled, refresh(at: Date()) {
                 do { try await Task.sleep(for: .seconds(1)) }
@@ -115,6 +127,14 @@ struct LocalSessionView: View {
         }
     }
 
+    private static func speakerLabel(_ speaker: ContextSpeaker) -> LocalizedStringKey {
+        switch speaker {
+        case .unknown: "未指定說話者"
+        case .me: "我"
+        case .other: "對方"
+        }
+    }
+
     private func start(for scope: PreferenceScope? = nil) {
         let now = Date()
         do {
@@ -124,7 +144,7 @@ struct LocalSessionView: View {
             status = ""
             _ = refresh(at: now)
         } catch {
-            status = "Could not start session."
+            status = "無法開始整理對話，請再試一次。"
         }
     }
 
@@ -132,7 +152,7 @@ struct LocalSessionView: View {
         let now = Date()
         guard refresh(at: now), var active = session else { return }
         guard input.utf8.count <= 32_768 else {
-            status = "Use at most 32,768 bytes per segment."
+            status = "每段文字最多可用 32,768 位元組。"
             return
         }
         let source = UUID()
@@ -144,7 +164,7 @@ struct LocalSessionView: View {
             conversationID: active.conversationID, sessionID: active.id, version: active.version, draftVersion: 0,
             observedAt: now, messages: messages, draft: ""
         ) else {
-            status = "Use 1–200 selected lines."
+            status = "每段請保留 1–200 行訊息。"
             return
         }
         let alignment = overlap == .separate ? nil : CaptureSession.ConfirmedOverlap(
@@ -159,9 +179,9 @@ struct LocalSessionView: View {
             overlapCount = 1
             status = ""
         } catch CaptureSession.Failure.invalidOverlap {
-            status = "Those lines did not match. Check the overlap or keep the segment separate."
+            status = "重疊的內容不相符。請確認行數，或另存一段。"
         } catch {
-            status = "Could not add the segment. Check the session expiry and line limits."
+            status = "無法加入這段文字，請確認對話整理是否到期，以及訊息行數是否超過上限。"
         }
     }
 
@@ -174,7 +194,7 @@ struct LocalSessionView: View {
             _ = refresh(at: now)
             status = ""
         } catch {
-            status = "Could not apply that correction. Reopen the line to edit it."
+            status = "未能儲存修改，請重新開啟訊息後再試。"
         }
     }
 
@@ -182,7 +202,7 @@ struct LocalSessionView: View {
         guard var active = session else { return false }
         guard let next = active.view(at: now) else {
             stop()
-            status = "Session ended."
+            status = "對話整理已結束。"
             return false
         }
         if current != next { current = next }
@@ -209,18 +229,19 @@ struct LocalSessionView: View {
         var body: some View {
             NavigationStack {
                 Form {
-                    TextField("Message", text: $correction.text, axis: .vertical)
-                    Picker("Speaker", selection: $correction.speaker) {
-                        Text("Unknown").tag(ContextSpeaker.unknown)
-                        Text("Self").tag(ContextSpeaker.me)
-                        Text("Other").tag(ContextSpeaker.other)
+                    TextField("訊息", text: $correction.text, axis: .vertical)
+                    Picker("說話者", selection: $correction.speaker) {
+                        Text(LocalSessionView.speakerLabel(.unknown)).tag(ContextSpeaker.unknown)
+                        Text(LocalSessionView.speakerLabel(.me)).tag(ContextSpeaker.me)
+                        Text(LocalSessionView.speakerLabel(.other)).tag(ContextSpeaker.other)
                     }
                 }
-                .navigationTitle("Correct line")
+                .navigationTitle("編輯訊息")
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
+                        Button("儲存") {
                             save(correction)
                             dismiss()
                         }
