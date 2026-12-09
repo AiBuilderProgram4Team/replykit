@@ -12,16 +12,23 @@ from evaluations.benchmark_metrics import (
     paired_summary,
 )
 from evaluations.benchmark_protocol import FrozenBenchmark, assign_pairs, load_frozen_benchmark
+from evaluations.openrouter_study import configured_study_key
 
 
 def readiness(benchmark: FrozenBenchmark) -> dict:
+    try:
+        configured_study_key()
+        openrouter_configured = True
+    except (OSError, ValueError):
+        openrouter_configured = False
     return {
         "status": "blocked",
         "freeze": benchmark.digest,
         "inputs": {
             "frozen_cases": dict(sorted(Counter(case.split for case in benchmark.cases).items())),
-            "provider_key_configured": any(os.environ.get(key) for key in ("MODEL_API_KEY", "OPENROUTER_API_KEY")),
-            "decision_key_configured": any(os.environ.get(key) for key in ("DECISION_API_KEY", "OPENROUTER_API_KEY")),
+            "openrouter_study_key_configured": openrouter_configured,
+            "provider_key_configured": openrouter_configured or bool(os.environ.get("MODEL_API_KEY")),
+            "decision_key_configured": openrouter_configured or bool(os.environ.get("DECISION_API_KEY")),
         },
         "missing": [
             "approved_provider_endpoints_and_effective_retention",

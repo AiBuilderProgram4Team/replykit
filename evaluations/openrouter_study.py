@@ -139,6 +139,13 @@ def _read_key_details(key: str) -> dict:
         connection.close()
 
 
+def configured_study_key() -> str:
+    key = os.environ.get("OPENROUTER_STUDY_API_KEY") or _local_key()
+    if not _KEY_FORMAT.fullmatch(key):
+        raise ValueError("invalid study key")
+    return key
+
+
 def _instruction(prompt: GenerationPrompt) -> str:
     language = {"zh-TW": "Traditional Chinese", "en": "English"}[prompt.language]
     base = (
@@ -222,7 +229,7 @@ def main() -> int:
         marker = directory / f"u12-openrouter-study-{args.approval_id}.started"
         if marker.exists():
             raise ValueError("study approval was consumed")
-        key = os.environ.get("OPENROUTER_STUDY_API_KEY") or _local_key()
+        key = configured_study_key()
         ceiling = _key_limit(_read_key_details(key), estimate=Decimal(plan["estimated_ceiling_usd"]), approval=args.max_usd)
         output = _private_path(args.output)
         output.mkdir(mode=0o700)
