@@ -395,6 +395,7 @@ private struct ManualContextView: View {
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("workspaceHelpTitle")
                     guideStep("貼入對話", "把需要參考的片段貼到首頁，再按確認。", icon: "text.bubble")
+                    guideStep("即時擷取尚未開放", "可在首頁貼入對話，或在「對話整理」匯入截圖。", icon: "rectangle.dashed")
                     guideStep("選擇要做的事", "你可以擬回覆、理解對話，或檢查草稿。", icon: "sparkles")
                     guideStep("複製並貼上", "比較兩個回覆，選中一則後複製。貼上前請確認收件對象。", icon: "doc.on.doc")
                     Divider()

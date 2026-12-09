@@ -106,6 +106,22 @@ Feature: Product interfaces and runtime deployment
     Then Live displays its unsupported status
     And the allowed Snapshot or Session mode remains selectable
 
+  @FR-FULL-031
+  Scenario: An interrupted Live session resumes only within its original grant
+    Given the user began a visible five-minute Live session for a confirmed source
+    When the OS interrupts capture and a frame from before the interruption arrives
+    Then the queued frame and pending suggestion are discarded
+    And the session remains paused until the user resumes with the same source and visible indicator
+    And the original five-minute deadline remains in force
+
+  @FR-FULL-031
+  Scenario: Stop, expiry and revocation invalidate all Live work
+    Given a Live session contains temporary OCR context and has a pending inference
+    When the user stops, the deadline passes, or consent is revoked
+    Then capture and inference stop and temporary context is removed
+    And a late result can no longer be applied
+    And reopening the application starts idle
+
   @FR-FULL-032
   Scenario: Concurrent requests respect the remaining budget
     Given a managed account's remaining quota covers exactly one of two equivalent requests

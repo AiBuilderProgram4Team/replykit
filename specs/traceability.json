@@ -202,7 +202,8 @@
   },
   "FR-FULL-031": {
     "unit": "U31",
-    "feature": "specs/features/full_interfaces_runtime.feature"
+    "feature": "specs/features/full_interfaces_runtime.feature",
+    "evidence": "evidence/U31.md"
   },
   "FR-FULL-032": {
     "unit": "U32",

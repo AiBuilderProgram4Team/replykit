@@ -20,6 +20,8 @@ final class OfflineFlowUITests: XCTestCase {
 
         app.buttons["workspaceHelp"].tap()
         XCTAssertTrue(app.staticTexts["workspaceHelpTitle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["即時擷取尚未開放"].exists)
+        XCTAssertTrue(app.staticTexts["可在首頁貼入對話，或在「對話整理」匯入截圖。"].exists)
         app.buttons["closeWorkspaceHelp"].tap()
         XCTAssertTrue(title.exists)
     }
