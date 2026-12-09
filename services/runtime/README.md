@@ -15,3 +15,29 @@ Install the locked environments using the [repository README](../../README.md). 
 For persistent local development, set `COMM_GATEWAY_TOKEN` to a newly generated URL-safe token of at least 32 characters and run `python -m services.runtime.dev_gateway`. The binding is `127.0.0.1:8765`; `COMM_GATEWAY_PORT` overrides only the port. The route is `POST /v1/execute` with JSON and the bearer header. The built-in dev host admits only the `request` object from [the synthetic exchange](../../tests/fixtures/contracts/execute.json) and uses its fixture clock. The shared gateway can be tested with a separately injected trusted lease and mock provider. Each local process admits one request at a time. If a cancelled provider is still cleaning up, new requests receive HTTP 429.
 
 The AnyJev experiment uses a bounded injected transport with the published choice shape. It is separate from the one-call generation route. The launcher uses only offline mocks, denies cloud providers and does not consume upstream API keys. See [provider verification](providers.md) for verified wire shapes, retention policy limits and blocked live checks.
+
+## Simulator model Reply demo
+
+Run `apps/ios/Tests/SimulatorUITests/run-model-demo.sh` for the Debug Simulator replay. The runner starts the loopback fixture server, creates a random bearer and exercises the main app. The server builds the model prompt from the checked-in practice exchange. The app sends a request UUID and receives a preview with a short expiry.
+
+For a separately authorized live replay, verify the effective OpenRouter retention settings and record approval for one synthetic request with a US$0.01 ceiling. The demo host uses `OPENROUTER_API_KEY` from its environment or the local `.env`. Keep the provider key on the Mac. Generate the loopback bearer and start the live launcher in the same shell.
+
+```sh
+export COMM_MODEL_DEMO_TOKEN="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe())')"
+export COMM_MODEL_DEMO_PORT=8765
+.venv/bin/python -m services.runtime.openrouter_demo \
+  --approval-id "$approved_uuid" --confirm-retention &
+model_demo_pid=$!
+```
+
+Set `approved_uuid` to the UUID of the recorded approval. The launcher creates a local attempt marker before dispatch. A timeout, cancellation or upstream error still uses the attempt. The request caps the provider's token rates and output tokens. The launcher checks reported usage and cost before returning the model's reply. The pre-dispatch USD estimate uses the fixed prompt size and capped rates. Provider-level spending locks are a separate account control.
+
+Build and install the app with the Debug Simulator scheme. In the shell with the same loopback token and port, run the following command. Open **Model reply demo**, then tap **Generate practice replies** once.
+
+```sh
+SIMCTL_CHILD_COMM_MODEL_DEMO_TOKEN="$COMM_MODEL_DEMO_TOKEN" \
+SIMCTL_CHILD_COMM_MODEL_DEMO_PORT="$COMM_MODEL_DEMO_PORT" \
+  xcrun simctl launch --terminate-running-process <simulator-udid> local.communication.spike
+```
+
+Stop the demo with `kill "$model_demo_pid"` when the replay ends.

@@ -14,6 +14,9 @@ struct SpikeApp: App {
 private struct ManualContextView: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isStagingText: Bool
+    #if DEBUG && targetEnvironment(simulator)
+    private let modelReplyDemo = ModelReplyDemo(environment: ProcessInfo.processInfo.environment)
+    #endif
     @State private var input = ""
     @State private var practice = ""
     @State private var expiresAt: Date?
@@ -56,6 +59,12 @@ private struct ManualContextView: View {
                         .accessibilityIdentifier("localMemory")
                     NavigationLink("Local session") { LocalSessionView() }
                         .accessibilityIdentifier("localSession")
+                    #if DEBUG && targetEnvironment(simulator)
+                    if let modelReplyDemo {
+                        NavigationLink("Model reply demo") { ModelReplyDemoView(demo: modelReplyDemo) }
+                            .accessibilityIdentifier("modelReplyDemo")
+                    }
+                    #endif
                 }
                 Section("Offline suggestions") {
                     Text("Choose the same action as in the keyboard. The recipient is unverified, so check the destination before pasting.")

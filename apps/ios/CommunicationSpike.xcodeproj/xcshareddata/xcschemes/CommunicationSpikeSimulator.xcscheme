@@ -11,6 +11,9 @@
       <Testables>
          <TestableReference skipped="NO" parallelizable="NO">
             <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="400000000000000000000004" BuildableName="CommunicationSpikeUITests.xctest" BlueprintName="CommunicationSpikeUITests" ReferencedContainer="container:CommunicationSpike.xcodeproj"/>
+            <SkippedTests>
+               <Test Identifier="ModelReplyDemoUITests"/>
+            </SkippedTests>
          </TestableReference>
       </Testables>
    </TestAction>
