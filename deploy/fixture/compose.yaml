@@ -1,0 +1,25 @@
+services:
+  runtime:
+    build:
+      context: ../..
+      dockerfile: deploy/fixture/Dockerfile
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    pids_limit: 32
+    ports:
+      - host_ip: 127.0.0.1
+        target: 8765
+        published: "${REPLYKIT_FIXTURE_PORT:-8765}"
+    secrets:
+      - runtime_bearer
+    healthcheck:
+      test: [CMD, python, -c, "from http.client import HTTPConnection; c = HTTPConnection('127.0.0.1', 8765, timeout=1); c.request('GET', '/healthz'); raise SystemExit(c.getresponse().status != 200)"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+secrets:
+  runtime_bearer:
+    file: "${REPLYKIT_FIXTURE_TOKEN_FILE:?Set an absolute path to a synthetic bearer file}"

@@ -70,8 +70,12 @@ def main() -> None:
             raise ValueError("invalid port")
     except ValueError:
         raise SystemExit("configure a random URL-safe dev token and a valid port") from None
+    serve(app, host="127.0.0.1", port=port)
+
+
+def serve(app: FastAPI, *, host: str, port: int) -> None:
     uvicorn.run(
-        app, host="127.0.0.1", port=port, proxy_headers=False, ws="none",
+        app, host=host, port=port, proxy_headers=False, ws="none",
         access_log=False, log_level="warning", limit_concurrency=16, timeout_keep_alive=2,
     )
 

@@ -215,7 +215,8 @@
   },
   "FR-FULL-034": {
     "unit": "U34",
-    "feature": "specs/features/full_interfaces_runtime.feature"
+    "feature": "specs/features/full_interfaces_runtime.feature",
+    "evidence": "evidence/U34.md"
   },
   "FR-FULL-035": {
     "unit": "U35",

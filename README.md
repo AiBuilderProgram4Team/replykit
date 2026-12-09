@@ -30,6 +30,8 @@ python -m pip install --require-hashes --only-binary=:all: \
 
 `python -m services.runtime.smoke_gateway --limited-fixture` 使用合成資料驗證 Gateway 的帳戶驗證、路由與限額。Local-only、Self-hosted 與 Managed 的分工見 [架構](docs/architecture.md#data--deployment)。
 
+`python -m deploy.fixture.verify` 用 Docker Compose 驗證 Linux 自架版的合成請求、啟動與重建。需要 Docker 引擎。 [自架測試說明](deploy/fixture/README.md)
+
 ## 執行與驗證 iOS
 
 在 Xcode 開啟 [iOS 專案](apps/ios/CommunicationSpike.xcodeproj)，選 `CommunicationSpike` scheme 和 iPhone 模擬器後執行。完整自動驗證預設使用 iPhone 17 與 iOS 26.5。

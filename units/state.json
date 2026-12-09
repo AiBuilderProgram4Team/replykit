@@ -35,7 +35,7 @@
   "U31": {"state": "NOT_STARTED"},
   "U32": {"state": "NOT_STARTED"},
   "U33": {"state": "NOT_STARTED"},
-  "U34": {"state": "NOT_STARTED"},
+  "U34": {"state": "IN_PROGRESS", "reason": "Synthetic Docker fixture passed. Local model integration and state restoration still require validation."},
   "U35": {"state": "NOT_STARTED"},
   "U36": {"state": "NOT_STARTED"},
   "U37": {"state": "NOT_STARTED"},

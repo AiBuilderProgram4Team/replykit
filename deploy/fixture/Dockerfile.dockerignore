@@ -1,0 +1,11 @@
+**
+!engineering/dependency-lock/contracts.txt
+!engineering/dependency-lock/gateway.txt
+!starter/*.py
+!specs/contracts/*.json
+!specs/contracts/openapi.yaml
+!services/runtime/container_fixture.py
+!services/runtime/dev_gateway.py
+!services/runtime/gateway*.py
+!services/runtime/harness.py
+!tests/fixtures/contracts/execute.json
