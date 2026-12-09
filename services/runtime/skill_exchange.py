@@ -183,8 +183,7 @@ class SkillQuarantine:
             existing = self._history[identity]
             if existing.package.pin != pin or existing.parent != revision.parent:
                 raise SkillExchangeRejected("changed contents require a new skill version")
-            if existing.git_commit is not None:
-                revision = existing
+            revision = existing
         active = {**self._selected, pin.name: revision}
         _check_selected(active)
         self._history[identity] = revision

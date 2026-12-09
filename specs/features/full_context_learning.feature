@@ -149,6 +149,14 @@ Feature: Verified context, learning, decision routing, and skills
     And the fork retains provenance, compatible dependencies and a rollback path
 
   @FR-FULL-023
+  Scenario: A moved Git reference keeps the original skill acquisition intact
+    Given a skill quarantined from an exact Git commit with an approved package digest
+    When a tracking reference moves to a different package with the same skill version
+    Then the original approval can only read the pinned commit and package
+    And the changed package cannot replace the staged version
+    And importing identical package bytes again preserves the first acquisition record
+
+  @FR-FULL-023
   Scenario: Sharing and updates fail closed on private data or added permission
     Given a proposed export with private memory or a skill update with broader permissions
     When the export or update is validated

@@ -216,6 +216,42 @@ class GitSkillSourceTests(unittest.TestCase):
         restaged = quarantine.stage_local(self.folder, approved.approval)
         self.assertEqual(restaged.git_commit, approved.commit)
 
+    def test_changed_tracking_ref_cannot_replace_an_approved_git_revision(self):
+        ref = "refs/remotes/origin/main"
+        approved = self.permit()
+        self.git("update-ref", ref, approved.commit)
+        quarantine = SkillQuarantine(self.scope)
+        original = quarantine.stage_git(approved)
+
+        self.make_package(body=b"SYNTHETIC_CHANGED_SAME_VERSION")
+        changed = self.permit()
+        self.git("update-ref", ref, changed.commit)
+        self.assertEqual(self.git("rev-parse", ref), changed.commit)
+        self.assertNotEqual(approved.approval.pin, changed.approval.pin)
+        self.assertEqual(approved.approval.pin.version, changed.approval.pin.version)
+        with patch("subprocess.Popen", side_effect=AssertionError("staging must not resolve refs with Git")):
+            for stale in (replace(approved, commit=ref), replace(approved, commit=changed.commit), changed):
+                with self.assertRaises(SkillExchangeRejected):
+                    quarantine.stage_git(stale)
+            self.assertEqual(quarantine.stage_git(approved), original)
+        self.assertEqual(quarantine.current("safe-reply", scope=self.scope), original)
+
+    def test_reimporting_same_package_preserves_first_source_record(self):
+        approved = self.permit()
+        quarantine = SkillQuarantine(self.scope)
+        local = quarantine.stage_local(self.folder, approved.approval)
+        self.assertIsNone(local.git_commit)
+        self.assertEqual(quarantine.stage_git(approved), local)
+        self.assertEqual(quarantine.current("safe-reply", scope=self.scope), local)
+
+        git_quarantine = SkillQuarantine(self.scope)
+        original = git_quarantine.stage_git(approved)
+        self.git("commit", "--allow-empty", "-qm", "synthetic later commit with identical package")
+        later = replace(approved, commit=self.git("rev-parse", "HEAD"))
+        self.assertNotEqual(approved.commit, later.commit)
+        self.assertEqual(git_quarantine.stage_git(later), original)
+        self.assertEqual(git_quarantine.current("safe-reply", scope=self.scope).git_commit, approved.commit)
+
     def test_git_update_review_and_checkpoint_stay_pinned_after_working_tree_changes(self):
         original = self.permit()
         quarantine = SkillQuarantine(self.scope)
