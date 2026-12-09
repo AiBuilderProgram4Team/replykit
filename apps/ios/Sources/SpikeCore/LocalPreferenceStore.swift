@@ -29,6 +29,21 @@ struct LocalPreference: Encodable, Identifiable {
     let evidenceNote: String
     let evidenceRecordedAt: Date
     let expiresAt: Date
+    fileprivate let revision: SHA256.Digest
+}
+
+struct PreferenceForgetPreview {
+    enum Removal {
+        case preferenceOnly
+        case evidenceAndDependents
+    }
+
+    fileprivate let consent: PreferenceConsent
+    fileprivate let preferenceID: UUID
+    fileprivate let evidenceID: UUID
+    fileprivate let revisions: [UUID: SHA256.Digest]
+
+    var preferenceCount: Int { revisions.count }
 }
 
 struct LocalPreferenceMatch {
@@ -119,6 +134,7 @@ final class LocalPreferenceStore {
         case inactiveConsent
         case missingEvidence
         case missingPreference
+        case stalePreference
         case missingGoal
         case staleGoal
         case unreadable
@@ -265,7 +281,8 @@ final class LocalPreferenceStore {
                 evidenceID: evidence.id,
                 evidenceNote: try openText(evidence.payload, using: binding(evidence, for: consent)),
                 evidenceRecordedAt: evidence.createdAt,
-                expiresAt: preference.expiresAt
+                expiresAt: preference.expiresAt,
+                revision: SHA256.hash(data: preference.payload)
             ))
         }
     }
@@ -304,21 +321,48 @@ final class LocalPreferenceStore {
     func deletePreference(_ id: UUID, for consent: PreferenceConsent) throws {
         try database.transaction {
             guard try storedConsent(for: consent.scope) == consent else { return }
-            let parameters = consent.scope.bindings + [.uuid(id)]
             let source = try database.query(
                 "SELECT evidence_id FROM preference WHERE owner = ? AND conversation = ? AND id = ?",
-                parameters
+                consent.scope.bindings + [.uuid(id)]
             ) { try $0.uuid(at: 0) }.first
             guard let source else { return }
-            try database.execute("DELETE FROM preference WHERE owner = ? AND conversation = ? AND id = ?", parameters)
-            try database.execute(
-                """
-                DELETE FROM evidence WHERE owner = ? AND conversation = ? AND id = ?
-                  AND NOT EXISTS (SELECT 1 FROM preference p WHERE p.owner = evidence.owner
-                    AND p.conversation = evidence.conversation AND p.evidence_id = evidence.id)
-                """,
-                consent.scope.bindings + [.uuid(source)]
-            )
+            try removePreference(id, evidenceID: source, in: consent.scope)
+        }
+    }
+
+    func previewForgetting(
+        _ preference: LocalPreference, for consent: PreferenceConsent, at now: Date
+    ) throws -> PreferenceForgetPreview {
+        try database.transaction {
+            try requireActive(consent, at: now)
+            let revisions = try currentPreferenceRevisions(linkedTo: preference.evidenceID, for: consent, at: now)
+            guard revisions[preference.id] == preference.revision else { throw StoreError.stalePreference }
+            return PreferenceForgetPreview(consent: consent, preferenceID: preference.id,
+                                           evidenceID: preference.evidenceID, revisions: revisions)
+        }
+    }
+
+    func forget(
+        _ preview: PreferenceForgetPreview, removing removal: PreferenceForgetPreview.Removal,
+        for consent: PreferenceConsent, at now: Date
+    ) throws {
+        try database.transaction {
+            guard preview.consent == consent else { throw StoreError.inactiveConsent }
+            try requireActive(consent, at: now)
+            switch removal {
+            case .preferenceOnly:
+                let (record, evidenceID) = try readablePreference(preview.preferenceID, for: consent, at: now)
+                guard evidenceID == preview.evidenceID,
+                      preview.revisions[record.id] == SHA256.hash(data: record.payload) else {
+                    throw StoreError.stalePreference
+                }
+                _ = try readableEvidence(evidenceID, for: consent, at: now)
+                try removePreference(record.id, evidenceID: evidenceID, in: consent.scope)
+            case .evidenceAndDependents:
+                let revisions = try currentPreferenceRevisions(linkedTo: preview.evidenceID, for: consent, at: now)
+                guard revisions == preview.revisions else { throw StoreError.stalePreference }
+                try removeEvidence(preview.evidenceID, in: consent.scope)
+            }
         }
     }
 
@@ -479,6 +523,44 @@ final class LocalPreferenceStore {
             try database.execute("DELETE FROM preference WHERE expires_at <= ?", [.date(now)])
             try database.execute("DELETE FROM communication_goal WHERE expires_at <= ?", [.date(now)])
         }
+    }
+
+    private func removePreference(_ id: UUID, evidenceID: UUID, in scope: PreferenceScope) throws {
+        try database.execute(
+            "DELETE FROM preference WHERE owner = ? AND conversation = ? AND id = ?",
+            scope.bindings + [.uuid(id)]
+        )
+        try database.execute(
+            """
+            DELETE FROM evidence WHERE owner = ? AND conversation = ? AND id = ?
+              AND NOT EXISTS (SELECT 1 FROM preference p WHERE p.owner = evidence.owner
+                AND p.conversation = evidence.conversation AND p.evidence_id = evidence.id)
+            """,
+            scope.bindings + [.uuid(evidenceID)]
+        )
+    }
+
+    private func currentPreferenceRevisions(
+        linkedTo evidenceID: UUID, for consent: PreferenceConsent, at now: Date
+    ) throws -> [UUID: SHA256.Digest] {
+        _ = try readableEvidence(evidenceID, for: consent, at: now)
+        let references = try database.query(
+            """
+            SELECT id, created_at, expires_at, payload FROM preference
+            WHERE owner = ? AND conversation = ? AND evidence_id = ? AND expires_at > ?
+            """,
+            consent.scope.bindings + [.uuid(evidenceID), .date(now)]
+        ) { row in
+            let record = try PreferenceRecord(row: row, firstColumn: 0)
+            _ = try openText(record.payload, using: binding(record, for: consent, evidenceID: evidenceID))
+            guard record.createdAt <= now else { throw StoreError.stalePreference }
+            return (record.id, SHA256.hash(data: record.payload))
+        }
+        var revisions: [UUID: SHA256.Digest] = [:]
+        for (id, revision) in references {
+            guard revisions.updateValue(revision, forKey: id) == nil else { throw StoreError.unreadable }
+        }
+        return revisions
     }
 
     private func removeEvidence(_ id: UUID, in scope: PreferenceScope) throws {

@@ -61,12 +61,6 @@ struct LocalMemoryView: View {
         let succeeded: Bool
     }
 
-    private struct ForgetRequest {
-        let preferenceID: UUID
-        let evidenceID: UUID
-        let consent: PreferenceConsent
-    }
-
     private struct GoalSelection {
         let id: LocalCommunicationGoal.ID
         let evidenceID: UUID
@@ -103,7 +97,8 @@ struct LocalMemoryView: View {
     @State private var exportWrite: Task<Void, Never>?
     @State private var exportStatus: ExportStatus?
     @State private var confirmingForget = false
-    @State private var forgetRequest: ForgetRequest?
+    @State private var forgetRequest: PreferenceForgetPreview?
+    @State private var preferenceVersionChanged = false
     @State private var goals: [PresentedGoal] = []
     @State private var showingGoals = false
     @State private var goalSearchText = ""
@@ -235,12 +230,12 @@ struct LocalMemoryView: View {
         .alert("移除這項記憶？", isPresented: $confirmingForget, presenting: forgetRequest) { request in
             Button("取消", role: .cancel, action: clearForget)
                 .accessibilityIdentifier("cancelLocalPreferenceForgetting")
-            Button("只刪除此偏好", role: .destructive) { forget(request, includingEvidence: false) }
+            Button("只刪除此偏好", role: .destructive) { forget(request, removing: .preferenceOnly) }
                 .accessibilityIdentifier("forgetOnlyLocalPreference")
-            Button("移除依據及相關偏好", role: .destructive) { forget(request, includingEvidence: true) }
+            Button("移除依據及相關偏好", role: .destructive) { forget(request, removing: .evidenceAndDependents) }
                 .accessibilityIdentifier("forgetLocalPreferenceEvidence")
-        } message: { _ in
-            Text("只刪除這項偏好會保留其他使用同一依據的偏好。移除依據也會刪除所有使用它的偏好。")
+        } message: { request in
+            Text("有 \(request.preferenceCount) 筆偏好使用這項依據。移除依據時，這些偏好也會移除。")
         }
         .alert("移除這項溝通目標？", isPresented: $confirmingGoalRemoval, presenting: removingGoal) { request in
             Button("取消", role: .cancel) { removingGoal = nil }
@@ -363,8 +358,11 @@ struct LocalMemoryView: View {
 
     @ViewBuilder
     private var preferenceList: some View {
-        if !preferences.isEmpty || !submittedQuery.isEmpty {
+        if !preferences.isEmpty || !submittedQuery.isEmpty || preferenceVersionChanged {
             Section(submittedQuery.isEmpty ? "已儲存的偏好" : "搜尋結果") {
+                if preferenceVersionChanged {
+                    Text("偏好或相關依據已變更，請重新選擇後再操作。")
+                }
                 if preferences.isEmpty && !unavailable {
                     Text("沒有符合的偏好。")
                         .accessibilityIdentifier("localMemoryNoMatches")
@@ -389,12 +387,7 @@ struct LocalMemoryView: View {
                     }
                     .accessibilityIdentifier("editLocalMemoryEvidence")
                     Button("移除這項記憶…", role: .destructive) {
-                        guard let consent = selectedConsent else { return }
-                        editingField = nil
-                        forgetRequest = ForgetRequest(
-                            preferenceID: preference.id, evidenceID: preference.evidenceID, consent: consent
-                        )
-                        confirmingForget = true
+                        requestForget(preference)
                     }
                     .accessibilityIdentifier("forgetLocalPreference")
                 }
@@ -637,6 +630,11 @@ struct LocalMemoryView: View {
             reload()
             clearGoalActions()
             goalVersionChanged = true
+        } catch LocalPreferenceStore.StoreError.stalePreference, LocalPreferenceStore.StoreError.missingPreference,
+                LocalPreferenceStore.StoreError.missingEvidence {
+            reload()
+            clearForget()
+            preferenceVersionChanged = true
         } catch {
             reload()
             unavailable = true
@@ -699,15 +697,19 @@ struct LocalMemoryView: View {
         submittedGoalQuery = ""
     }
 
-    private func forget(_ request: ForgetRequest, includingEvidence: Bool) {
+    private func requestForget(_ preference: LocalPreference) {
         clearForget()
-        guard request.consent == selectedConsent, Date() < request.consent.expiresAt else { return }
+        editingField = nil
         change { store, consent in
-            if includingEvidence {
-                try store.deleteEvidence(request.evidenceID, for: consent)
-            } else {
-                try store.deletePreference(request.preferenceID, for: consent)
-            }
+            forgetRequest = try store.previewForgetting(preference, for: consent, at: Date())
+            confirmingForget = true
+        }
+    }
+
+    private func forget(_ request: PreferenceForgetPreview, removing removal: PreferenceForgetPreview.Removal) {
+        clearForget()
+        change { store, consent in
+            try store.forget(request, removing: removal, for: consent, at: Date())
         }
         clearEditor()
     }
@@ -715,6 +717,7 @@ struct LocalMemoryView: View {
     private func clearForget() {
         confirmingForget = false
         forgetRequest = nil
+        preferenceVersionChanged = false
     }
 
     private func requestExport(_ kind: ExportKind) {

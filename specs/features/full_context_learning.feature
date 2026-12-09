@@ -48,6 +48,14 @@ Feature: Verified context, learning, decision routing, and skills
     And deleted material is absent from retrieval, exports and the search index after reopening
 
   @FR-FULL-015
+  Scenario: Forgetting follows the reviewed scope and evidence
+    Given an authorized preference and another preference use the same evidence
+    When the user asks to remove the first preference
+    Then confirmation shows how many current preferences depend on the evidence
+    And choosing only the first preference preserves the other preference and their evidence
+    And a change to the reviewed dependents requires a fresh confirmation before removing the evidence
+
+  @FR-FULL-015
   Scenario: Goal export uses only the authorized conversation
     Given the user has stored a communication goal and evidence for the current conversation
     When the user confirms goal export and selects a Files directory

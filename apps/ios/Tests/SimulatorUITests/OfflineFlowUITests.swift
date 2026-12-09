@@ -269,6 +269,7 @@ final class OfflineFlowUITests: XCTestCase {
         let alert = app.alerts["移除這項記憶？"]
         let cancel = alert.buttons["cancelLocalPreferenceForgetting"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["有 1 筆偏好使用這項依據。移除依據時，這些偏好也會移除。"].exists)
         cancel.tap()
         XCTAssertTrue(saved.exists)
         forget.tap()
