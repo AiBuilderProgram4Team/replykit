@@ -37,5 +37,5 @@ import json, sys
 summary = json.load(sys.stdin)
 passed, failed, skipped = (summary[key] for key in ("passedTests", "failedTests", "skippedTests"))
 print("Simulator UI tests:", passed, "passed,", failed, "failed,", skipped, "skipped")
-sys.exit(not passed or failed != 0 or skipped != 0)
+sys.exit(passed < 2 or failed != 0 or skipped != 0)
 '
