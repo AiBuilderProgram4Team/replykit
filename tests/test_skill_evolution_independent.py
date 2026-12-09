@@ -58,6 +58,7 @@ class IndependentSkillEvolutionTests(unittest.TestCase):
             privacy_passed=True,
             target_improved=True,
             adequate_samples=True,
+            parent_revision=proposal.parent_revision,
         )
         return replace(evidence, **changes)
 
@@ -152,7 +153,7 @@ class IndependentSkillEvolutionTests(unittest.TestCase):
             self.assertEqual(self.harness.champion, active)
 
         with self.subTest(case=FROZEN_CASES[12][0]):
-            unknown = replace(active.approval, artifact_hash='f' * 64)
+            unknown = replace(active, approval=replace(active.approval, artifact_hash='f' * 64))
             with self.assertRaises(EvolutionDenied):
                 self.harness.rollback(
                     unknown,
@@ -163,10 +164,12 @@ class IndependentSkillEvolutionTests(unittest.TestCase):
 
         with self.subTest(case=FROZEN_CASES[13][0]):
             restored = self.harness.rollback(
-                active.approval,
+                active,
                 trusted_regressions=frozenset({self.parent_evidence}),
                 trusted_approvals=frozenset({self.parent_approval}),
             )
-            self.assertEqual(restored, self.incumbent)
-            self.assertEqual(self.harness.champion, self.incumbent)
+            self.assertEqual(restored.approval, self.incumbent.approval)
+            self.assertEqual(restored.core_bytes, self.incumbent.core_bytes)
+            self.assertEqual(restored.manifest_bytes, self.incumbent.manifest_bytes)
+            self.assertEqual(self.harness.champion, restored)
             self.assertEqual(self.harness.reference, self.incumbent.approval)
