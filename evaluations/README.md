@@ -47,6 +47,16 @@ Freeze the original rating files before exporting adjudication packets. Add `--a
 
 ## Collect an authorized study partition
 
+Use `python -m evaluations.openrouter_study plan-decision` to inspect the optional single-request Decisions diagnostic. It uses the first development decision request and exercises the same provider and billing verification as the full study. Its estimated inference ceiling is US$0.000172032. After a separate approval, run it with a new private destination and a bounded study key:
+
+```sh
+python -m evaluations.openrouter_study run-decision "$new_private_directory" \
+  --approval-id "$approved_uuid" --approved-plan-digest "$approved_digest" \
+  --max-usd "$approved_ceiling" --retention-confirmed
+```
+
+`decision-probe.json` records the result and reconciled billing status. The diagnostic sends no generation prompt or skill, and makes at most one Decisions request and one read-only receipt lookup. It sends no holdout cases and produces no artifacts for paired evaluation.
+
 `python -m evaluations.openrouter_study plan dev` prints the exact plan and estimated cost for the development split without reading credentials. The authorized `run` requires the plan's digest, an approval ID and the approved USD ceiling. Confirm the effective retention rules and synthetic candidate skill use before sending. Use a study key with a non-resetting provider limit within the approved ceiling that counts BYOK toward the limit. The requests also validate managed billing in their responses. Set `OPENROUTER_STUDY_API_KEY` when using a separate key. Reserve a new private output directory outside this repository.
 
 ```sh

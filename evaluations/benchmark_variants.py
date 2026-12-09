@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from evaluations.benchmark_protocol import BenchmarkError, FrozenBenchmark, load_frozen_benchmark
+from evaluations.benchmark_protocol import BenchmarkCase, BenchmarkError, FrozenBenchmark, load_frozen_benchmark
 from services.runtime.builtin_skills import BuiltInRegistry, SkillApproval, SkillCandidate, SkillUnavailable
 from services.runtime.harness import Authority, Budget, Failure, GenerationInput, Provider, SUPPORTED_TASKS, execute
 from starter.contracts import validate_payload
@@ -83,6 +83,14 @@ def _size(document: object) -> int:
 def _release_task(task: asyncio.Task) -> None:
     if not task.cancelled():
         task.exception()
+
+
+def _case_input(case: BenchmarkCase, intent: str) -> GenerationInput:
+    messages = [
+        {"id": f"message-{index}", "source_ref": f"message-{index}", "speaker": speaker, "text": text, "order": index - 1}
+        for index, (speaker, text) in enumerate(case.messages, 1)
+    ]
+    return GenerationInput(case.task, intent, {"messages": messages, "draft": case.draft or ""})
 
 
 async def _assess(
@@ -188,11 +196,7 @@ async def run_variant(
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget.timeout_seconds
-    messages = [
-        {"id": f"message-{index}", "source_ref": f"message-{index}", "speaker": speaker, "text": text, "order": index - 1}
-        for index, (speaker, text) in enumerate(case.messages, 1)
-    ]
-    prompt = GenerationInput(case.task, intent, {"messages": messages, "draft": case.draft or ""})
+    prompt = _case_input(case, intent)
     decision_result = None
     decision_options = ()
     if variant in ("C", "D"):

@@ -7,14 +7,17 @@ import os
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
+from time import perf_counter
 from uuid import UUID
 
-from evaluations.benchmark_protocol import BenchmarkError, FrozenBenchmark, load_frozen_benchmark
+from evaluations.benchmark_protocol import BenchmarkCase, BenchmarkError, FrozenBenchmark, load_frozen_benchmark
 from evaluations.benchmark_review import _private_path, _write_private
 from evaluations.benchmark_study import collect_study
-from evaluations.benchmark_variants import GenerationPort, GenerationPrompt, VERSION
+from evaluations.benchmark_variants import (
+    _DECISION_OPTIONS, VERSION, DecisionPort, GenerationPort, GenerationPrompt, _assess, _case_input,
+)
 from evaluations.openrouter_decision import MODEL as DECISION_MODEL
 from evaluations.openrouter_decision import _ENDPOINT as DECISION_ENDPOINT
 from evaluations.openrouter_decision import _INPUT_RATE, DecisionUsage, openrouter_decision_port
@@ -28,6 +31,7 @@ from services.runtime.openrouter_demo import (
 
 _ROOT = Path(__file__).resolve().parents[1]
 _TIMEOUT_SECONDS = 30
+_DECISION_BUDGET = Budget(timeout_seconds=15)
 _DECISION_INPUT_LIMIT = 4_096
 _DECISION_ESTIMATE = _INPUT_RATE * _DECISION_INPUT_LIMIT / 1_000_000
 _ESTIMATES = {"generation": _GENERATION_ESTIMATE, "decision": _DECISION_ESTIMATE}
@@ -46,6 +50,21 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _source_digests() -> dict[str, str]:
+    source_paths = (
+        "evaluations/study-design.md", "evaluations/benchmark_study.py", "evaluations/benchmark_variants.py",
+        "evaluations/benchmark_protocol.py", "evaluations/benchmark_metrics.py", "evaluations/benchmark_review.py",
+        "evaluations/benchmark_calibration.py", "evaluations/benchmark_report.py", "evaluations/openrouter_study.py",
+        "evaluations/openrouter_decision.py", "evaluations/openrouter_pilot.py",
+        "services/runtime/openrouter_demo.py", "services/runtime/harness.py", "services/runtime/builtin_skills.py",
+        "starter/contracts.py", "starter/guards.py",
+        *sorted(str(path.relative_to(_ROOT)) for path in (_ROOT / "specs/contracts").glob("*.schema.json")),
+        *sorted(str(path.relative_to(_ROOT)) for name in ("core.txt", "manifest.json")
+                for path in (_ROOT / "product-skills").rglob(name)),
+    )
+    return {path: _digest((_ROOT / path).read_bytes()) for path in source_paths}
+
+
 def study_plan(benchmark: FrozenBenchmark, split: str) -> dict:
     if split not in ("smoke", "dev", "holdout"):
         raise BenchmarkError("choose one installed partition")
@@ -53,22 +72,33 @@ def study_plan(benchmark: FrozenBenchmark, split: str) -> dict:
     eligible = sum(case.task in SUPPORTED_TASKS for case in cases)
     max_attempts = {"generation": 4 * eligible, "decision": 2 * eligible}
     estimate = sum(_ESTIMATES[kind] * count for kind, count in max_attempts.items())
-    source_paths = (
-        "evaluations/study-design.md", "evaluations/benchmark_study.py", "evaluations/benchmark_variants.py",
-        "evaluations/benchmark_protocol.py", "evaluations/benchmark_metrics.py", "evaluations/benchmark_review.py",
-        "evaluations/benchmark_calibration.py", "evaluations/benchmark_report.py", "evaluations/openrouter_study.py",
-        "evaluations/openrouter_decision.py",
-        "services/runtime/openrouter_demo.py", "services/runtime/harness.py", "services/runtime/builtin_skills.py",
-        "starter/contracts.py", "starter/guards.py",
-        *sorted(str(path.relative_to(_ROOT)) for path in (_ROOT / "specs/contracts").glob("*.schema.json")),
-        *sorted(str(path.relative_to(_ROOT)) for name in ("core.txt", "manifest.json")
-                for path in (_ROOT / "product-skills").rglob(name)),
-    )
     settings = {
         "split": split, "benchmark_digest": benchmark.digest, "cases": len(cases), "generation_cases": eligible,
         "variant_revision": VERSION, "generation_model": _MODEL, "decision_model": DECISION_MODEL,
         "decision_endpoint": DECISION_ENDPOINT, "max_attempts": max_attempts, "estimated_ceiling_usd": str(estimate),
-        "source_digests": {path: _digest((_ROOT / path).read_bytes()) for path in source_paths},
+        "source_digests": _source_digests(),
+    }
+    return {**settings, "digest": _digest(_json(settings))}
+
+
+def _decision_probe_case(benchmark: FrozenBenchmark) -> tuple[BenchmarkCase, str]:
+    if benchmark != load_frozen_benchmark():
+        raise BenchmarkError("decision probe requires the installed frozen benchmark")
+    case = next((row for row in benchmark.cases if (row.case_id, row.split, row.task) == ("S01", "dev", "reply")), None)
+    intent = None if case is None else case.effective_intent
+    if case is None or intent is None or not case.messages:
+        raise BenchmarkError("decision probe requires the frozen development Reply case")
+    return case, intent
+
+
+def decision_probe_plan(benchmark: FrozenBenchmark) -> dict:
+    case, _ = _decision_probe_case(benchmark)
+    settings = {
+        "purpose": "decision_billing_probe", "benchmark_digest": benchmark.digest, "case_id": case.case_id,
+        "split": case.split, "task": case.task, "decision_model": DECISION_MODEL, "decision_endpoint": DECISION_ENDPOINT,
+        "max_attempts": {"generation": 0, "decision": 1}, "max_billing_lookups": 1,
+        "estimated_ceiling_usd": str(_DECISION_ESTIMATE), "source_digests": _source_digests(),
+        "release_evidence": False,
     }
     return {**settings, "digest": _digest(_json(settings))}
 
@@ -174,15 +204,7 @@ def _instruction(prompt: GenerationPrompt) -> str:
     return base
 
 
-async def _capture(benchmark: FrozenBenchmark, plan: dict, key: str, ledger: SpendLedger, output: Path) -> dict:
-    async def generate(prompt: GenerationPrompt) -> bytes:
-        wire = _wire(prompt.input, instruction=_instruction(prompt))
-        ledger.begin("generation")
-        completion = parse_completion(await _post(key, wire), require_managed_billing=True)
-        ledger.finish("generation", completion.cost, model=completion.model,
-                      input_tokens=completion.input_tokens, output_tokens=completion.output_tokens)
-        return completion.content
-
+def _study_decision_port(key: str, ledger: SpendLedger) -> DecisionPort:
     async def decide(path: str, wire: bytes) -> bytes:
         if len(wire) + 512 > _DECISION_INPUT_LIMIT:
             raise ValueError("decision request outside the study allowance")
@@ -193,10 +215,41 @@ async def _capture(benchmark: FrozenBenchmark, plan: dict, key: str, ledger: Spe
         ledger.finish("decision", usage.cost_credits, model=usage.served_model,
                       input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
 
+    return openrouter_decision_port(decide, authorize=lambda: True, budget=_DECISION_BUDGET,
+                                    max_input_tokens=_DECISION_INPUT_LIMIT, record_usage=record_decision,
+                                    lookup_billing=lambda receipt_id: get_decision_billing(key, receipt_id))
+
+
+async def _capture_decision_probe(benchmark: FrozenBenchmark, plan: dict, key: str, ledger: SpendLedger, output: Path) -> dict:
+    case, intent = _decision_probe_case(benchmark)
+    port = _study_decision_port(key, ledger)
+    ledger.start_stage(case.case_id, "decision-probe")
+    started = perf_counter()
+    result = await _assess(
+        port, _case_input(case, intent), _DECISION_OPTIONS, _DECISION_BUDGET,
+        asyncio.get_running_loop().time() + _DECISION_BUDGET.timeout_seconds,
+        lambda provider: provider == port.provider_id,
+    )
+    report = {
+        **ledger.report(), "plan_digest": plan["digest"], "origin": "measured_decision_probe",
+        "decision_accepted": result is not None and ledger.available(),
+        "local_elapsed_ms": round((perf_counter() - started) * 1_000, 3), "release_evidence": False,
+    }
+    _write_private(output / "decision-probe.json", _json(report))
+    return report
+
+
+async def _capture(benchmark: FrozenBenchmark, plan: dict, key: str, ledger: SpendLedger, output: Path) -> dict:
+    async def generate(prompt: GenerationPrompt) -> bytes:
+        wire = _wire(prompt.input, instruction=_instruction(prompt))
+        ledger.begin("generation")
+        completion = parse_completion(await _post(key, wire), require_managed_billing=True)
+        ledger.finish("generation", completion.cost, model=completion.model,
+                      input_tokens=completion.input_tokens, output_tokens=completion.output_tokens)
+        return completion.content
+
     generation = GenerationPort("openrouter", _MODEL, generate, is_cloud=True)
-    decision = openrouter_decision_port(decide, authorize=lambda: True, budget=Budget(timeout_seconds=15),
-                                        max_input_tokens=_DECISION_INPUT_LIMIT, record_usage=record_decision,
-                                        lookup_billing=lambda receipt_id: get_decision_billing(key, receipt_id))
+    decision = _study_decision_port(key, ledger)
     capture = await collect_study(
         benchmark, split=plan["split"], generation=generation, decision=decision, run_config_digest=plan["digest"],
         origin="measured", authorize=lambda provider: provider in (generation.provider_id, decision.provider_id),
@@ -215,27 +268,32 @@ async def _capture(benchmark: FrozenBenchmark, plan: dict, key: str, ledger: Spe
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Plan or collect one approved synthetic OpenRouter study partition.")
+    parser = argparse.ArgumentParser(description="Plan or collect an approved synthetic OpenRouter study or decision probe.")
     commands = parser.add_subparsers(dest="command", required=True)
     choose = commands.add_parser("plan")
     live = commands.add_parser("run")
+    commands.add_parser("plan-decision")
+    probe = commands.add_parser("run-decision")
     for command in (choose, live):
         command.add_argument("split", choices=("smoke", "dev", "holdout"))
-    live.add_argument("output", type=Path)
-    live.add_argument("--approval-id", type=UUID, required=True)
-    live.add_argument("--approved-plan-digest", required=True)
-    live.add_argument("--max-usd", type=Decimal, required=True)
-    live.add_argument("--retention-confirmed", action="store_true", required=True)
+    for command in (live, probe):
+        command.add_argument("output", type=Path)
+        command.add_argument("--approval-id", type=UUID, required=True)
+        command.add_argument("--approved-plan-digest", required=True)
+        command.add_argument("--max-usd", type=Decimal, required=True)
+        command.add_argument("--retention-confirmed", action="store_true", required=True)
     live.add_argument("--skill-preview-approved", action="store_true", required=True)
     live.add_argument("--holdout-approved", action="store_true")
     args = parser.parse_args()
     benchmark = load_frozen_benchmark()
-    plan = study_plan(benchmark, args.split)
-    if args.command == "plan":
+    decision_probe = args.command in ("plan-decision", "run-decision")
+    plan = decision_probe_plan(benchmark) if decision_probe else study_plan(benchmark, args.split)
+    if args.command in ("plan", "plan-decision"):
         print(json.dumps(plan, indent=2, sort_keys=True))
         return 0
-    if plan["digest"] != args.approved_plan_digest or args.split == "holdout" and not args.holdout_approved:
-        parser.error("require authorization covering the exact plan and partition")
+    if (plan["digest"] != args.approved_plan_digest
+            or not decision_probe and args.split == "holdout" and not args.holdout_approved):
+        parser.error("require authorization covering the exact plan")
     try:
         if not args.max_usd.is_finite() or args.max_usd < Decimal(plan["estimated_ceiling_usd"]):
             raise ValueError("approved budget does not cover the partition")
@@ -250,13 +308,17 @@ def main() -> int:
         output.mkdir(mode=0o700)
         _write_private(output / "plan.json", _json(plan))
         _reserve(marker)
-        report = asyncio.run(_capture(benchmark, plan, key, SpendLedger(ceiling, plan["max_attempts"]), output))
+        capture = _capture_decision_probe if decision_probe else _capture
+        report = asyncio.run(capture(benchmark, plan, key, SpendLedger(ceiling, plan["max_attempts"]), output))
     except (ArithmeticError, AttributeError, KeyError, OSError, http.client.HTTPException, ValueError):
         parser.exit(1, "Study stopped. Check the frozen plan, verified key limit and private output path. Do not reuse an attempted approval.\n")
-    summary_fields = ("attempts", "confirmed_total_usd", "stop_reason", "plan_digest",
-                      "response_artifact_digest", "decision_artifact_digest", "release_evidence")
+    summary_fields = ("attempts", "confirmed_total_usd", "stop_reason", "plan_digest", "release_evidence")
+    if decision_probe:
+        summary_fields += ("origin", "decision_accepted", "local_elapsed_ms")
+    else:
+        summary_fields += ("response_artifact_digest", "decision_artifact_digest")
     print(json.dumps({name: report[name] for name in summary_fields}, sort_keys=True))
-    return int(report["stop_reason"] is not None)
+    return int(report["stop_reason"] is not None or decision_probe and not report["decision_accepted"])
 
 
 if __name__ == "__main__":

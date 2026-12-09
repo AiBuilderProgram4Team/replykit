@@ -4,17 +4,18 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from evaluations.benchmark_protocol import load_frozen_benchmark
+from evaluations.benchmark_protocol import BenchmarkError, load_frozen_benchmark
 from evaluations.benchmark_calibration import prepare_calibration
 from evaluations.benchmark_report import build_report
 from evaluations.benchmark_review import prepare_review
-from evaluations.openrouter_study import SpendLedger, _capture, _key_limit, main, study_plan
+from evaluations.openrouter_study import SpendLedger, _capture, _capture_decision_probe, _key_limit, decision_probe_plan, main, study_plan
 
 
 class OpenRouterStudyTests(unittest.TestCase):
@@ -36,6 +37,20 @@ class OpenRouterStudyTests(unittest.TestCase):
 
         with patch.object(Path, "read_bytes", changed):
             self.assertNotEqual(study_plan(benchmark, "dev")["digest"], agreed["digest"])
+
+    def test_both_plans_bind_the_shared_one_attempt_reservation(self):
+        benchmark = load_frozen_benchmark()
+        original = study_plan(benchmark, "dev"), decision_probe_plan(benchmark)
+        read = Path.read_bytes
+
+        def changed(path):
+            content = read(path)
+            return content + b"\n" if path.name == "openrouter_pilot.py" else content
+
+        with patch.object(Path, "read_bytes", changed):
+            revised = study_plan(benchmark, "dev"), decision_probe_plan(benchmark)
+        for previous, updated in zip(original, revised, strict=True):
+            self.assertNotEqual(previous["digest"], updated["digest"])
 
     def test_key_needs_a_nonresetting_finite_ceiling_inside_approval(self):
         expected = {"limit": Decimal("0.15"), "limit_remaining": Decimal("0.15"), "limit_reset": None,
@@ -104,6 +119,21 @@ class OpenRouterStudyTests(unittest.TestCase):
 
 
 class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_decision_probe_rejects_modified_frozen_case_before_transport(self):
+        benchmark = load_frozen_benchmark()
+        plan = decision_probe_plan(benchmark)
+        altered = replace(benchmark, cases=tuple(
+            replace(case, intent="fixture altered after freeze") if case.case_id == "S01" else case
+            for case in benchmark.cases
+        ))
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("evaluations.openrouter_study._post", new_callable=AsyncMock) as post:
+                with self.assertRaises(BenchmarkError):
+                    await _capture_decision_probe(
+                        altered, plan, "sk-or-fixture", SpendLedger(Decimal("0.01"), plan["max_attempts"]), Path(directory),
+                    )
+            post.assert_not_awaited()
+
     async def test_missing_decisions_billing_flag_stops_after_first_decision(self):
         async def transport(_key, _body, *, path="/api/v1/chat/completions"):
             if path == "/api/alpha/decisions":
@@ -219,6 +249,20 @@ class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
             combined = build_report(benchmark, *(artifacts[name] for name in names), seed=seed, verified_digests={
                 name: hashlib.sha256(raw).hexdigest() for name, raw in artifacts.items()
             })
+            first_study_decision = next(call for call in post.await_args_list if call.kwargs.get("path") == "/api/alpha/decisions")
+
+        probe_plan = decision_probe_plan(benchmark)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            with (patch("evaluations.openrouter_study._post", new_callable=AsyncMock, side_effect=transport) as probe_post,
+                  patch("evaluations.openrouter_study.get_decision_billing", new_callable=AsyncMock, side_effect=billing)):
+                probe = await _capture_decision_probe(
+                    benchmark, probe_plan, "sk-or-synthetic", SpendLedger(Decimal("0.04"), probe_plan["max_attempts"]), output,
+                )
+            probe_post.assert_awaited_once()
+            self.assertEqual(probe_post.await_args, first_study_decision)
+            self.assertTrue(probe["decision_accepted"])
+            self.assertFalse(probe["release_evidence"])
 
         costs = {(row["stage"], row["task"], row["kind"]): Decimal(row["confirmed_cost_usd"])
                  for row in combined["billing"]["by_stage_and_task"]}
