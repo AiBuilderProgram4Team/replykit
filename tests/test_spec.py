@@ -26,6 +26,18 @@ class SpecTests(unittest.TestCase):
             self.assertIn('@' + key, (ROOT / row['feature']).read_text().splitlines()[0].split(), key)
             self.assertTrue(row['unit'] == 'P3' or (ROOT / 'units' / (row['unit'] + '.md')).is_file(), key)
 
+    def test_full_product_evidence_links_to_existing_artifacts(self):
+        trace = json.loads((ROOT / 'specs/traceability.json').read_text())
+        for requirement, entry in trace.items():
+            if not requirement.startswith('FR-FULL-'):
+                continue
+            evidence = f"evidence/{entry['unit']}.md"
+            if entry.get('evidence') is not None or (ROOT / evidence).is_file():
+                self.assertEqual(entry.get('evidence'), evidence, requirement)
+                self.assertTrue((ROOT / evidence).is_file(), requirement)
+            for contract in entry.get('contracts', []):
+                self.assertTrue((ROOT / 'specs/contracts' / contract).is_file(), (requirement, contract))
+
     def test_contract_json_and_local_references(self):
         check_contracts(ROOT / 'specs/contracts')
 

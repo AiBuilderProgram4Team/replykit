@@ -117,11 +117,15 @@
   },
   "FR-FULL-014": {
     "unit": "U14",
-    "feature": "specs/features/full_context_learning.feature"
+    "feature": "specs/features/full_context_learning.feature",
+    "contracts": ["context.schema.json", "context-coverage.schema.json"],
+    "evidence": "evidence/U14.md"
   },
   "FR-FULL-015": {
     "unit": "U15",
-    "feature": "specs/features/full_context_learning.feature"
+    "feature": "specs/features/full_context_learning.feature",
+    "contracts": ["event.schema.json"],
+    "evidence": "evidence/U15.md"
   },
   "FR-FULL-016": {
     "unit": "U16",
@@ -133,7 +137,16 @@
   },
   "FR-FULL-018": {
     "unit": "U18",
-    "feature": "specs/features/full_context_learning.feature"
+    "feature": "specs/features/full_context_learning.feature",
+    "contracts": [
+      "decision.schema.json",
+      "decision-result.schema.json",
+      "structured-decision.schema.json",
+      "structured-decision-result.schema.json",
+      "batch-decision.schema.json",
+      "batch-decision-result.schema.json"
+    ],
+    "evidence": "evidence/U18.md"
   },
   "FR-FULL-019": {
     "unit": "U19",
@@ -149,11 +162,15 @@
   },
   "FR-FULL-022": {
     "unit": "U22",
-    "feature": "specs/features/full_context_learning.feature"
+    "feature": "specs/features/full_context_learning.feature",
+    "contracts": ["skill-package.schema.json"],
+    "evidence": "evidence/U22.md"
   },
   "FR-FULL-023": {
     "unit": "U23",
-    "feature": "specs/features/full_context_learning.feature"
+    "feature": "specs/features/full_context_learning.feature",
+    "contracts": ["skill-package.schema.json"],
+    "evidence": "evidence/U23.md"
   },
   "FR-FULL-024": {
     "unit": "U24",
