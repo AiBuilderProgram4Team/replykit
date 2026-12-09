@@ -189,6 +189,14 @@ Feature: Verified context, learning, decision routing, and skills
     And importing identical package bytes again preserves the first acquisition record
 
   @FR-FULL-023
+  Scenario: Repacking a local repository preserves the pinned skill acquisition
+    Given a skill quarantined from an exact local Git commit with an approved package digest
+    When Git packs the required objects and removes their loose copies
+    Then a new import and a checkpoint replay resolve the same approved package
+    And a linked, corrupt or oversized required object fails closed
+    And the import executes no Git commands or repository hooks
+
+  @FR-FULL-023
   Scenario: A shared archive requires its own recipient approval
     Given a verified declarative share archive and a separate recipient scope
     When the recipient provides an approval for the exact package and capabilities

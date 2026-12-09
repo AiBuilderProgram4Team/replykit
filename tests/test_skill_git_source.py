@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import shutil
 import subprocess
 import unittest
@@ -191,11 +192,113 @@ class GitSkillSourceTests(unittest.TestCase):
         self.assertEqual(len(reviewed.commit), 64)
         self.assertEqual(read_git_skill(reviewed, scope=self.scope).package.pin, reviewed.approval.pin)
 
-    def test_packed_object_fails_closed_without_loading_repository_config(self):
+    def test_packed_package_uses_the_permitted_commit_without_running_git(self):
+        reviewed = self.permit()
+        quarantine = SkillQuarantine(self.scope)
+        original = quarantine.stage_git(reviewed)
+        checkpoint = self.root / "quarantine.json"
+        digest = write_checkpoint(checkpoint, quarantine, scope=self.scope)
+        self.make_package(version="2.0.0", body=b"Synthetic packed HEAD changed.")
+        latest = self.commit()
+        self.git("gc", "--prune=now")
+        objects = self.repo / ".git" / "objects"
+        self.assertFalse((objects / reviewed.commit[:2] / reviewed.commit[2:]).exists())
+        marker = self.root / "synthetic-packed-hook-ran"
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text(f'#!/bin/sh\nprintf "synthetic" > "{marker}"\n', encoding="utf-8")
+        hook.chmod(0o700)
+        self.git("config", "core.fsmonitor", str(hook))
+
+        with patch("subprocess.Popen", side_effect=AssertionError("packed import must not execute Git")):
+            staged = SkillQuarantine(self.scope).stage_git(reviewed)
+            reopened = reopen_checkpoint(
+                checkpoint, expected_digest=digest, scope=self.scope,
+                grants={reviewed.approval.pin: GitRevisionGrant(reviewed)},
+            )
+        self.assertEqual(reopened.current("safe-reply", scope=self.scope), original)
+        self.assertEqual(staged.git_commit, reviewed.commit)
+        self.assertEqual(staged.package.pin, reviewed.approval.pin)
+        self.assertIn(b"Provide two synthetic examples.", dict(staged.package.documents)["SKILL.md"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD"), latest)
+
+    def test_packed_relative_and_ref_deltas_in_sha256_repositories(self):
+        for offset_option in ("--delta-base-offset", "--no-delta-base-offset"):
+            with self.subTest(offset_option=offset_option):
+                self.repo = self.root / offset_option[2:]
+                self.repo.mkdir()
+                self.git("init", "-q", "--object-format=sha256")
+                self.git("config", "user.email", "fixture@example.invalid")
+                self.git("config", "user.name", "Synthetic fixture")
+                self.folder = self.repo / "exchange" / "safe-reply"
+                self.folder.mkdir(parents=True)
+                seed = random.Random(23)
+                original = bytes(seed.choices(b"abcdefghijklmnopqrstuvwxyz0123456789 ", k=3_000))
+                permits = []
+                versions = {}
+                for number in range(4):
+                    body = original[:1_200] + (" preference_" + str(number)).encode() + original[1_210:]
+                    self.make_package(version=f"1.0.{number}", body=body)
+                    reviewed = self.permit()
+                    permits.append(reviewed)
+                    oid = self.git("rev-parse", f"{reviewed.commit}:exchange/safe-reply/SKILL.md")
+                    versions[oid] = body
+
+                pack_name = self.git("pack-objects", "--all", offset_option, ".git/objects/pack/pack")
+                self.git("prune-packed")
+                index = f".git/objects/pack/pack-{pack_name}.idx"
+                records = [line.split() for line in self.git("verify-pack", "-v", index).splitlines()]
+                deltas = [record for record in records if len(record) == 7 and record[0] in versions]
+                self.assertTrue(deltas)
+                path = self.repo / index.replace(".idx", ".pack")
+                with path.open("rb") as pack:
+                    for record in deltas:
+                        pack.seek(int(record[4]))
+                        code = (pack.read(1)[0] >> 4) & 7
+                        self.assertEqual(code, 6 if offset_option == "--delta-base-offset" else 7)
+                for reviewed, body in zip(permits, versions.values()):
+                    snapshot = read_git_skill(reviewed, scope=self.scope)
+                    self.assertEqual(snapshot.package.pin, reviewed.approval.pin)
+                    self.assertIn(body, dict(snapshot.package.documents)["SKILL.md"])
+
+    def test_packed_package_rejects_a_linked_or_corrupted_pack(self):
         reviewed = self.permit()
         self.git("gc", "--prune=now")
-        with self.assertRaisesRegex(GitSkillSourceRejected, "not available as a loose object"):
+        pack = next((self.repo / ".git" / "objects" / "pack").glob("*.pack"))
+        with pack.open("rb") as file:
+            original = file.read()
+        elsewhere = self.root / "synthetic-packed-bytes"
+        pack.rename(elsewhere)
+        pack.symlink_to(elsewhere)
+        with self.assertRaises(GitSkillSourceRejected):
             read_git_skill(reviewed, scope=self.scope)
+        pack.unlink()
+        corrupted = bytearray(original)
+        corrupted[12] ^= 16
+        pack.write_bytes(corrupted)
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(reviewed, scope=self.scope)
+        pack.write_bytes(original)
+        index = pack.with_suffix(".idx")
+        damaged = bytearray(index.read_bytes())
+        damaged[-1] ^= 1
+        index.chmod(0o600)
+        index.write_bytes(damaged)
+        with self.assertRaises(GitSkillSourceRejected):
+            read_git_skill(reviewed, scope=self.scope)
+
+    def test_oversized_packed_commit_cannot_replace_current_staged_skill(self):
+        reviewed = self.permit()
+        quarantine = SkillQuarantine(self.scope)
+        original = quarantine.stage_git(reviewed)
+        message = self.root / "synthetic-oversized-message"
+        message.write_bytes(b"x" * 65_537)
+        self.git("commit", "--allow-empty", "-qF", str(message))
+        oversized = replace(reviewed, commit=self.git("rev-parse", "HEAD"))
+        self.git("gc", "--prune=now")
+        with self.assertRaises(SkillExchangeRejected):
+            quarantine.stage_git(oversized)
+        self.assertEqual(quarantine.current(reviewed.approval.pin.name, scope=self.scope), original)
 
     def test_quarantine_stages_pinned_bytes_and_rejects_wrong_scope_before_git_io(self):
         approved = self.permit()
