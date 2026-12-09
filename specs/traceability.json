@@ -206,7 +206,8 @@
   },
   "FR-FULL-032": {
     "unit": "U32",
-    "feature": "specs/features/full_interfaces_runtime.feature"
+    "feature": "specs/features/full_interfaces_runtime.feature",
+    "evidence": "evidence/U32.md"
   },
   "FR-FULL-033": {
     "unit": "U33",
