@@ -6,6 +6,8 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
@@ -13,6 +15,9 @@ from pathlib import Path
 from services.runtime.harness import Budget
 from starter.contracts import validate_payload
 from starter.guards import ContextBinding, Suggestion, may_insert
+
+
+HTTPProbe = Callable[..., tuple[int, dict, float]]
 
 
 def verify_reply(request: dict, result: dict, now: datetime) -> None:
@@ -43,6 +48,9 @@ def verify_reply(request: dict, result: dict, now: datetime) -> None:
 
 
 def main() -> None:
+    args = sys.argv[1:]
+    if args not in ([], ["--limited-fixture"]):
+        raise SystemExit("usage: python -m services.runtime.smoke_gateway [--limited-fixture]")
     root = Path(__file__).resolve().parents[2]
     fixture = root / "tests" / "fixtures" / "contracts" / "execute.json"
     exchange = json.loads(fixture.read_text(encoding="utf-8"))
@@ -60,21 +68,21 @@ def main() -> None:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     process = subprocess.Popen(
-        [sys.executable, "-m", "services.runtime.dev_gateway"],
+        [sys.executable, "-m", "services.runtime.dev_gateway", *args],
         cwd=root,
         env={"COMM_GATEWAY_TOKEN": token, "COMM_GATEWAY_PORT": str(port)},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
 
-    def post(raw: bytes, authenticated: bool = True) -> tuple[int, dict, float]:
+    def call(raw: bytes, authenticated: bool = True, *, health: bool = False) -> tuple[int, dict, float]:
         headers = {"Content-Type": "application/json"}
         if authenticated:
             headers["Authorization"] = f"Bearer {token}"
         started = time.perf_counter_ns()
         connection = HTTPConnection("127.0.0.1", port, timeout=2)
         try:
-            connection.request("POST", "/v1/execute", raw, headers)
+            connection.request("GET" if health else "POST", "/healthz" if health else "/v1/execute", raw, headers)
             response = connection.getresponse()
             body = response.read(response_limit + 1)
             elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
@@ -96,35 +104,10 @@ def main() -> None:
         else:
             raise RuntimeError("dev gateway did not start")
 
-        for raw, authenticate, expected_status, expected_error in (
-            (payload, False, 401, "unauthorized"),
-            (b"{", True, 400, "invalid_request"),
-            (b" " * 65_537, True, 429, "request_too_large"),
-            (b"{}", True, 403, "policy_blocked"),
-            (changed_draft, True, 403, "policy_blocked"),
-        ):
-            if post(raw, authenticate)[:2] != (expected_status, {"error": expected_error}):
-                raise RuntimeError(f"expected sanitized HTTP {expected_status}")
-        status, warmup, _ = post(payload)
-        if status != 200:
-            raise RuntimeError("expected successful synthetic result")
-        verify_reply(request, warmup, now)
-        if (
-            warmup["candidates"] != exchange["result"]["candidates"]
-            or warmup["skill_versions"]
-            or warmup["model_revision"] != "synthetic-gateway-v1"
-        ):
-            raise RuntimeError("unexpected content, model, or skill selection in synthetic result")
-
-        samples = []
-        for _ in range(20):
-            status, result, elapsed = post(payload)
-            if status != 200:
-                raise RuntimeError("expected successful synthetic result")
-            verify_reply(request, result, now)
-            if result != warmup:
-                raise RuntimeError("synthetic result changed during the sample")
-            samples.append(elapsed)
+        if args:
+            probe_limits(call, payload, changed_draft, request, now)
+        else:
+            warmup, samples = benchmark(call, payload, changed_draft, request, exchange, now)
     finally:
         process.terminate()
         try:
@@ -136,6 +119,10 @@ def main() -> None:
 
     if stderr:
         raise RuntimeError("dev gateway emitted unexpected diagnostic output")
+    if args:
+        print("Loopback HTTP bounded fixture: health, auth, scope, atomic dispatch, quota and rate limits passed. Zero billed model calls.")
+        return
+
     samples.sort()
     p95 = samples[math.ceil(len(samples) * 0.95) - 1]
     print(
@@ -147,6 +134,60 @@ def main() -> None:
         f"p50 {statistics.median(samples):.2f} ms, p95 {p95:.2f} ms, "
         f"range {samples[0]:.2f} to {samples[-1]:.2f} ms, zero billed model calls."
     )
+
+
+def probe_limits(call: HTTPProbe, payload: bytes, changed_draft: bytes, request: dict, now: datetime) -> None:
+    if call(b"", False, health=True)[:2] != (200, {"status": "ok"}):
+        raise RuntimeError("expected content-free liveness")
+    if call(payload, False)[:2] != (401, {"error": "unauthorized"}):
+        raise RuntimeError("expected authenticated execution")
+    if call(changed_draft)[:2] != (403, {"error": "policy_blocked"}):
+        raise RuntimeError("expected fixed scope without consumption of dispatch quota")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = sorted(pool.map(call, (payload, payload)), key=lambda result: result[0])
+    if [status for status, _, _ in attempts] != [200, 429]:
+        raise RuntimeError("expected exactly one concurrent dispatch")
+    verify_reply(request, attempts[0][1], now)
+    if attempts[1][1] not in ({"error": "busy"}, {"error": "quota_exceeded"}):
+        raise RuntimeError("expected bounded concurrent dispatch")
+    following = [call(payload)[:2] for _ in range(3)]
+    if following[0] != (429, {"error": "quota_exceeded"}) or following[-1] != (429, {"error": "rate_limited"}):
+        raise RuntimeError("expected exhausted dispatch quota and rate window")
+
+
+def benchmark(
+    call: HTTPProbe, payload: bytes, changed_draft: bytes, request: dict, exchange: dict, now: datetime,
+) -> tuple[dict, list[float]]:
+    for raw, authenticate, expected_status, expected_error in (
+        (payload, False, 401, "unauthorized"),
+        (b"{", True, 400, "invalid_request"),
+        (b" " * 65_537, True, 429, "request_too_large"),
+        (b"{}", True, 403, "policy_blocked"),
+        (changed_draft, True, 403, "policy_blocked"),
+    ):
+        if call(raw, authenticate)[:2] != (expected_status, {"error": expected_error}):
+            raise RuntimeError(f"expected sanitized HTTP {expected_status}")
+    status, warmup, _ = call(payload)
+    if status != 200:
+        raise RuntimeError("expected successful synthetic result")
+    verify_reply(request, warmup, now)
+    if (
+        warmup["candidates"] != exchange["result"]["candidates"]
+        or warmup["skill_versions"]
+        or warmup["model_revision"] != "synthetic-gateway-v1"
+    ):
+        raise RuntimeError("unexpected content, model, or skill selection in synthetic result")
+
+    samples = []
+    for _ in range(20):
+        status, result, elapsed = call(payload)
+        if status != 200:
+            raise RuntimeError("expected successful synthetic result")
+        verify_reply(request, result, now)
+        if result != warmup:
+            raise RuntimeError("synthetic result changed during the sample")
+        samples.append(elapsed)
+    return warmup, samples
 
 
 if __name__ == "__main__":

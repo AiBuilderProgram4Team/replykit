@@ -120,6 +120,13 @@ Feature: Product interfaces and runtime deployment
     Then the gateway returns the safe rejection result
     And provider calls and private-content log entries both remain at zero
 
+  @FR-FULL-032
+  Scenario: Account limits and routes are resolved before client context
+    Given two authenticated accounts have separate context authority, model revisions and usage limits
+    When an account requests the other account's context or exceeds its own rate window
+    Then that request reaches neither configured provider
+    And the other account can execute against its own context with its pinned model revision
+
   @FR-FULL-033
   Scenario: Changing a BYOK endpoint invalidates credential binding
     Given a key is stored for one approved BYOK endpoint

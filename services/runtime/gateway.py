@@ -2,9 +2,11 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from hashlib import sha256
 from hmac import compare_digest
+from time import monotonic as _monotonic
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -22,7 +24,84 @@ _HTTP_FAILURES = {
     Failure.REQUEST_TOO_LARGE: 429,
     Failure.RESPONSE_TOO_LARGE: 429,
     Failure.INVALID_OUTPUT: 503,
+    Failure.QUOTA_EXCEEDED: 429,
 }
+
+
+@dataclass(frozen=True)
+class AccountLimits:
+    requests_per_window: int
+    window_seconds: int
+    max_dispatches: int
+    max_cost_nano_usd: int
+    dispatch_cost_nano_usd: int
+
+    def __post_init__(self) -> None:
+        positive = (self.requests_per_window, self.window_seconds, self.max_dispatches)
+        costs = (self.max_cost_nano_usd, self.dispatch_cost_nano_usd)
+        if any(type(value) is not int or value <= 0 for value in positive) or any(
+            type(value) is not int or value < 0 for value in costs
+        ):
+            raise ValueError("invalid gateway account limits")
+
+
+@dataclass(frozen=True)
+class GatewayAccount:
+    bearer_token: str = field(repr=False)
+    owner_id: str
+    authorized_scope: Callable[[], Authority | None]
+    provider: Provider
+    limits: AccountLimits | None
+
+
+@dataclass
+class _AccountUsage:
+    limits: AccountLimits
+    resets_at: float = 0
+    attempts: int = 0
+    dispatches: int = 0
+    spent: int = 0
+
+    def admit_attempt(self, now: float) -> bool:
+        if not self.resets_at or now >= self.resets_at:
+            self.resets_at = now + self.limits.window_seconds
+            self.attempts = 0
+        if self.attempts >= self.limits.requests_per_window:
+            return False
+        self.attempts += 1
+        return True
+
+    def reserve_dispatch(self) -> bool:
+        cost = self.spent + self.limits.dispatch_cost_nano_usd
+        if self.dispatches >= self.limits.max_dispatches or cost > self.limits.max_cost_nano_usd:
+            return False
+        self.dispatches += 1
+        self.spent = cost
+        return True
+
+
+@dataclass(frozen=True)
+class _Route:
+    owner_id: str
+    authorized_scope: Callable[[], Authority | None]
+    provider: Provider
+    capacity: asyncio.Lock
+    transport_capacity: asyncio.Lock
+    usage: _AccountUsage | None
+
+    @classmethod
+    def for_account(cls, account: GatewayAccount) -> "_Route":
+        transport_capacity = asyncio.Lock()
+        provider = account.provider
+
+        async def generate(prompt: GenerationInput) -> bytes:
+            async with transport_capacity:
+                return await provider.generate(prompt)
+
+        return cls(
+            account.owner_id, account.authorized_scope, replace(provider, generate=generate),
+            asyncio.Lock(), transport_capacity, _AccountUsage(account.limits) if account.limits else None,
+        )
 
 
 def _error(status: int, code: str) -> JSONResponse:
@@ -32,12 +111,19 @@ def _error(status: int, code: str) -> JSONResponse:
     return JSONResponse({"error": code}, status_code=status, headers=headers)
 
 
-def _authorized(request: Request, expected: bytes) -> bool:
+def _bearer_digest(request: Request) -> bytes | None:
     headers = request.headers.getlist("authorization")
     if len(headers) != 1:
-        return False
+        return None
     scheme, _, token = headers[0].partition(" ")
-    return scheme.lower() == "bearer" and compare_digest(token.encode("latin-1"), expected)
+    if scheme.lower() != "bearer" or not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
+        return None
+    return sha256(token.encode("ascii")).digest()
+
+
+def _authorized(request: Request, expected: bytes) -> bool:
+    digest = _bearer_digest(request)
+    return digest is not None and compare_digest(digest, sha256(expected).digest())
 
 
 async def _read_json_wire(request: Request, limit: int) -> bytes | Failure:
@@ -103,30 +189,68 @@ def create_app(
     clock: Callable[[], datetime] = _utc_now,
     synthetic_request: dict[str, Any] | None = None,
 ) -> FastAPI:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", bearer_token):
-        raise ValueError("configure a random URL-safe dev bearer token")
-    token = bearer_token.encode("ascii")
+    return _build_app(
+        (GatewayAccount(bearer_token, owner_id, authorized_scope, provider, None),),
+        budget=budget, clock=clock, monotonic=_monotonic, synthetic_request=synthetic_request,
+    )
+
+
+def create_account_app(
+    accounts: tuple[GatewayAccount, ...],
+    *,
+    budget: Budget = Budget(),
+    clock: Callable[[], datetime] = _utc_now,
+    monotonic: Callable[[], float] = _monotonic,
+    synthetic_request: dict[str, Any] | None = None,
+) -> FastAPI:
+    if not accounts or any(account.limits is None for account in accounts):
+        raise ValueError("each gateway account requires finite limits")
+    return _build_app(
+        accounts, budget=budget, clock=clock, monotonic=monotonic, synthetic_request=synthetic_request,
+    )
+
+
+def _build_app(
+    accounts: tuple[GatewayAccount, ...],
+    *,
+    budget: Budget,
+    clock: Callable[[], datetime],
+    monotonic: Callable[[], float],
+    synthetic_request: dict[str, Any] | None,
+) -> FastAPI:
+    routes = {}
+    owners = set()
+    for account in accounts:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", account.bearer_token):
+            raise ValueError("configure a random URL-safe gateway bearer token")
+        digest = sha256(account.bearer_token.encode("ascii")).digest()
+        if digest in routes or not account.owner_id.strip() or account.owner_id in owners:
+            raise ValueError("gateway account credentials and owners must be unique")
+        routes[digest] = _Route.for_account(account)
+        owners.add(account.owner_id)
+
     fixture = json.dumps(synthetic_request, sort_keys=True) if synthetic_request is not None else None
-    capacity = asyncio.Lock()
-    transport_capacity = asyncio.Lock()
-
-    async def generate(prompt: GenerationInput) -> bytes:
-        async with transport_capacity:
-            return await provider.generate(prompt)
-
-    bounded_provider = replace(provider, generate=generate)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+
+    @app.get("/healthz")
+    async def health() -> JSONResponse:
+        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
     @app.post("/v1/execute")
     async def execute_http(request: Request) -> JSONResponse:
-        if not _authorized(request, token):
+        digest = _bearer_digest(request)
+        route = routes.get(digest) if digest is not None else None
+        if route is None:
             return _error(401, "unauthorized")
-        if provider.is_cloud:
+        if route.provider.is_cloud:
             return _error(403, "policy_blocked")
-        if capacity.locked() or transport_capacity.locked():
+        if route.capacity.locked() or route.transport_capacity.locked():
             return _error(429, "busy")
+        usage = route.usage
+        if usage is not None and not usage.admit_attempt(monotonic()):
+            return _error(429, "rate_limited")
 
-        async with capacity:
+        async with route.capacity:
             try:
                 async with asyncio.timeout(budget.timeout_seconds) as limit:
                     raw = await _read_json_wire(request, budget.max_request_bytes)
@@ -146,8 +270,9 @@ def create_app(
                     result = await _run_until_disconnect(
                         request,
                         execute(
-                            raw, owner_id=owner_id, authorized_scope=authorized_scope,
-                            provider=bounded_provider, budget=replace(budget, timeout_seconds=remaining), clock=clock,
+                            raw, owner_id=route.owner_id, authorized_scope=route.authorized_scope,
+                            provider=route.provider, budget=replace(budget, timeout_seconds=remaining), clock=clock,
+                            reserve_dispatch=usage.reserve_dispatch if usage is not None else None,
                         ),
                     )
             except TimeoutError:

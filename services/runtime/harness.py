@@ -51,6 +51,7 @@ class Failure(StrEnum):
     REQUEST_TOO_LARGE = "request_too_large"
     RESPONSE_TOO_LARGE = "response_too_large"
     INVALID_OUTPUT = "invalid_output"
+    QUOTA_EXCEEDED = "quota_exceeded"
 
 
 @dataclass(frozen=True)
@@ -177,6 +178,7 @@ async def execute(
     provider: Provider,
     budget: Budget = Budget(),
     clock: Callable[[], datetime] = _utc_now,
+    reserve_dispatch: Callable[[], bool] | None = None,
 ) -> dict[str, Any] | Failure:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget.timeout_seconds
@@ -272,6 +274,8 @@ async def execute(
     async def invoke() -> bytes | Failure:
         if failure := gate():
             return failure
+        if reserve_dispatch is not None and not reserve_dispatch():
+            return Failure.QUOTA_EXCEEDED
         return await provider.generate(prompt)
 
     task = asyncio.create_task(invoke())

@@ -3,6 +3,19 @@ info:
   title: Communication Runtime
   version: 0.1.0
 paths:
+  /healthz:
+    get:
+      responses:
+        '200':
+          description: Process is serving HTTP
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                additionalProperties: false
+                properties:
+                  status: {const: ok}
   /v1/execute:
     post:
       security: [{bearerAuth: []}]
@@ -20,7 +33,7 @@ paths:
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Policy blocked}
-        '429': {description: Budget or rate limited}
+        '429': {description: Budget or rate limited, quota exhausted, or gateway busy}
         '503': {description: Provider unavailable}
 components:
   securitySchemes:

@@ -55,7 +55,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             clock=lambda: CLOCK,
         )
 
-    async def send(self, app, *, body=None, headers=None, disconnect=None, receive_body=None):
+    async def send(self, app, *, body=None, headers=None, disconnect=None, receive_body=None,
+                   method="POST", path="/v1/execute"):
         emitted = []
         body = self.raw if body is None else body
         chunks = [body] if isinstance(body, bytes) else body
@@ -81,10 +82,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             "type": "http",
             "asgi": {"version": "3.0"},
             "http_version": "1.1",
-            "method": "POST",
+            "method": method,
             "scheme": "http",
-            "path": "/v1/execute",
-            "raw_path": b"/v1/execute",
+            "path": path,
+            "raw_path": path.encode(),
             "query_string": b"",
             "headers": self.headers if headers is None else headers,
             "client": ("127.0.0.1", 12345),
@@ -182,6 +183,86 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 503)
         self.assertEqual(result, {"error": "provider_unavailable"})
         self.assertEqual(self.calls, 1)
+
+    def account(self, **changes):
+        from services.runtime.gateway import AccountLimits, GatewayAccount
+
+        return replace(GatewayAccount(
+            bearer_token=self.token, owner_id=self.authority.owner_id,
+            authorized_scope=lambda: self.authority, provider=self.provider,
+            limits=AccountLimits(
+                requests_per_window=4, window_seconds=30, max_dispatches=3,
+                max_cost_nano_usd=4, dispatch_cost_nano_usd=3,
+            ),
+        ), **changes)
+
+    def account_app(self, *accounts, **options):
+        from services.runtime.gateway import create_account_app
+
+        return create_account_app(accounts, clock=lambda: CLOCK, **options)
+
+    async def test_identity_fixes_provider_and_context_lease_independently_of_body(self):
+        other_token = secrets.token_urlsafe()
+        other_authority = replace(self.authority, owner_id="other-owner", binding=replace(
+            self.authority.binding, conversation_id="other-conversation",
+        ))
+        app = self.account_app(self.account(), self.account(
+            bearer_token=other_token, owner_id=other_authority.owner_id,
+            authorized_scope=lambda: other_authority,
+            provider=replace(self.provider, model_revision="other-pinned-revision"),
+        ))
+        other_headers = [(b"authorization", f"Bearer {other_token}".encode()), self.headers[1]]
+
+        self.assertEqual((await self.send(app, headers=other_headers))[:2],
+                         (403, {"error": "policy_blocked"}))
+        self.assertEqual(self.calls, 0)
+        status, result, _ = await self.send(app)
+        self.assertEqual((status, result["model_revision"]), (200, "synthetic-gateway-v1"))
+        other_request = json.loads(self.raw)
+        other_request["context"]["conversation_id"] = "other-conversation"
+        status, result, _ = await self.send(app, body=json.dumps(other_request).encode(), headers=other_headers)
+        self.assertEqual((status, result["model_revision"], self.calls), (200, "other-pinned-revision", 2))
+
+    async def test_cost_reservation_is_atomic_and_spent_after_dispatch_error(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fail_after_dispatch(_prompt):
+            self.calls += 1
+            entered.set()
+            await release.wait()
+            raise RuntimeError("SYNTHETIC_PROVIDER_SENTINEL")
+
+        app = self.account_app(self.account(provider=replace(self.provider, generate=fail_after_dispatch)))
+        first = asyncio.create_task(self.send(app))
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            self.assertEqual(await self.send(app), (429, {"error": "busy"}, 0))
+        finally:
+            release.set()
+        self.assertEqual((await first)[:2], (503, {"error": "provider_unavailable"}))
+        self.assertEqual((await self.send(app))[:2], (429, {"error": "quota_exceeded"}))
+        self.assertEqual(self.calls, 1)
+
+    async def test_rate_window_counts_invalid_attempts_without_charging_dispatch(self):
+        now = 50.0
+        account = self.account()
+        app = self.account_app(replace(account, limits=replace(account.limits, requests_per_window=2)),
+                               monotonic=lambda: now)
+        for _ in range(2):
+            self.assertEqual((await self.send(app, body=b"broken"))[:2], (400, {"error": "invalid_request"}))
+        now = 79.99
+        self.assertEqual(await self.send(app), (429, {"error": "rate_limited"}, 0))
+        now = 80
+        self.assertEqual((await self.send(app))[0], 200)
+        self.assertEqual((await self.send(app))[:2], (429, {"error": "quota_exceeded"}))
+        self.assertEqual(self.calls, 1)
+
+    async def test_health_is_content_free_and_does_not_dispatch(self):
+        app = self.account_app(self.account())
+        self.assertEqual(await self.send(app, path="/healthz", method="GET", headers=[]),
+                         (200, {"status": "ok"}, 0))
+        self.assertEqual(self.calls, 0)
 
     async def test_disconnect_does_not_admit_more_work_while_transport_is_still_active(self):
         started = asyncio.Event()

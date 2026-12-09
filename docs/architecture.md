@@ -42,6 +42,14 @@ Offline evolution: attribution (context/parser, routing, retrieval, preference, 
 ## Data / deployment
 See data.md and security.md. U06 serves the loopback development path. U32–U35 own managed, BYOK, self-hosted and on-device support. Use the actual capability and policy for the approved route on each request. If a route fails, abstain or use only the fallback explicitly authorized for that request. Separate device control, billing and inference. Record endpoint-specific retention evidence before any retention claim.
 
+| Deployment | Execution and authentication |
+|---|---|
+| Local-only | The device runs its local adapter without a service account or HTTP request. A missing local model leaves the feature unavailable. |
+| Self-hosted | The operator provides the API origin and credentials. The service uses the versioned execution contract and the operator's configured provider. |
+| Managed | ReplyKit authenticates the account. The gateway resolves the authorized route and quota server-side, independently of any conversation payload. |
+
+BYOK specifies who controls the model provider credential. Account credentials and provider credentials serve separate boundaries.
+
 ## ADR candidates
 - ADR-001 native iOS first, shared contract rather than cross-platform UI; gate U02.
 - ADR-002 no Beeper/Telegram dependency; user-driven capture, fallback import.
