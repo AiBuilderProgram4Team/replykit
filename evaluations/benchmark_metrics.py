@@ -271,11 +271,13 @@ def decision_summary(observations: Sequence[DecisionObservation], *, bins: int =
         raise ValueError("calibration bin count must be a positive integer")
     by_origin = defaultdict(list)
     rotations = defaultdict(dict)
+    shown_orders = set()
     known_truth = {}
     case_options = {}
     for observation in observations:
         options = _unique_labels(observation.options, minimum=2)
         case = (observation.origin, observation.case_id)
+        order = (case, tuple(observation.options))
         if (
             not _label(observation.origin)
             or observation.origin not in _RATING_ORIGINS
@@ -283,6 +285,7 @@ def decision_summary(observations: Sequence[DecisionObservation], *, bins: int =
             or type(observation.rotation) is not int
             or observation.rotation < 0
             or observation.rotation in rotations[case]
+            or order in shown_orders
             or (observation.choice is not None and (not _label(observation.choice) or observation.choice not in options))
             or (observation.truth is not None and (not _label(observation.truth) or observation.truth not in options))
             or case_options.setdefault(case, options) != options
@@ -301,6 +304,7 @@ def decision_summary(observations: Sequence[DecisionObservation], *, bins: int =
                 raise ValueError("invalid decision probability vector")
         by_origin[observation.origin].append(observation)
         rotations[case][observation.rotation] = observation.choice
+        shown_orders.add(order)
 
     results = {}
     for origin, rows in sorted(by_origin.items()):

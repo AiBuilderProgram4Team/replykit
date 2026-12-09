@@ -128,6 +128,7 @@ class DecisionMetricsTests(unittest.TestCase):
         base = DecisionObservation("case-one", "human", ("x", "y"), "x", (0.75, 0.25), "x", 0)
         for observations in (
             (base, base),
+            (base, replace(base, rotation=1)),
             (replace(base, probabilities=(0.5, 0.4)),),
             (replace(base, probabilities=(float("inf"), 0.0)),),
             (replace(base, probabilities=(True, 0.0)),),
