@@ -98,6 +98,15 @@ class BenchmarkReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(sum(stage["latency_ms"]["missing"] for stage in stages), 0)
         self.assertTrue(all(stage["latency_ms"]["p95"] is None for stage in stages))
 
+    async def test_latency_counts_abstentions_that_reuse_a_decision(self):
+        report = self.build()
+        stage_rows = report["operational"]["by_origin"]["synthetic_rehearsal"]
+        d_rows = [row for row in stage_rows if row["role"] == "D"]
+        self.assertEqual(sum(row["attempts"] for row in d_rows), 2)
+        self.assertEqual(sum(row["latency_ms"]["n"] for row in d_rows), 2)
+        self.assertEqual(sum(row["failures"] for row in d_rows), 0)
+        self.assertEqual(report["port_invocations"], {"generation": 6, "decision": 4})
+
     async def test_rejects_successful_operations_without_corresponding_dispatch(self):
         ledger = json.loads(self.operations)
         slot = next(row for row in ledger["operations"] if row["case_id"] == "S03" and row["stage"] == "A")

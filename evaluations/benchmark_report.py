@@ -1,6 +1,5 @@
 import argparse
 import hashlib
-import hmac
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -11,7 +10,7 @@ from pathlib import Path
 from evaluations.benchmark_calibration import calibration_report, prepare_calibration
 from evaluations.benchmark_metrics import OperationObservation, _number, operation_summary
 from evaluations.benchmark_protocol import BenchmarkError, FrozenBenchmark, _object, load_frozen_benchmark
-from evaluations.benchmark_review import _MAX_BYTES, _digest, _read_private, prepare_review, review_summary
+from evaluations.benchmark_review import _MAX_BYTES, _read_private, prepare_review, review_summary
 from evaluations.benchmark_study import StudyCapture, StudyOperation
 from services.runtime.harness import SUPPORTED_TASKS
 
@@ -145,7 +144,7 @@ def _observed_operations(document, cases, responses, decisions, origin):
             raise BenchmarkError("study operation disagrees with its response or decision")
         calls.update(generation=generation, decision=decision)
         statuses[status] += 1
-        if generation or decision:
+        if available or generation or decision:
             observations.append(OperationObservation(
                 provider="study_pipeline", role=stage, route=task, device="local_cli",
                 network="fixture_offline" if origin == "synthetic_rehearsal" else "unrecorded",

@@ -49,4 +49,4 @@ python -m evaluations.openrouter_study run dev "$new_private_directory" \
   --max-usd "$approved_ceiling" --retention-confirmed --skill-preview-approved
 ```
 
-The holdout additionally requires `--holdout-approved` for its exact plan. The private folder contains the responses, rotated decisions and redacted operation receipts. Inspect the receipts before requesting independent verification of the two artifact digests. The recorded timings cover CLI execution. Device latency requires its own measurement.
+The holdout additionally requires `--holdout-approved` for its exact plan. The private folder contains the responses, rotated decisions and redacted operation receipts. Inspect the receipts before requesting independent verification of all three artifact digests. The recorded timings cover CLI execution. Device latency requires its own measurement.
