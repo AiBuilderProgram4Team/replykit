@@ -42,3 +42,9 @@ xcrun simctl launch "$simulator" local.communication.synthetic-host
 Terminate `local.communication.spike` with `xcrun simctl terminate` if it is running. Tap **Synthetic composer**, choose the Communication Spike keyboard with Full Access off, type a letter and space, delete the space, then switch back with the globe. The letter should remain in the separate host's draft.
 
 A physical test requires a signing team with provisioning for both bundle identifiers and their shared App Group. Use only authorized test hardware and a synthetic host conversation. The project targets iOS 17 at build time. The simulator verification targets iOS 26.5.
+
+## Local context parser
+
+The U03 parser accepts an explicitly supplied upright image and a whole-pixel rectangle measured from its top-left corner. It crops before running Apple Vision locally. The parser returns editable, ordered line candidates. It assigns left and right speakers only after the caller identifies that layout and leaves uncertain candidates unknown. Repeated text stays in the draft. A caller presents the candidates for correction before confirming a context snapshot. Confirmation preserves candidate IDs and provenance, bounds the payload and leaves recipient identity unverified.
+
+Run `swift test --package-path apps/ios` from the repository root. The held-out test renders its synthetic frames in memory and reports aggregate character edits per reference character, speaker accuracy, and missing and extra lines. Geometry matches a recognized line to its expected row for speaker scoring, independently of transcription. The fixtures cover selected English and Traditional Chinese text layouts. This unit does not add a capture source or a photo import screen.
