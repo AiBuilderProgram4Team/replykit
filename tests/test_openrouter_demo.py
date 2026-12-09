@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from services.runtime.harness import GenerationInput
-from services.runtime.openrouter_demo import create_provider
+from services.runtime.openrouter_demo import create_provider, parse_completion
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +27,17 @@ TEST_KEY = "sk-or-synthetic-key"
 
 
 class OpenRouterDemoTests(unittest.IsolatedAsyncioTestCase):
+    def test_outer_response_rejects_ambiguous_billing_and_nonfinite_values(self):
+        response = json.dumps(API_RESPONSE)
+        for raw in (
+            response.replace('"cost": 0.001056', '"cost": 0.009, "cost": 0.001056'),
+            response.replace('"cost": 0.001056', '"cost": 1e999999999999999999999999'),
+            response.replace('"model": "openai/gpt-5.4-mini"', '"model": "unexpected", "model": "openai/gpt-5.4-mini"'),
+            response[:-1] + ', "unknown": NaN}',
+        ):
+            with self.assertRaises(ValueError):
+                parse_completion(raw.encode())
+
     async def test_one_approved_attempt_is_shared_by_concurrent_and_restarted_providers(self):
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory) / "attempt.started"

@@ -12,3 +12,21 @@ python -m evaluations.benchmark check-ready
 `rehearse` uses the smoke and development cases, deterministic fixture ratings and mock operation records. It checks the A/B/C/D pairing, aggregation, decision scoring and reporting with zero model calls. The output identifies the records as `synthetic_rehearsal`.
 
 `check-ready` reports the frozen inputs and exits nonzero while benchmark evidence is missing. A live comparison needs approved endpoints and verified account retention, pre-specified sample size and regression thresholds, authorized runs for all four variants, and human ratings of blinded outputs. Bind each rating to the frozen inputs, exact response artifacts and run configuration. Keep ratings and response artifacts outside the repository. Report aggregate results with the frozen rubric revision, paired uncertainty, subgroup and order effects, decision coverage and calibration, p50/p95, errors and cost. Release approval follows the [release gates](release-gates.json).
+
+## Rehearse collection and human review
+
+Run each partition separately. The collector exercises all four variants through the real request and decision validators with local fixture providers. It preserves explicit abstentions and records unavailable slots. Protected holdout cases are excluded from rehearsal.
+
+```sh
+review_dir=$(mktemp -d)
+python -m evaluations.benchmark_collect "$review_dir/responses.json" --split smoke
+python -m evaluations.benchmark_review new-seed "$review_dir/seed.txt"
+python -m evaluations.benchmark_review export "$review_dir/responses.json" "$review_dir/seed.txt" "$review_dir/pass-0.html" --pass 0
+python -m evaluations.benchmark_review export "$review_dir/responses.json" "$review_dir/seed.txt" "$review_dir/pass-1.html" --pass 1
+```
+
+Open each HTML file locally to use its rubric and download a JSON rating. Share only the assigned HTML packet with a reviewer. Keep the private seed and response bundle coordinator-only. Import downloaded ratings with `python -m evaluations.benchmark_review import "$review_dir/responses.json" "$review_dir/seed.txt" <rating-files>`. Rehearsal imports retain their fixture provenance. For a measured packet, supply `--verified-artifact-digest` from the independent verifier who checked the live run and the response artifact. The digest binds the export and import to that artifact. See the [study design for review](study-design.md).
+
+## OpenRouter baseline pilot
+
+`python -m evaluations.openrouter_pilot` prints the frozen three-case baseline plan without reading account credentials or sending a request. A live pilot requires approval for up to three calls under US$0.02, the effective retention confirmation, and `--approval-id <recorded-uuid> --confirm-budget-and-retention`. Its exclusive local marker prevents reuse. Requests stop if usage is unavailable or a reported charge exceeds its estimate. This pilot checks output shape and records per-case costs and local execution time for Reply, Understand and Review. It yields no human comparison or user-facing latency evidence.

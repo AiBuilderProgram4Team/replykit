@@ -21,6 +21,10 @@ _METADATA = {"contact_id", "scenario_id", "language", "tags"}
 _HOLDOUT_FIELDS = _METADATA | {"id", "split", "task", "messages", "intent"}
 _TASKS = {"reply", "review", "understand", "outcome"}
 _SPEAKERS = {"self", "other", "unknown"}
+_UNDERSTAND_INTENT = {
+    "zh-TW": "整理選定訊息裡可確定的內容，區分推測與未知。",
+    "en": "Explain what is supported by the selected messages, separately from inference and uncertainty.",
+}
 
 
 class BenchmarkError(ValueError):
@@ -39,6 +43,12 @@ class BenchmarkCase:
     messages: tuple[tuple[str, str], ...] = field(repr=False)
     intent: str | None = field(repr=False)
     draft: str | None = field(repr=False)
+
+    @property
+    def effective_intent(self) -> str | None:
+        if self.intent is None and self.task == "understand":
+            return _UNDERSTAND_INTENT.get(self.language)
+        return self.intent
 
 
 @dataclass(frozen=True)
