@@ -18,6 +18,14 @@ Feature: Verified context, learning, decision routing, and skills
     And uncertain OCR and gaps remain visible as uncertainty
 
   @FR-FULL-014
+  Scenario: Each screenshot needs its own room confirmation
+    Given the active session has a screenshot preview for a new import
+    When the user leaves the screenshot's conversation unconfirmed
+    Then the preview cannot join the session
+    And confirmation of any earlier screenshot does not apply
+    And a later confirmation only permits this import while its session and revision are current
+
+  @FR-FULL-014
   Scenario: Revocation stops collection and invalidates cached context
     Given a capture session with temporary frames and a pending OCR result
     When the user withdraws capture consent

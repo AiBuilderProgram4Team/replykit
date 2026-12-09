@@ -181,7 +181,10 @@ struct LocalSessionView: View {
             if let imageRead { await recognizeImage(imageRead) }
         }
         .sheet(item: $imagePreview) { preview in
-            ImageReview(preview: preview) { appendImage(preview) }
+            ImageReview(preview: preview) { roomConfirmed in
+                appendImage(preview, roomConfirmed: roomConfirmed)
+            }
+            .id(preview.id)
         }
     }
 
@@ -288,9 +291,9 @@ struct LocalSessionView: View {
         return bytes
     }
 
-    private func appendImage(_ preview: ImagePreview) {
+    private func appendImage(_ preview: ImagePreview, roomConfirmed: Bool) {
         let now = Date()
-        guard imagePreview?.id == preview.id else { return }
+        guard roomConfirmed, imagePreview?.id == preview.id else { return }
         imagePreview = nil
         guard matchingSession(preview.ticket, at: now) != nil else {
             status = "對話已變更或結束，請重新選擇截圖。"
@@ -426,8 +429,9 @@ struct LocalSessionView: View {
 
     private struct ImageReview: View {
         @Environment(\.dismiss) private var dismiss
+        @State private var roomConfirmed = false
         let preview: ImagePreview
-        let append: () -> Void
+        let append: (Bool) -> Void
 
         private var coverageDescription: String {
             switch preview.ticket.region {
@@ -444,6 +448,9 @@ struct LocalSessionView: View {
                         Text(coverageDescription)
                             .font(.subheadline)
                             .accessibilityIdentifier("sessionImageCoverage")
+                        Toggle("我確認這張截圖屬於目前對話", isOn: $roomConfirmed)
+                            .accessibilityIdentifier("confirmSessionImageConversation")
+                            .accessibilityHint("請和原始聊天核對。不確定時請取消。")
                         ForEach(preview.selection.snapshot.messages.indices, id: \.self) { index in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(LocalSessionView.certaintyLabel(preview.selection.coverage.observations[index].certainty))
@@ -468,7 +475,8 @@ struct LocalSessionView: View {
                             .accessibilityIdentifier("cancelSessionImage")
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("另存一段", action: append)
+                        Button("另存一段") { append(roomConfirmed) }
+                            .disabled(!roomConfirmed)
                             .accessibilityIdentifier("appendSessionImage")
                     }
                 }

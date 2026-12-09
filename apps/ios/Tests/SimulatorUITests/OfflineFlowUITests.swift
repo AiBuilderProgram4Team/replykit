@@ -345,10 +345,26 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists, "The selected half must retain the upper message")
         XCTAssertFalse(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
-        app.buttons["appendSessionImage"].tap()
+        let append = app.buttons["appendSessionImage"]
+        XCTAssertFalse(append.isEnabled, "An unconfirmed screenshot cannot be added")
+        let confirmRoom = app.descendants(matching: .any)["confirmSessionImageConversation"].firstMatch
+        XCTAssertTrue(confirmRoom.exists, "The room attestation control must be accessible")
+        let nativeSwitch = confirmRoom.switches.firstMatch
+        let switchControl = nativeSwitch.exists ? nativeSwitch : confirmRoom
+        let switchTap = switchControl.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+        switchTap.tap()
+        let appendEnabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: append)
+        XCTAssertEqual(XCTWaiter.wait(for: [appendEnabled], timeout: 2), .completed,
+                       "Attesting to the room must enable append")
+        switchTap.tap()
+        XCTAssertFalse(append.isEnabled, "Withdrawing confirmation must disable append")
+        switchTap.tap()
+        append.tap()
         XCTAssertTrue(app.staticTexts["sessionSegment0"].waitForExistence(timeout: 5), "Append must create segment zero")
         XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists)
         XCTAssertFalse(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
+        XCTAssertTrue(app.staticTexts["未指定說話者 · 文字未確認"].exists,
+                      "Room attestation must leave speaker and OCR text unconfirmed")
 
         scrollTo(region, in: app, upwards: false)
         region.tap()
@@ -357,6 +373,7 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 10), "OCR preview must reappear on a new import")
         XCTAssertEqual(coverage.label, "辨識範圍為截圖下半部。上半部未掃描。",
                        "A new import must report its own region, including which half was omitted")
+        XCTAssertFalse(append.isEnabled, "A new screenshot ticket requires its own confirmation")
         app.buttons["cancelSessionImage"].tap()
         XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
