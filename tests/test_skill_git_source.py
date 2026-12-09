@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
+from services.runtime.skill_checkpoint import GitRevisionGrant, reopen_checkpoint, write_checkpoint
 from services.runtime.skill_exchange import ImportPermit, SharePermit, SkillExchangeRejected, SkillQuarantine
 from services.runtime.skill_git_source import GitImportPermit, GitSkillSourceRejected, read_git_skill
 from services.runtime.skill_package import verify_skill_package
@@ -214,6 +215,33 @@ class GitSkillSourceTests(unittest.TestCase):
         self.make_package()
         restaged = quarantine.stage_local(self.folder, approved.approval)
         self.assertEqual(restaged.git_commit, approved.commit)
+
+    def test_git_update_review_and_checkpoint_stay_pinned_after_working_tree_changes(self):
+        original = self.permit()
+        quarantine = SkillQuarantine(self.scope)
+        staged = quarantine.stage_git(original)
+        self.make_package(version="2.0.0", body=b"SYNTHETIC_NEW_INSTRUCTIONS")
+        latest = self.permit()
+        self.make_package(version="3.0.0", body=b"SYNTHETIC_UNREVIEWED_HEAD")
+        self.commit()
+
+        path = self.root / "quarantine.json"
+        digest = write_checkpoint(path, quarantine, scope=self.scope)
+        grants = {original.approval.pin: GitRevisionGrant(original)}
+        with patch("subprocess.Popen", side_effect=AssertionError("review and recovery must not launch Git")):
+            reopened = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+            review = reopened.review_git_update(latest)
+        self.assertEqual(reopened.current("safe-reply", scope=self.scope), staged)
+        self.assertEqual(review.current.git_commit, original.commit)
+        self.assertEqual(review.proposed.git_commit, latest.commit)
+        self.assertEqual(review.proposed.pin, latest.approval.pin)
+        self.assertEqual({change.name for change in review.changed_files}, {"SKILL.md", "manifest.yaml"})
+        self.assertNotIn(b"exchange/safe-reply", path.read_bytes())
+        self.assertNotIn(str(self.repo).encode(), path.read_bytes())
+        with patch("services.runtime.skill_git_source._open_objects", side_effect=AssertionError("unapproved Git read")):
+            grants[original.approval.pin] = GitRevisionGrant(replace(original, commit=latest.commit))
+            with self.assertRaises(SkillExchangeRejected):
+                reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
 
     def test_git_stage_uses_current_dependency_selection(self):
         original = self.folder

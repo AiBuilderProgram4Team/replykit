@@ -1,13 +1,22 @@
 import json
+import os
+import stat
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZipFile
 
+from services.runtime import skill_checkpoint
+from services.runtime.skill_checkpoint import (
+    ForkRevisionGrant, LocalRevisionGrant, reopen_checkpoint, write_checkpoint,
+)
 from services.runtime.skill_exchange import ImportPermit, SharePermit, SkillExchangeRejected, SkillQuarantine
 from services.runtime.skill_package import SkillPackageRejected, verify_skill_package, verify_skill_package_bytes
 
@@ -23,13 +32,14 @@ class SkillExchangeTests(unittest.TestCase):
         self.permissions = frozenset({"selected_context"})
 
     def make_package(self, name="synthetic-reply", version="1.0.0", *,
-                     body="Compare two synthetic replies.", permissions=None, dependencies=(), files=None):
+                     body="Compare two synthetic replies.", permissions=None, dependencies=(), files=None,
+                     source="https://example.invalid/SYNTHETIC_PRIVATE_ORIGIN", revision="a" * 40, license="MIT"):
         selected_permissions = self.permissions if permissions is None else permissions
         folder = self.root / str(uuid4()) / name
         folder.mkdir(parents=True)
         documents = {
             "SKILL.md": (
-                f"---\nname: {name}\ndescription: A synthetic reply fixture.\nlicense: MIT\n"
+                f"---\nname: {name}\ndescription: A synthetic reply fixture.\nlicense: {license}\n"
                 f"metadata:\n  version: '{version}'\n  private: SYNTHETIC_PRIVATE_HEADER\n---\n{body}\n"
             ).encode(),
             **(files or {}),
@@ -49,9 +59,9 @@ class SkillExchangeTests(unittest.TestCase):
                 for pin in dependencies
             ],
             "provenance": {
-                "source": "https://example.invalid/SYNTHETIC_PRIVATE_ORIGIN",
-                "revision": "a" * 40,
-                "license": "MIT",
+                "source": source,
+                "revision": revision,
+                "license": license,
             },
             "integrity": {filename: sha256(contents).hexdigest() for filename, contents in documents.items()},
         }), encoding="utf-8")
@@ -205,3 +215,229 @@ class SkillExchangeTests(unittest.TestCase):
         ):
             with self.subTest(bad=tuple(bad)), self.assertRaises(SkillPackageRejected):
                 verify_skill_package_bytes(directory.name, bad)
+
+    def test_update_review_compares_exact_provenance_permissions_dependencies_and_file_hashes(self):
+        first, first_permit = self.stage(self.make_package(files={"CHANGELOG.md": b"synthetic old entry"}))
+        dependency, _ = self.stage(self.make_package("synthetic-rules"))
+        first_share = self.exchange.prepare_share(first_permit, name="synthetic-share", version="1.0.0")
+        expanded = self.permissions | {"scoped_memory"}
+        candidate = self.make_package(
+            version="2.0.0", body="SYNTHETIC_PRIVATE_PROSE", dependencies=[dependency.package.pin],
+            files={"LICENSE": b"synthetic license text"}, permissions=expanded,
+            source="https://example.invalid/SYNTHETIC_NEW_ORIGIN", revision="b" * 40, license="Apache-2.0",
+        )
+        permit = self.permit(candidate, permissions=expanded, known_dependencies={"synthetic-rules": dependency.package})
+
+        review = self.exchange.review_local_update(candidate, permit)
+        self.assertEqual(review.current.pin, first_permit.pin)
+        self.assertEqual(review.proposed.pin, permit.pin)
+        self.assertEqual(review.current.source, first.package.source)
+        self.assertEqual(review.proposed.source, "https://example.invalid/SYNTHETIC_NEW_ORIGIN")
+        self.assertEqual((review.current.license, review.proposed.license), ("MIT", "Apache-2.0"))
+        self.assertEqual(review.proposed.source_revision, "b" * 40)
+        self.assertEqual(review.proposed.permissions - review.current.permissions, {"scoped_memory"})
+        self.assertEqual(review.proposed.dependencies, (dependency.package.pin,))
+        changes = {item.name: (item.before, item.after) for item in review.changed_files}
+        self.assertEqual(set(changes), {"manifest.yaml", "SKILL.md", "CHANGELOG.md", "LICENSE"})
+        self.assertEqual(changes["manifest.yaml"], (first_permit.pin.digest, permit.pin.digest))
+        self.assertEqual(changes["SKILL.md"][1], sha256((candidate / "SKILL.md").read_bytes()).hexdigest())
+        self.assertIsNone(changes["LICENSE"][0])
+        self.assertIsNone(changes["CHANGELOG.md"][1])
+        self.assertNotIn("SYNTHETIC_PRIVATE", repr(review))
+        self.assertNotIn("SYNTHETIC_NEW_ORIGIN", repr(review))
+        self.assertEqual(self.exchange.current("synthetic-reply", scope=self.scope), first)
+        self.assertTrue(self.exchange.review_share(first_share, scope=self.scope))
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.stage_local(candidate, permit)
+
+    def test_checkpoint_reopens_history_from_independent_grants_without_pending_share_or_private_bytes(self):
+        first_path = self.make_package(body="SYNTHETIC_PRIVATE_PROMPT")
+        first, first_permit = self.stage(first_path)
+        second_path = self.make_package(version="2.0.0")
+        second, second_permit = self.stage(second_path)
+        prepared = self.exchange.prepare_share(second_permit, name="synthetic-share", version="1.0.0")
+        share = SharePermit(self.scope, second.package.pin, prepared.digest, prepared.review_id)
+        path = self.root.resolve() / "quarantine.json"
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        self.assertEqual(digest, sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertNotIn(b"SYNTHETIC_PRIVATE_", path.read_bytes())
+        self.assertNotIn(str(prepared.review_id).encode(), path.read_bytes())
+        grants = {
+            first_permit.pin: LocalRevisionGrant(first_permit, first_path),
+            second_permit.pin: LocalRevisionGrant(second_permit, second_path),
+        }
+        reopened = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        self.assertEqual(reopened.current("synthetic-reply", scope=self.scope), second)
+        self.assertEqual(reopened.restore(first_permit), first)
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.export(prepared, share)
+
+    def test_reopen_denies_tampering_wrong_scope_and_missing_or_modified_artifact(self):
+        source = self.make_package()
+        _, permit = self.stage(source)
+        path = self.root.resolve() / "quarantine.json"
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        grants = {permit.pin: LocalRevisionGrant(permit, source)}
+
+        with patch("services.runtime.skill_checkpoint.verify_skill_package", side_effect=AssertionError("early disk read")):
+            with self.assertRaises(SkillExchangeRejected):
+                reopen_checkpoint(path, expected_digest=digest, scope=self.other_scope, grants=grants)
+            with self.assertRaises(SkillExchangeRejected):
+                reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={})
+
+        original_bytes = path.read_bytes()
+        path.write_bytes(original_bytes + b" ")
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        path.write_bytes(original_bytes[:-5])
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=sha256(path.read_bytes()).hexdigest(), scope=self.scope, grants=grants)
+        path.write_bytes(original_bytes)
+        (source / "SKILL.md").write_bytes(b"SYNTHETIC_CHANGED_ARTIFACT")
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+
+    def test_checkpoint_restores_fork_only_from_separately_approved_parent(self):
+        source = self.make_package()
+        _, parent = self.stage(source)
+        fork = self.exchange.fork(parent, name="synthetic-fork", version="1.0.0")
+        fork_permit = ImportPermit(self.scope, fork.package.pin, self.permissions)
+        path = self.root.resolve() / "quarantine.json"
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        fork_grant = ForkRevisionGrant(fork_permit, parent.pin)
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={fork_permit.pin: fork_grant})
+        recovered = reopen_checkpoint(
+            path, expected_digest=digest, scope=self.scope,
+            grants={parent.pin: LocalRevisionGrant(parent, source), fork_permit.pin: fork_grant},
+        )
+        self.assertEqual(recovered.current("synthetic-fork", scope=self.scope), fork)
+
+    def test_checkpoint_revalidates_historical_dependency_pins_and_preserves_rollback_guards(self):
+        grants = {}
+
+        def stage(folder, **options):
+            selected, permit = self.stage(folder, **options)
+            grants[permit.pin] = LocalRevisionGrant(permit, folder)
+            return selected, permit
+
+        base, base_permit = stage(self.make_package("synthetic-rules"))
+        old, old_permit = stage(self.make_package(dependencies=(base.package.pin,)),
+                                known_dependencies={base.package.pin.name: base.package})
+        newer, _ = stage(self.make_package(version="2.0.0"))
+        stage(self.make_package("synthetic-rules", version="2.0.0"))
+        path = self.root.resolve() / "quarantine.json"
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        recovered = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        self.assertEqual(recovered.current("synthetic-reply", scope=self.scope), newer)
+        with self.assertRaises(SkillExchangeRejected):
+            recovered.restore(old_permit)
+        self.assertEqual(recovered.restore(base_permit), base)
+        self.assertEqual(recovered.restore(old_permit), old)
+
+    def test_checkpoint_denies_reopen_when_any_independent_permission_expires(self):
+        broad = self.permissions | {"scoped_memory"}
+        source = self.make_package(permissions=broad)
+        _, original = self.stage(source, permissions=broad)
+        latest = self.make_package(version="2.0.0")
+        _, current = self.stage(latest)
+        path = self.root.resolve() / "quarantine.json"
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        grants = {
+            original.pin: LocalRevisionGrant(replace(original, permission_ceiling=self.permissions), source),
+            current.pin: LocalRevisionGrant(current, latest),
+        }
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        grants[original.pin] = LocalRevisionGrant(original, source)
+        recovered = reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        with self.assertRaises(SkillExchangeRejected):
+            recovered.restore(original)
+
+    def test_concurrent_checkpoints_to_one_path_publish_only_one_complete_snapshot(self):
+        path = self.root.resolve() / "quarantine.json"
+        start = Barrier(2)
+
+        def save():
+            start.wait(timeout=5)
+            try:
+                return write_checkpoint(path, self.exchange, scope=self.scope)
+            except SkillExchangeRejected:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            successful = [digest for digest in pool.map(lambda _: save(), range(2)) if digest is not None]
+        self.assertEqual(successful, [sha256(path.read_bytes()).hexdigest()])
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        reopen_checkpoint(path, expected_digest=successful[0], scope=self.scope, grants={})
+
+    def test_checkpoint_publication_is_atomic_no_overwrite_and_fails_closed_for_links(self):
+        path = self.root.resolve() / "quarantine.json"
+        with patch("services.runtime.skill_checkpoint.os.fsync", side_effect=OSError("synthetic interrupted write")):
+            with self.assertRaises(SkillExchangeRejected):
+                write_checkpoint(path, self.exchange, scope=self.scope)
+        self.assertFalse(path.exists())
+        self.assertEqual(list(path.parent.iterdir()), [])
+
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            write_checkpoint(path, self.exchange, scope=self.scope)
+        self.assertEqual(sha256(path.read_bytes()).hexdigest(), digest)
+        symlink = path.with_name("alias.json")
+        symlink.symlink_to(path)
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(symlink, expected_digest=digest, scope=self.scope, grants={})
+
+    def test_directory_sync_failure_reports_recoverable_published_checkpoint(self):
+        path = self.root.resolve() / "quarantine.json"
+        fsync = os.fsync
+
+        def interrupt_directory_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("synthetic interruption after publication")
+            fsync(fd)
+
+        with patch("services.runtime.skill_checkpoint.os.fsync", side_effect=interrupt_directory_sync):
+            with self.assertRaises(SkillExchangeRejected) as caught:
+                write_checkpoint(path, self.exchange, scope=self.scope)
+
+        self.assertIsInstance(caught.exception, skill_checkpoint.CheckpointDurabilityUncertain)
+        digest = caught.exception.digest
+        self.assertEqual(sha256(path.read_bytes()).hexdigest(), digest)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={})
+        with self.assertRaises(SkillExchangeRejected):
+            write_checkpoint(path, self.exchange, scope=self.scope)
+
+    def test_checkpoint_publication_leaves_no_second_link_to_clean_up(self):
+        path = self.root.resolve() / "quarantine.json"
+        with patch("services.runtime.skill_checkpoint.os.unlink", side_effect=OSError("synthetic unlink failure")):
+            digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        self.assertEqual(path.stat().st_nlink, 1)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants={})
+
+    def test_invalid_checkpoint_filename_never_creates_the_truncated_path(self):
+        root = self.root.resolve()
+        try:
+            with self.assertRaises(SkillExchangeRejected):
+                write_checkpoint(root / "checkpoint.json\0unreviewed", self.exchange, scope=self.scope)
+        finally:
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_checkpoint_path_rejects_invalid_components_before_io_and_accepts_unicode(self):
+        root = self.root.resolve()
+        folder = root / "隔離區"
+        folder.mkdir()
+        valid = folder / "檢查點.json"
+        digest = write_checkpoint(valid, self.exchange, scope=self.scope)
+        reopen_checkpoint(valid, expected_digest=digest, scope=self.scope, grants={})
+        for invalid in (root / "隔離區\0unreviewed" / valid.name, folder / (valid.name + "\0unreviewed")):
+            with self.subTest(invalid=invalid):
+                with patch("services.runtime.skill_checkpoint.os.open", side_effect=AssertionError("unexpected file I/O")):
+                    with self.assertRaises(SkillExchangeRejected):
+                        write_checkpoint(invalid, self.exchange, scope=self.scope)
+                    with self.assertRaises(SkillExchangeRejected):
+                        reopen_checkpoint(invalid, expected_digest=digest, scope=self.scope, grants={})
+        self.assertEqual(list(folder.iterdir()), [valid])

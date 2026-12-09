@@ -1,7 +1,8 @@
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -44,6 +45,31 @@ class StagedSkill:
 
 
 @dataclass(frozen=True)
+class SkillRevisionEvidence:
+    pin: SkillPackagePin
+    source: str = field(repr=False)
+    source_revision: str
+    license: str = field(repr=False)
+    permissions: frozenset[str]
+    dependencies: tuple[SkillPackagePin, ...]
+    git_commit: str | None
+
+
+@dataclass(frozen=True)
+class SkillFileChange:
+    name: str
+    before: str | None
+    after: str | None
+
+
+@dataclass(frozen=True)
+class SkillUpdateReview:
+    current: SkillRevisionEvidence
+    proposed: SkillRevisionEvidence
+    changed_files: tuple[SkillFileChange, ...]
+
+
+@dataclass(frozen=True)
 class PreparedSkillExport:
     scope: UUID
     source_pin: SkillPackagePin
@@ -65,6 +91,43 @@ def _version_number(version: str) -> tuple[int, ...]:
 
 def _parent_reference(pin: SkillPackagePin) -> str:
     return f"urn:replykit:skill:sha256:{pin.digest}"
+
+
+def _verify_directory(directory, permit, previous, dependencies):
+    if directory.name != permit.pin.name:
+        raise SkillExchangeRejected("directory does not match the import permit")
+    return verify_skill_package(
+        directory, allowed_permissions=permit.permission_ceiling,
+        previous=previous, known_dependencies=dependencies,
+    )
+
+
+def _verify_git(permit, scope, previous, dependencies):
+    return read_git_skill(permit, scope=scope, previous=previous, known_dependencies=dependencies).package
+
+
+def _revision_evidence(package: VerifiedSkillPackage, git_commit: str | None) -> SkillRevisionEvidence:
+    return SkillRevisionEvidence(
+        package.pin, package.source, package.source_revision, package.license, package.permissions,
+        package.dependencies, git_commit,
+    )
+
+
+def _file_digests(package: VerifiedSkillPackage) -> dict[str, str]:
+    return {"manifest.yaml": package.pin.digest, **{
+        name: sha256(contents).hexdigest() for name, contents in package.documents
+    }}
+
+
+def _check_selected(revisions: Mapping[str, StagedSkill]) -> None:
+    for skill in revisions.values():
+        for dependency in skill.package.dependencies:
+            target = revisions.get(dependency.name)
+            if target is None or target.package.pin != dependency:
+                raise SkillExchangeRejected("selected skills require the existing dependency pin")
+
+
+_VerifyPackage = Callable[[VerifiedSkillPackage | None, dict[str, VerifiedSkillPackage]], VerifiedSkillPackage]
 
 
 class SkillQuarantine:
@@ -97,6 +160,21 @@ class SkillQuarantine:
     def _selected_packages(self) -> dict[str, VerifiedSkillPackage]:
         return {name: skill.package for name, skill in self._selected.items()}
 
+    def _checkpoint(self, scope: UUID) -> tuple[tuple[StagedSkill, ...], tuple[SkillPackagePin, ...]]:
+        self._require_scope(scope)
+        with self._lock:
+            return tuple(self._history.values()), tuple(skill.package.pin for skill in self._selected.values())
+
+    @classmethod
+    def _reopen_verified(
+        cls, scope: UUID, revisions: Mapping[SkillPackagePin, StagedSkill], selected: tuple[SkillPackagePin, ...]
+    ) -> 'SkillQuarantine':
+        quarantine = cls(scope)
+        quarantine._history = {(pin.name, pin.version): revision for pin, revision in revisions.items()}
+        quarantine._selected = {pin.name: revisions[pin] for pin in selected}
+        _check_selected(quarantine._selected)
+        return quarantine
+
     def _select(self, revision: StagedSkill) -> StagedSkill:
         package = revision.package
         pin = package.pin
@@ -108,51 +186,70 @@ class SkillQuarantine:
             if existing.git_commit is not None:
                 revision = existing
         active = {**self._selected, pin.name: revision}
-        for skill in active.values():
-            for dependency in skill.package.dependencies:
-                target = active.get(dependency.name)
-                if target is None or target.package.pin != dependency:
-                    raise SkillExchangeRejected("selected skills require the existing dependency pin")
+        _check_selected(active)
         self._history[identity] = revision
         self._selected = active
         self._pending_share = None
         return revision
 
     def stage_local(self, directory: Path, permit: ImportPermit) -> StagedSkill:
-        def verify(previous, dependencies):
-            if directory.name != permit.pin.name:
-                raise SkillExchangeRejected("directory does not match the import permit")
-            return verify_skill_package(
-                directory, allowed_permissions=permit.permission_ceiling,
-                previous=previous, known_dependencies=dependencies,
-            )
-
-        return self._stage(permit, verify)
+        return self._stage(permit, partial(_verify_directory, directory, permit))
 
     def stage_git(self, permit: GitImportPermit) -> StagedSkill:
-        def verify(previous, dependencies):
-            return read_git_skill(
-                permit, scope=self._scope, previous=previous, known_dependencies=dependencies,
-            ).package
+        return self._stage(permit.approval, partial(_verify_git, permit, self._scope), git_commit=permit.commit)
 
-        return self._stage(permit.approval, verify, git_commit=permit.commit)
+    def review_local_update(self, directory: Path, permit: ImportPermit) -> SkillUpdateReview:
+        return self._review_update(permit, partial(_verify_directory, directory, permit))
+
+    def review_git_update(self, permit: GitImportPermit) -> SkillUpdateReview:
+        return self._review_update(permit.approval, partial(_verify_git, permit, self._scope), git_commit=permit.commit)
+
+    def _read_candidate(
+        self, permit: ImportPermit, verify: _VerifyPackage, previous: VerifiedSkillPackage | None
+    ) -> VerifiedSkillPackage:
+        try:
+            candidate = verify(previous, self._selected_packages())
+        except (SkillPackageRejected, GitSkillSourceRejected) as error:
+            raise SkillExchangeRejected("skill package rejected by verification") from error
+        if candidate.pin != permit.pin:
+            raise SkillExchangeRejected("package does not match the import permit")
+        return candidate
+
+    def _review_update(
+        self, permit: ImportPermit, verify: _VerifyPackage, *, git_commit: str | None = None
+    ) -> SkillUpdateReview:
+        self._require_scope(permit.scope)
+        with self._lock:
+            current = self._selected.get(permit.pin.name)
+            if current is None:
+                raise SkillExchangeRejected("no selected skill to review")
+            proposed = self._read_candidate(permit, verify, None)
+            if _version_number(proposed.pin.version) <= _version_number(current.package.pin.version):
+                raise SkillExchangeRejected("update review requires a newer version")
+            before = _file_digests(current.package)
+            after = _file_digests(proposed)
+            changes = tuple(
+                SkillFileChange(name, before.get(name), after.get(name))
+                for name in sorted(before.keys() | after.keys())
+                if before.get(name) != after.get(name)
+            )
+            return SkillUpdateReview(
+                _revision_evidence(current.package, current.git_commit),
+                _revision_evidence(proposed, git_commit),
+                changes,
+            )
 
     def _stage(
         self,
         permit: ImportPermit,
-        verify: Callable[[VerifiedSkillPackage | None, dict[str, VerifiedSkillPackage]], VerifiedSkillPackage],
+        verify: _VerifyPackage,
         *,
         git_commit: str | None = None,
     ) -> StagedSkill:
         self._require_scope(permit.scope)
         with self._lock:
             current = self._selected.get(permit.pin.name)
-            try:
-                candidate = verify(current.package if current else None, self._selected_packages())
-            except (SkillPackageRejected, GitSkillSourceRejected) as error:
-                raise SkillExchangeRejected("skill package rejected during staging") from error
-            if candidate.pin != permit.pin:
-                raise SkillExchangeRejected("package does not match the import permit")
+            candidate = self._read_candidate(permit, verify, current.package if current else None)
             if current and _version_number(candidate.pin.version) < _version_number(current.package.pin.version):
                 raise SkillExchangeRejected("use explicit restore for an older skill revision")
             parent = current.parent if current else None
@@ -177,7 +274,7 @@ class SkillQuarantine:
             parent = self._authorized_revision(permit).package
             if name in self._selected:
                 raise SkillExchangeRejected("fork requires a new skill identity")
-            fork, _ = self._derive(parent, name, version, shareable=False)
+            fork, _ = self._derive(parent, name, version, shareable=False, known_dependencies=self._selected_packages())
             return self._select(StagedSkill(fork, parent.pin))
 
     def prepare_share(self, permit: ImportPermit, *, name: str, version: str) -> PreparedSkillExport:
@@ -187,7 +284,7 @@ class SkillQuarantine:
                 raise SkillExchangeRejected("private-data permissions cannot appear in a shareable package")
             if name == source.pin.name or name in self._selected:
                 raise SkillExchangeRejected("a filtered export requires a new skill identity")
-            package, files = self._derive(source, name, version, shareable=True)
+            package, files = self._derive(source, name, version, shareable=True, known_dependencies=self._selected_packages())
             stream = BytesIO()
             documents = tuple(sorted(files.items()))
             with ZipFile(stream, "w") as archive:
@@ -224,8 +321,10 @@ class SkillQuarantine:
             self._pending_share = None
             return pending.archive
 
+    @staticmethod
     def _derive(
-        self, parent: VerifiedSkillPackage, name: str, version: str, *, shareable: bool
+        parent: VerifiedSkillPackage, name: str, version: str, *, shareable: bool,
+        known_dependencies: Mapping[str, VerifiedSkillPackage],
     ) -> tuple[VerifiedSkillPackage, dict[str, bytes]]:
         if not (isinstance(name, str) and len(name) <= 64 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)):
             raise SkillExchangeRejected("invalid derived skill identity")
@@ -264,7 +363,7 @@ class SkillQuarantine:
             derived = verify_skill_package_bytes(
                 name, files,
                 allowed_permissions=parent.permissions,
-                known_dependencies=self._selected_packages(),
+                known_dependencies=known_dependencies,
             )
         except SkillPackageRejected as error:
             raise SkillExchangeRejected("derived skill package rejected") from error
