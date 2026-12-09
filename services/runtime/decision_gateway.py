@@ -4,7 +4,9 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
+from fractions import Fraction
 from hashlib import sha256
 from threading import Lock
 from time import monotonic
@@ -130,17 +132,66 @@ class ChoiceRoute:
         return frozenset({DecisionOperation.CHOICE})
 
 
+def _validate_usd(value: Decimal) -> None:
+    if (
+        type(value) is not Decimal or not value.is_finite()
+        or not 0 <= value <= Decimal("1000000000") or not -12 <= value.as_tuple().exponent <= 9
+    ):
+        raise ValueError("decision cost requires a Decimal from US$0 through US$1B with up to 12 decimal places")
+
+
+class DecisionAccountBudget:
+    def __init__(self, owner_id: str, ceiling_usd: Decimal) -> None:
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise ValueError("decision account requires an owner")
+        _validate_usd(ceiling_usd)
+        self._owner_id = owner_id
+        self._remaining = Fraction(ceiling_usd)
+        self._lock = Lock()
+
+    @property
+    def owner_id(self) -> str:
+        return self._owner_id
+
+    def _reserve(self, maximum_usd: Decimal) -> bool:
+        maximum = Fraction(maximum_usd)
+        with self._lock:
+            if maximum > self._remaining:
+                return False
+            self._remaining -= maximum
+            return True
+
+
+@dataclass(frozen=True)
+class DecisionSpendGrant:
+    account: DecisionAccountBudget
+    pin: DecisionPin
+    request_sha256: str
+    maximum_usd: Decimal | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.account, DecisionAccountBudget):
+            raise ValueError("decision spend grant requires an account budget")
+        if self.maximum_usd is not None:
+            _validate_usd(self.maximum_usd)
+
+
 class _DispatchAdmission:
     def __init__(self) -> None:
         self._lock = Lock()
         self._reserved = False
 
-    def reserve(self) -> bool:
+    def reserve(self, spend: DecisionSpendGrant | None) -> str | None:
         with self._lock:
             if self._reserved:
-                return False
+                return "decision_budget_exhausted"
+            if spend is not None:
+                if spend.maximum_usd is None:
+                    return "decision_cost_unbounded"
+                if not spend.account._reserve(spend.maximum_usd):
+                    return "decision_cost_budget_exhausted"
             self._reserved = True
-            return True
+            return None
 
 
 @dataclass(frozen=True)
@@ -152,6 +203,7 @@ class DecisionLease:
     synthetic_approved: bool = False
     admission: _DispatchAdmission = field(default_factory=_DispatchAdmission, kw_only=True, repr=False)
     circuit: DecisionCircuit | None = field(default=None, kw_only=True, repr=False)
+    spend: DecisionSpendGrant | None = field(default=None, kw_only=True, repr=False)
 
 
 class _ProbeCleanup:
@@ -327,6 +379,12 @@ async def _execute_bound_decision(
         return blocked
     if now >= expiry:
         return blocked
+    spend = lease.spend
+    if spend is not None and (
+        not isinstance(spend, DecisionSpendGrant) or spend.account.owner_id != owner_id
+        or spend.pin != pin or spend.request_sha256 != lease.request_sha256
+    ):
+        return result("blocked", "decision_cost_scope_denied")
     if circuit is not None and not supports_circuit:
         return result("blocked", "decision_circuit_unsupported")
     deadline = min(started + lease.budget.timeout_seconds, loop.time() + (expiry - now).total_seconds())
@@ -361,8 +419,8 @@ async def _execute_bound_decision(
             permit = circuit._admit()
             if permit is None:
                 return result("abstain", "decision_circuit_open")
-        if not lease.admission.reserve():
-            return result("blocked", "decision_budget_exhausted")
+        if reason := lease.admission.reserve(spend):
+            return result("blocked", reason)
         if permit is not None and permit.probe:
             cleanup = _ProbeCleanup()
             cleanup.track(asyncio.current_task())
