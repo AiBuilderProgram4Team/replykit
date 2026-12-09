@@ -12,6 +12,8 @@
 		100000000000000000000004 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000003; };
 		100000000000000000000006 /* ContextParser.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008; };
 		100000000000000000000005 /* SpikeKeyboard.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 200000000000000000000007; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		100000000000000000000007 /* OfflineAssistance.swift in App Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
+		100000000000000000000008 /* OfflineAssistance.swift in Keyboard Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -31,10 +33,11 @@
 		200000000000000000000006 /* CommunicationSpike.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = CommunicationSpike.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000007 /* SpikeKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; path = SpikeKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000008 /* ContextParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/ContextParser.swift; sourceTree = "<group>"; };
+		200000000000000000000009 /* OfflineAssistance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SpikeCore/OfflineAssistance.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
-		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 600000000000000000000002, ); sourceTree = "<group>"; };
+		600000000000000000000001 /* Main group */ = {isa = PBXGroup; children = (200000000000000000000001, 200000000000000000000002, 200000000000000000000003, 200000000000000000000004, 200000000000000000000005, 200000000000000000000008, 200000000000000000000009, 600000000000000000000002, ); sourceTree = "<group>"; };
 		600000000000000000000002 /* Products */ = {isa = PBXGroup; children = (200000000000000000000006, 200000000000000000000007, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -81,8 +84,8 @@
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
-		500000000000000000000001 /* App Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001, 100000000000000000000002, 100000000000000000000006, ); runOnlyForDeploymentPostprocessing = 0; };
-		500000000000000000000002 /* Keyboard Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000003, 100000000000000000000004, ); runOnlyForDeploymentPostprocessing = 0; };
+		500000000000000000000001 /* App Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001, 100000000000000000000002, 100000000000000000000006, 100000000000000000000007, ); runOnlyForDeploymentPostprocessing = 0; };
+		500000000000000000000002 /* Keyboard Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000003, 100000000000000000000004, 100000000000000000000008, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */

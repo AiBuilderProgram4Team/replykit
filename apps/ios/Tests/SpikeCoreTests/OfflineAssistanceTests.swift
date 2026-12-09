@@ -1,0 +1,89 @@
+import Foundation
+import XCTest
+@testable import SpikeCore
+
+final class OfflineAssistanceTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let fixture = "Can we practice at three?"
+
+    func testNeedsFreshExplicitlyStagedSnapshot() throws {
+        var assistance = OfflineAssistance()
+        let missing = ManualSnapshot(text: fixture, createdAt: now, revision: nil)
+        let future = ManualSnapshot(text: fixture, createdAt: now.addingTimeInterval(1))
+        for scope in [nil, missing, future] {
+            XCTAssertFalse(OfflineAssistance.canRequest(snapshot: scope, at: now))
+            assistance.request(.reply, snapshot: scope, at: now)
+            XCTAssertEqual(assistance.state, .contextChanged)
+            XCTAssertNil(assistance.copy(snapshot: scope, at: now))
+        }
+
+        let valid = ManualSnapshot(text: fixture, createdAt: now)
+        XCTAssertTrue(OfflineAssistance.canRequest(snapshot: valid, at: now))
+        XCTAssertNil(OfflineAssistance().state.result)
+    }
+
+    func testThreeActionsReturnDistinctDeterministicMockTextForSameSnapshot() throws {
+        let snapshot = ManualSnapshot(text: fixture, createdAt: now)
+        var keyboard = OfflineAssistance()
+        var app = OfflineAssistance()
+        var results = Set<String>()
+        for action in AssistanceAction.allCases {
+            keyboard.request(action, snapshot: snapshot, at: now)
+            app.request(action, snapshot: snapshot, at: now)
+            let shown = try XCTUnwrap(keyboard.state.result)
+            let copied = try XCTUnwrap(app.copy(snapshot: snapshot, at: now))
+            XCTAssertEqual(shown, copied)
+            XCTAssertEqual(copied.action, action)
+            XCTAssertEqual(copied.expiresAt, snapshot.expiresAt)
+            XCTAssertFalse(copied.text.contains(fixture))
+            results.insert(copied.text)
+        }
+        XCTAssertEqual(results.count, 3)
+    }
+
+    func testReplacementRevocationAndExpiryInvalidatePreviewAndCopy() {
+        let original = ManualSnapshot(text: fixture, createdAt: now)
+        let replacement = ManualSnapshot(text: fixture, createdAt: now)
+
+        for (scope, instant) in [
+            (replacement as ManualSnapshot?, now),
+            (nil, now),
+            (original, original.expiresAt),
+        ] {
+            var assistance = OfflineAssistance()
+            assistance.request(.reply, snapshot: original, at: now)
+            XCTAssertNotNil(assistance.state.result)
+            XCTAssertNil(assistance.copy(snapshot: scope, at: instant))
+            XCTAssertEqual(assistance.state, .contextChanged)
+            assistance.recheck(snapshot: original, at: now)
+            XCTAssertNil(assistance.copy(snapshot: original, at: now))
+        }
+    }
+
+    func testCancelRemovesCopyEligibilityUntilExplicitNewRequest() {
+        let snapshot = ManualSnapshot(text: fixture, createdAt: now)
+        var assistance = OfflineAssistance()
+        assistance.request(.review, snapshot: snapshot, at: now)
+        assistance.cancel()
+        XCTAssertEqual(assistance.state, .cancelled)
+        assistance.recheck(snapshot: snapshot, at: now)
+        XCTAssertNil(assistance.copy(snapshot: snapshot, at: now))
+        assistance.request(.understand, snapshot: snapshot, at: now)
+        XCTAssertEqual(assistance.copy(snapshot: snapshot, at: now)?.action, .understand)
+    }
+
+    func testLegacySnapshotStillDecodesButCannotAuthorizeSuggestions() throws {
+        let data = try JSONEncoder().encode(ManualSnapshot(text: fixture, createdAt: now, revision: nil))
+        let decoded = try JSONDecoder().decode(ManualSnapshot.self, from: data)
+        XCTAssertEqual(decoded.text, fixture)
+        XCTAssertTrue(decoded.isCurrent(at: now))
+        XCTAssertFalse(OfflineAssistance.canRequest(snapshot: decoded, at: now))
+    }
+}
+
+private extension OfflineAssistance.State {
+    var result: OfflineSuggestion? {
+        if case let .result(suggestion) = self { return suggestion }
+        return nil
+    }
+}

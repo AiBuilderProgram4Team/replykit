@@ -13,10 +13,14 @@ struct SpikeApp: App {
 
 private struct ManualContextView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isStagingText: Bool
     @State private var input = ""
     @State private var practice = ""
     @State private var expiresAt: Date?
     @State private var status = ""
+    @State private var assistance = OfflineAssistance()
+    @State private var canRequestAssistance = false
+    @State private var suggestionCopied = false
     private let store = SnapshotStore.appGroupStore()
 
     var body: some View {
@@ -25,6 +29,7 @@ private struct ManualContextView: View {
                 Section("Manual context") {
                     Text("Paste or type only the text you want to stage. Staged context is available on this device for up to five minutes.")
                     TextEditor(text: $input)
+                        .focused($isStagingText)
                         .frame(minHeight: 100)
                         .accessibilityLabel("Context to stage")
                     Button("Stage context", action: stage)
@@ -43,11 +48,38 @@ private struct ManualContextView: View {
                     TextField("Practice message", text: $practice)
                         .accessibilityIdentifier("practiceMessage")
                 }
+                Section("Offline suggestions") {
+                    Text("Choose the same action as in the keyboard. The recipient is unverified, so check the destination before pasting.")
+                    ForEach(AssistanceAction.allCases, id: \.self) { action in
+                        Button(action.rawValue) { request(action) }
+                            .disabled(!canRequestAssistance)
+                    }
+                    switch assistance.state {
+                    case let .result(suggestion):
+                        Text(suggestion.text)
+                            .accessibilityIdentifier("offlineSuggestion")
+                        Button("Copy suggestion", action: copySuggestion)
+                        if suggestionCopied { Text("Suggestion copied.") }
+                        Button("Cancel suggestion") { assistance.cancel() }
+                    case .cancelled:
+                        Text("Suggestion cancelled.")
+                    case .contextChanged:
+                        Text("Context changed. Choose an action again.")
+                    case .idle:
+                        EmptyView()
+                    }
+                }
             }
             .navigationTitle("Communication Spike")
             .onChange(of: scenePhase, initial: true) {
-                if scenePhase == .active { refresh() }
+                if scenePhase == .active {
+                    refresh()
+                } else {
+                    assistance = OfflineAssistance()
+                }
             }
+            .onChange(of: input) { invalidateAssistanceAfterEdit() }
+            .onChange(of: practice) { invalidateAssistanceAfterEdit() }
             .task(id: expiresAt) {
                 guard let expiresAt else { return }
                 let delay = max(expiresAt.timeIntervalSinceNow, 0)
@@ -66,6 +98,7 @@ private struct ManualContextView: View {
         do {
             try store.stage(input, at: Date())
             input = ""
+            isStagingText = false
             refresh()
         } catch SnapshotStore.StagingError.invalidText {
             status = "Use nonblank text up to 8,192 UTF-8 bytes."
@@ -79,8 +112,10 @@ private struct ManualContextView: View {
         do {
             try store.revoke()
             input = ""
+            isStagingText = false
             expiresAt = nil
             status = "Staged context revoked."
+            updateAssistance(snapshot: nil)
         } catch {
             status = "Could not revoke context. Try again."
         }
@@ -103,19 +138,52 @@ private struct ManualContextView: View {
         }
     }
 
+    private func request(_ action: AssistanceAction) {
+        suggestionCopied = false
+        let snapshot = try? store?.read(at: Date())
+        assistance.request(action, snapshot: snapshot, at: Date())
+        updateAssistance(snapshot: snapshot)
+    }
+
+    private func copySuggestion() {
+        let snapshot = try? store?.read(at: Date())
+        guard let suggestion = assistance.copy(snapshot: snapshot, at: Date()) else {
+            updateAssistance(snapshot: snapshot)
+            return
+        }
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: suggestion.text]],
+            options: [.localOnly: true, .expirationDate: suggestion.expiresAt]
+        )
+        suggestionCopied = true
+    }
+
+    private func invalidateAssistanceAfterEdit() {
+        if case .result = assistance.state { assistance.cancel() }
+    }
+
+    private func updateAssistance(snapshot: ManualSnapshot?) {
+        let now = Date()
+        canRequestAssistance = OfflineAssistance.canRequest(snapshot: snapshot, at: now)
+        assistance.recheck(snapshot: snapshot, at: now)
+    }
+
     private func refresh() {
         guard let store else {
             status = "Shared storage is unavailable. Offline typing still works."
+            updateAssistance(snapshot: nil)
             return
         }
         do {
             let snapshot = try store.read(at: Date())
             expiresAt = snapshot?.expiresAt
+            updateAssistance(snapshot: snapshot)
             if snapshot == nil { try store.revoke() }
             status = snapshot == nil ? "No staged context." : "Staged for up to five minutes."
         } catch {
             expiresAt = nil
             status = "Could not read shared storage."
+            updateAssistance(snapshot: nil)
         }
     }
 }

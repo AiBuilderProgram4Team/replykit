@@ -6,6 +6,13 @@ struct ManualSnapshot: Codable {
 
     let text: String
     let createdAt: Date
+    let revision: UUID?
+
+    init(text: String, createdAt: Date, revision: UUID? = UUID()) {
+        self.text = text
+        self.createdAt = createdAt
+        self.revision = revision
+    }
 
     var expiresAt: Date { createdAt.addingTimeInterval(Self.lifetime) }
 
