@@ -565,6 +565,69 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["SYNTHETIC reset evidence"].exists)
     }
 
+    func testOutcomeReviewUsesExplicitlySelectedSavedGoalWithoutInferringASend() {
+        let app = XCUIApplication()
+        app.launch()
+        let goalText = "SYNTHETIC confirm practice time"
+        let evidenceText = "SYNTHETIC declaration for this goal"
+
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        app.buttons["enableLocalMemory"].tap()
+        let goals = app.buttons["localCommunicationGoals"].firstMatch
+        scrollTo(goals, in: app, upwards: true)
+        goals.tap()
+        let goal = app.textFields["localCommunicationGoalValue"]
+        scrollTo(goal, in: app, upwards: true)
+        goal.tap()
+        goal.typeText(goalText)
+        let evidence = app.textFields["localCommunicationGoalEvidence"]
+        scrollTo(evidence, in: app, upwards: true)
+        evidence.tap()
+        evidence.typeText(evidenceText)
+        let save = app.buttons["saveLocalCommunicationGoal"]
+        scrollTo(save, in: app, upwards: true)
+        save.tap()
+        XCTAssertTrue(app.staticTexts[goalText].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        let start = app.buttons["startScopedSession"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let input = app.descendants(matching: .any)["sessionInput"].firstMatch
+        input.tap()
+        input.typeText("SYNTHETIC selected line")
+        app.buttons["addSessionSegment"].tap()
+
+        let review = app.buttons["reviewSessionOutcome"]
+        scrollTo(review, in: app, upwards: true)
+        review.tap()
+        let evaluate = app.buttons["evaluateOutcome"]
+        XCTAssertTrue(evaluate.waitForExistence(timeout: 5))
+        XCTAssertFalse(evaluate.isEnabled)
+        XCTAssertFalse(app.staticTexts[goalText].exists)
+
+        let choose = app.buttons["chooseSavedOutcomeGoal"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5), "Saved goals should be available only after opening the chooser.")
+        choose.tap()
+        let option = app.buttons.matching(identifier: "selectSavedOutcomeGoal").firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        XCTAssertEqual(option.label, goalText)
+        XCTAssertFalse(app.staticTexts[evidenceText].exists)
+        option.tap()
+        XCTAssertEqual(app.staticTexts["selectedSavedOutcomeGoal"].label, goalText)
+
+        scrollTo(evaluate, in: app, upwards: true)
+        evaluate.tap()
+        XCTAssertTrue(app.staticTexts["outcomeUnknown"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["confirmGoalAchieved"].exists)
+    }
+
     func testOutcomeReviewLeavesUnverifiedSendUnknown() {
         let app = XCUIApplication()
         app.launch()

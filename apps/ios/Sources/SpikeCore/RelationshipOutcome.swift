@@ -114,6 +114,10 @@ enum RelationshipOutcome {
         }
     }
 
+    static func canEvaluate(goal: String) -> Bool {
+        goal.utf8.count <= 8_000 && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static func evaluate(
         scope: PreferenceScope, goal: String, outgoing: Observation?, replies: [Observation],
         consent: ReviewConsent?, at now: Date
@@ -121,7 +125,7 @@ enum RelationshipOutcome {
         guard let consent, consent.scope == scope, consent.isCurrent(at: now) else {
             return .unknown(.inactiveConsent)
         }
-        guard goal.utf8.count <= 8_000, !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard canEvaluate(goal: goal) else {
             return .unknown(.invalidGoal)
         }
         guard let outgoing, outgoing.scope == scope, outgoing.direction == .outgoing, outgoing.isValid(at: now) else {

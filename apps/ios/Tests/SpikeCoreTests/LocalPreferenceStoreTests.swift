@@ -695,6 +695,68 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertEqual(try second.communicationGoals(for: consent, at: later).map(\.evidenceID), [current.evidenceID])
     }
 
+    func testSavedGoalResolutionAuthenticatesExactScopeConsentAndEvidenceRevision() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let otherScope = PreferenceScope(ownerID: scope.ownerID, conversationID: UUID())
+        let other = try store.optIn(for: otherScope, until: end, at: now)
+        let later = now.addingTimeInterval(1)
+        let goalExpiry = now.addingTimeInterval(3)
+        let id = try store.saveCommunicationGoal("Synthetic practice goal", evidenceNote: "Synthetic first evidence",
+                                                 for: consent, until: goalExpiry, at: now)
+        let original = try XCTUnwrap(store.communicationGoals(for: consent, at: now).first)
+        let resolved = try store.communicationGoal(id, expectedEvidenceID: original.evidenceID, for: consent, at: now)
+        XCTAssertEqual(resolved.value, "Synthetic practice goal")
+        XCTAssertEqual(resolved.scope, scope)
+        XCTAssertThrowsError(try store.communicationGoal(id, expectedEvidenceID: original.evidenceID, for: other, at: now)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .missingGoal)
+        }
+
+        try store.correctCommunicationGoal(id, expectedEvidenceID: original.evidenceID,
+                                          value: original.value, evidenceNote: "Synthetic replacement evidence", for: consent, at: later)
+        XCTAssertThrowsError(try store.communicationGoal(id, expectedEvidenceID: original.evidenceID, for: consent, at: later)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .staleGoal)
+        }
+        let edited = try XCTUnwrap(store.communicationGoals(for: consent, at: later).first)
+        XCTAssertEqual(try store.communicationGoal(id, expectedEvidenceID: edited.evidenceID, for: consent, at: later).value, original.value)
+        XCTAssertThrowsError(try store.communicationGoal(id, expectedEvidenceID: edited.evidenceID, for: consent, at: goalExpiry)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .missingGoal)
+        }
+        try store.deleteCommunicationGoal(id, expectedEvidenceID: edited.evidenceID, for: consent, at: later)
+        XCTAssertThrowsError(try store.communicationGoal(id, expectedEvidenceID: edited.evidenceID, for: consent, at: later)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .missingGoal)
+        }
+        try store.revoke(consent)
+        let renewed = try store.optIn(for: scope, until: end, at: later)
+        XCTAssertNotEqual(renewed, consent)
+        XCTAssertThrowsError(try store.communicationGoal(id, expectedEvidenceID: edited.evidenceID, for: consent, at: later)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+    }
+
+    func testRecentGoalSelectionIsBoundedAndStaysInTheCurrentConversation() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let otherScope = PreferenceScope(ownerID: scope.ownerID, conversationID: UUID())
+        let other = try store.optIn(for: otherScope, until: end, at: now)
+        let previewAt = now.addingTimeInterval(30)
+        let inserted = try (0..<24).map { index in
+            try store.saveCommunicationGoal("Synthetic goal \(index)", evidenceNote: "Synthetic declared evidence",
+                                             for: consent, until: end, at: now.addingTimeInterval(Double(index)))
+        }
+        _ = try store.saveCommunicationGoal("Synthetic neighboring scope", evidenceNote: "Synthetic declared evidence",
+                                           for: other, until: end, at: previewAt)
+        _ = try store.saveCommunicationGoal("Synthetic expired goal", evidenceNote: "Synthetic declared evidence",
+                                           for: consent, until: previewAt, at: now.addingTimeInterval(25))
+
+        let recent = try store.recentCommunicationGoals(for: consent, at: previewAt)
+        XCTAssertEqual(recent.map(\.id), Array(inserted.suffix(20).reversed()))
+        try store.revoke(consent)
+        XCTAssertThrowsError(try store.recentCommunicationGoals(for: consent, at: previewAt)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+    }
+
     func testCommunicationGoalsRequireCurrentConsentAndPurgeOnExpiryOrRevocation() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let consent = try store.optIn(for: scope, until: end, at: now)

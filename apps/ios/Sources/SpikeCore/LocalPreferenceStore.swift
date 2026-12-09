@@ -72,6 +72,8 @@ struct LocalCommunicationGoalMatch {
 }
 
 final class LocalPreferenceStore {
+    static let recentCommunicationGoalLimit = 20
+
     private struct PreferenceExport: Encodable {
         let format = "replykit-preferences/v1"
         let conversationID: UUID
@@ -349,6 +351,22 @@ final class LocalPreferenceStore {
         }
     }
 
+    func recentCommunicationGoals(for consent: PreferenceConsent, at now: Date) throws -> [LocalCommunicationGoal] {
+        try database.transaction {
+            try collectCommunicationGoals(for: consent, at: now, newestFirst: true,
+                                          limit: Self.recentCommunicationGoalLimit) { $0 }
+        }
+    }
+
+    func communicationGoal(
+        _ id: LocalCommunicationGoal.ID, expectedEvidenceID: UUID, for consent: PreferenceConsent, at now: Date
+    ) throws -> LocalCommunicationGoal {
+        try database.transaction {
+            let (record, payload) = try confirmedGoal(id, expectedEvidenceID: expectedEvidenceID, for: consent, at: now)
+            return decodedGoal(record, payload: payload, scope: consent.scope)
+        }
+    }
+
     func retrieveCommunicationGoals(
         matching text: String, for consent: PreferenceConsent, at now: Date, limit: Int = 20
     ) throws -> [LocalCommunicationGoalMatch] {
@@ -398,12 +416,18 @@ final class LocalPreferenceStore {
             let record = try PreferenceRecord(row: row, firstColumn: 0)
             let payload = try openGoal(record, consent: consent)
             guard payload.evidenceRecordedAt <= now else { return nil }
-            return transform(LocalCommunicationGoal(
-                id: .init(rawValue: record.id), scope: consent.scope, value: payload.value, source: payload.source,
-                evidenceID: payload.evidenceID, evidenceNote: payload.evidenceNote,
-                evidenceRecordedAt: payload.evidenceRecordedAt, expiresAt: record.expiresAt
-            ))
+            return transform(decodedGoal(record, payload: payload, scope: consent.scope))
         }
+    }
+
+    private func decodedGoal(
+        _ record: PreferenceRecord, payload: GoalPayload, scope: PreferenceScope
+    ) -> LocalCommunicationGoal {
+        LocalCommunicationGoal(
+            id: .init(rawValue: record.id), scope: scope, value: payload.value, source: payload.source,
+            evidenceID: payload.evidenceID, evidenceNote: payload.evidenceNote,
+            evidenceRecordedAt: payload.evidenceRecordedAt, expiresAt: record.expiresAt
+        )
     }
 
     func correctCommunicationGoal(
@@ -411,7 +435,7 @@ final class LocalPreferenceStore {
         for consent: PreferenceConsent, at now: Date
     ) throws {
         try database.transaction {
-            let record = try confirmedGoal(id, expectedEvidenceID: expectedEvidenceID, for: consent, at: now)
+            let (record, _) = try confirmedGoal(id, expectedEvidenceID: expectedEvidenceID, for: consent, at: now)
             let payload = try sealGoal(value, evidenceNote: evidenceNote, record: record, consent: consent, at: now)
             try database.execute(
                 "UPDATE communication_goal SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
@@ -434,7 +458,7 @@ final class LocalPreferenceStore {
 
     private func confirmedGoal(
         _ id: LocalCommunicationGoal.ID, expectedEvidenceID: UUID, for consent: PreferenceConsent, at now: Date
-    ) throws -> PreferenceRecord {
+    ) throws -> (PreferenceRecord, GoalPayload) {
         try requireActive(consent, at: now)
         let record = try database.query(
             "SELECT id, created_at, expires_at, payload FROM communication_goal WHERE owner = ? AND conversation = ? AND id = ?",
@@ -444,7 +468,7 @@ final class LocalPreferenceStore {
         let payload = try openGoal(record, consent: consent)
         guard payload.evidenceRecordedAt <= now else { throw StoreError.missingGoal }
         guard payload.evidenceID == expectedEvidenceID else { throw StoreError.staleGoal }
-        return record
+        return (record, payload)
     }
 
     func purgeExpired(at now: Date) throws {

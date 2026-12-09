@@ -87,6 +87,8 @@ In **本機記憶**, search the selected conversation's preferences and their ev
 
 Expand **溝通目標** to search, add, edit or remove goals in the current conversation's encrypted memory. Search matches goal text and its reason, showing which field matched. **匯出這段對話的溝通目標** uses the same confirmation and Files destination flow to save a separate goals JSON.
 
+When a Session is linked to a local conversation, open **回顧溝通結果** and tap **選用已儲存的溝通目標** to choose a goal from that conversation. The app checks the goal again before it evaluates or confirms an outcome. The review still requires your confirmation of the sent message and its linked reply.
+
 ## Release bundle verification
 
 Run `apps/ios/Tests/check-release-bundle.sh` from the repository root for the unsigned Simulator package. To check the unsigned iPhoneOS package, export the approved public HTTPS address as `COMMUNICATION_PRIVACY_POLICY_URL` and run `apps/ios/Tests/check-release-bundle.sh --app-store`. The app shows **隱私權政策** when built with a valid address. Use the same approved URL in App Store Connect and the signed candidate.

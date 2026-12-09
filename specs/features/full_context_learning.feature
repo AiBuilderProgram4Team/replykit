@@ -63,6 +63,14 @@ Feature: Verified context, learning, decision routing, and skills
     And a corrected or removed goal is reflected in the active results
     And changing the conversation clears the search
 
+  @FR-FULL-015
+  Scenario: An outcome review can use an explicitly selected stored goal
+    Given the active review is scoped to a conversation with an authorized saved goal
+    When the user opens the goal chooser and selects a goal
+    Then the review may use only that goal revision under the current consent and time limits
+    And editing, deleting or revoking it prevents further evaluation with the stale selection
+    And the review still requires observed send and reply evidence to determine an outcome
+
   @FR-FULL-016
   Scenario: One observation cannot classify a new contact
     Given a new contact with one authorized response

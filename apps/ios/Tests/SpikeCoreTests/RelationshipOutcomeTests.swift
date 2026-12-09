@@ -8,6 +8,14 @@ final class RelationshipOutcomeTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let goal = "Agree on a synthetic practice time."
 
+    func testSavedGoalCanBeUsedOnlyWithinTheReviewByteLimit() {
+        let boundary = String(repeating: "界", count: 2_666) + "ab"
+        XCTAssertEqual(boundary.utf8.count, 8_000)
+        XCTAssertTrue(Outcome.canEvaluate(goal: boundary))
+        XCTAssertFalse(Outcome.canEvaluate(goal: boundary + "c"))
+        XCTAssertFalse(Outcome.canEvaluate(goal: "  "))
+    }
+
     func testSelectedDraftAndMissingOrUnlinkedReplyCannotBeLearned() {
         let outgoing = message(.outgoing, offset: -30)
         let unlinked = message(.incoming, offset: -20)

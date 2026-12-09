@@ -122,7 +122,7 @@ struct LocalSessionView: View {
                         if let sessionScope {
                             Button("回顧溝通結果") {
                                 guard refresh(at: Date()), self.current?.version == current.version else { return }
-                                outcomeReview = OutcomeReviewSource(scope: sessionScope, version: current.version,
+                                outcomeReview = OutcomeReviewSource(scope: sessionScope, sessionID: session.id, version: current.version,
                                                                     segment: segment, expiresAt: session.expiresAt)
                             }
                             .accessibilityIdentifier("reviewSessionOutcome")
@@ -168,7 +168,8 @@ struct LocalSessionView: View {
         }
         .sheet(item: $outcomeReview) { source in
             OutcomeReviewView(source: source) { now in
-                refresh(at: now) && selectedScope == source.scope && current?.version == source.version
+                session?.id == source.sessionID && refresh(at: now) && selectedScope == source.scope
+                    && current?.version == source.version
             }
         }
         .background {
