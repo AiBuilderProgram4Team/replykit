@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["manifest", "frontmatter"],
+  "additionalProperties": false,
+  "properties": {
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "name", "version", "runtime", "capabilities", "permissions", "context_requirements", "dependencies", "provenance", "integrity"],
+      "properties": {
+        "format": {"const": "replykit-skill/v1"},
+        "name": {"$ref": "#/$defs/package_name"},
+        "version": {"$ref": "#/$defs/version"},
+        "runtime": {"const": "replykit-runtime/v1"},
+        "capabilities": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["reply", "understand", "review"]}
+        },
+        "permissions": {"$ref": "#/$defs/permissions"},
+        "context_requirements": {"$ref": "#/$defs/permissions"},
+        "dependencies": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version", "digest"],
+            "properties": {
+              "name": {"$ref": "#/$defs/package_name"},
+              "version": {"$ref": "#/$defs/version"},
+              "digest": {"$ref": "#/$defs/digest"}
+            }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "revision", "license"],
+          "properties": {
+            "source": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S"},
+            "revision": {"type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?(?![\\s\\S])", "minLength": 40, "maxLength": 64},
+            "license": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S"}
+          }
+        },
+        "integrity": {
+          "type": "object",
+          "required": ["SKILL.md"],
+          "maxProperties": 7,
+          "additionalProperties": {"$ref": "#/$defs/digest"}
+        }
+      }
+    },
+    "frontmatter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description"],
+      "properties": {
+        "name": {"$ref": "#/$defs/package_name"},
+        "description": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\S"},
+        "license": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S"},
+        "compatibility": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": "\\S"},
+        "metadata": {
+          "type": "object",
+          "maxProperties": 24,
+          "additionalProperties": {"type": "string", "maxLength": 500}
+        }
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "question"],
+        "properties": {
+          "id": {"$ref": "#/$defs/package_name"},
+          "kind": {"enum": ["choice", "score", "noul", "yes_no"]},
+          "question": {"type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S"},
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {"type": "string", "minLength": 1, "maxLength": 160, "pattern": "\\S"}
+          }
+        },
+        "if": {"properties": {"kind": {"const": "choice"}}},
+        "then": {"required": ["options"]},
+        "else": {"not": {"required": ["options"]}}
+      }
+    },
+    "rubric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "criteria"],
+      "properties": {
+        "id": {"$ref": "#/$defs/package_name"},
+        "criteria": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 32,
+          "propertyNames": {"$ref": "#/$defs/package_name"},
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 600, "pattern": "\\S"}
+        }
+      }
+    },
+    "examples": {"$ref": "#/$defs/cases"},
+    "tests": {"$ref": "#/$defs/cases"}
+  },
+  "$defs": {
+    "package_name": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(?![\\s\\S])"},
+    "version": {"type": "string", "maxLength": 32, "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?![\\s\\S])"},
+    "digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$"},
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["selected_context", "scoped_memory", "personal_preferences", "scoped_outcomes"]}
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "input", "expected"],
+        "properties": {
+          "id": {"$ref": "#/$defs/package_name"},
+          "input": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"},
+          "expected": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"}
+        }
+      }
+    }
+  }
+}
