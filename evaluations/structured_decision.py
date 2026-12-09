@@ -9,7 +9,7 @@ from evaluations.openrouter_decision import (
     DECISIONS_PATH, _ENDPOINT, _INPUT_RATE, _PROVIDER_ID, _QUESTION, _answer, _read_response, _usage,
 )
 from services.runtime.decision_gateway import (
-    DecisionLease, DecisionOperation, DecisionPin, PreparedDecision, _execute_bound_decision,
+    DecisionCapabilities, DecisionLease, DecisionOperation, DecisionPin, PreparedDecision, _execute_bound_decision,
 )
 from services.runtime.harness import _utc_now
 from starter.contracts import validate_payload
@@ -19,6 +19,7 @@ OPENROUTER_JEV_PIN = DecisionPin(
     _PROVIDER_ID, "typesafe/jev-1.14-20261014", f"{DECISIONS_PATH}:{_ENDPOINT}", is_cloud=True,
 )
 OPERATIONS = frozenset({DecisionOperation.SCORE, DecisionOperation.NOUL, DecisionOperation.BATCH})
+OPENROUTER_JEV_CAPABILITIES = DecisionCapabilities(OPENROUTER_JEV_PIN, OPERATIONS, supports_circuit=True)
 
 
 def _result(
@@ -134,12 +135,7 @@ async def execute_structured_decision(
     if any(type(limit) is not int or limit <= 0 for limit in (max_input_tokens, max_output_tokens)):
         raise ValueError("invalid Decisions token limits")
 
-    def prepare(request: object, lease: DecisionLease) -> PreparedDecision:
-        operation = DecisionOperation(request.get("kind")) if isinstance(request, dict) else None
-        if operation is None:
-            raise ValueError("missing structured operation")
-        if operation not in OPERATIONS:
-            return _result("abstain", "unsupported_decision")
+    def prepare(operation: DecisionOperation, request: dict[str, Any], lease: DecisionLease) -> PreparedDecision:
         maximum_batch_usd = None
         if operation == DecisionOperation.BATCH:
             validate_payload("batch-decision.schema.json", request)
@@ -166,6 +162,6 @@ async def execute_structured_decision(
         return dispatch
 
     return await _execute_bound_decision(
-        raw, owner_id=owner_id, authorized_lease=authorized_lease, pin=OPENROUTER_JEV_PIN,
-        prepare=prepare, result=_result, clock=clock, supports_circuit=True,
+        raw, owner_id=owner_id, authorized_lease=authorized_lease, capabilities=OPENROUTER_JEV_CAPABILITIES,
+        prepare=prepare, result=_result, clock=clock,
     )

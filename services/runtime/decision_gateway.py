@@ -44,6 +44,22 @@ class DecisionPin:
 
 
 @dataclass(frozen=True)
+class DecisionCapabilities:
+    pin: DecisionPin
+    operations: frozenset[DecisionOperation]
+    supports_circuit: bool
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.pin, DecisionPin)
+            or type(self.operations) is not frozenset or not self.operations
+            or any(not isinstance(operation, DecisionOperation) for operation in self.operations)
+            or type(self.supports_circuit) is not bool
+        ):
+            raise ValueError("decision capabilities require a pin and typed operations")
+
+
+@dataclass(frozen=True)
 class _CircuitPermit:
     epoch: int
     probe: bool
@@ -128,8 +144,12 @@ class ChoiceRoute:
             raise ValueError("invalid decision capability")
 
     @property
+    def capabilities(self) -> DecisionCapabilities:
+        return DecisionCapabilities(self.pin, frozenset({DecisionOperation.CHOICE}), self.supports_circuit)
+
+    @property
     def operations(self) -> frozenset[DecisionOperation]:
-        return frozenset({DecisionOperation.CHOICE})
+        return self.capabilities.operations
 
 
 def _validate_usd(value: Decimal) -> None:
@@ -307,14 +327,10 @@ async def execute_decision(
     route: ChoiceRoute,
     clock: Callable[[], datetime] = _utc_now,
 ) -> dict[str, Any]:
-    pin = route.pin
+    capabilities = route.capabilities
+    pin = capabilities.pin
 
-    def prepare(request: object, lease: DecisionLease) -> PreparedDecision:
-        operation = DecisionOperation(request.get("kind")) if isinstance(request, dict) else None
-        if operation is None:
-            raise ValueError("missing decision operation")
-        if operation not in route.operations:
-            return _result(pin, "abstain", "unsupported_decision")
+    def prepare(_operation: DecisionOperation, request: dict[str, Any], lease: DecisionLease) -> PreparedDecision:
         validate_payload("decision.schema.json", request)
         options = tuple(request["options"])
         if not request["question"].strip() or any(not option.strip() for option in options):
@@ -328,9 +344,8 @@ async def execute_decision(
         return dispatch
 
     return await _execute_bound_decision(
-        raw, owner_id=owner_id, authorized_lease=authorized_lease, pin=pin,
+        raw, owner_id=owner_id, authorized_lease=authorized_lease, capabilities=capabilities,
         prepare=prepare, result=lambda status, reason: _result(pin, status, reason), clock=clock,
-        supports_circuit=route.supports_circuit,
     )
 
 
@@ -342,12 +357,12 @@ async def _execute_bound_decision(
     *,
     owner_id: str,
     authorized_lease: Callable[[], DecisionLease | None],
-    pin: DecisionPin,
-    prepare: Callable[[object, DecisionLease], PreparedDecision],
+    capabilities: DecisionCapabilities,
+    prepare: Callable[[DecisionOperation, dict[str, Any], DecisionLease], PreparedDecision],
     result: Callable[[str, str], dict[str, Any]],
     clock: Callable[[], datetime],
-    supports_circuit: bool,
 ) -> dict[str, Any]:
+    pin = capabilities.pin
     loop = asyncio.get_running_loop()
     started = loop.time()
     blocked = result("blocked", "decision_scope_denied")
@@ -385,7 +400,7 @@ async def _execute_bound_decision(
         or spend.pin != pin or spend.request_sha256 != lease.request_sha256
     ):
         return result("blocked", "decision_cost_scope_denied")
-    if circuit is not None and not supports_circuit:
+    if circuit is not None and not capabilities.supports_circuit:
         return result("blocked", "decision_circuit_unsupported")
     deadline = min(started + lease.budget.timeout_seconds, loop.time() + (expiry - now).total_seconds())
     timed_out = result("abstain", "decision_timeout")
@@ -401,7 +416,13 @@ async def _execute_bound_decision(
         return timed_out if loop.time() >= deadline else None
 
     try:
-        prepared = prepare(_decode(raw), lease)
+        request = _decode(raw)
+        if not isinstance(request, dict):
+            raise ValueError("missing decision operation")
+        operation = DecisionOperation(request.get("kind"))
+        if operation not in capabilities.operations:
+            return gate() or result("abstain", "unsupported_decision")
+        prepared = prepare(operation, request, lease)
     except (RecursionError, TypeError, ValueError):
         return result("error", "invalid_request")
     if isinstance(prepared, dict):

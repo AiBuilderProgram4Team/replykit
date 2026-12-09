@@ -118,6 +118,14 @@ Feature: Verified context, learning, decision routing, and skills
     And no unapproved provider receives the request
 
   @FR-FULL-018
+  Scenario: The exact pinned adapter advertises its own top-level operations
+    Given synthetic Choice, numeric and Batch adapter bindings
+    When a caller reads the capabilities for each exact provider, revision and endpoint
+    Then each binding reports the top-level operations and circuit behavior it actually admits
+    And an unsupported operation cannot dispatch or consume the account's reserved cost
+    And the capability report confers no authority to execute a request
+
+  @FR-FULL-018
   Scenario: Malformed, late or ambiguous decisions fail closed
     Given a decision request with pinned option identities, a deadline and a budget
     When a provider returns mismatched options, misses the deadline or cannot be verified

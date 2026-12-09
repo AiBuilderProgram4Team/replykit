@@ -8,7 +8,8 @@ from typing import Any
 from evaluations.jev_numeric import finite_number, numeric_question, read_numeric_answer
 from services.runtime.anyjev import _utf8_size
 from services.runtime.decision_gateway import (
-    DecisionLease, DecisionOperation, DecisionPin, PreparedDecision, _bounded_choice, _execute_bound_decision, _result,
+    DecisionCapabilities, DecisionLease, DecisionOperation, DecisionPin, PreparedDecision, _bounded_choice,
+    _execute_bound_decision, _result,
 )
 from services.runtime.harness import _unique_keys, _utc_now
 from starter.contracts import validate_payload
@@ -30,6 +31,13 @@ def typesafe_jev_pin(model_revision: str) -> DecisionPin:
         raise ValueError("TypeSafe requires a versioned Jev model ID")
     return DecisionPin("typesafe-system-one", model_revision, SYSTEM_ONE_URL, is_cloud=True)
 
+
+def typesafe_choice_capabilities(model_revision: str) -> DecisionCapabilities:
+    return DecisionCapabilities(typesafe_jev_pin(model_revision), OPERATIONS, supports_circuit=True)
+
+
+def typesafe_structured_capabilities(model_revision: str) -> DecisionCapabilities:
+    return DecisionCapabilities(typesafe_jev_pin(model_revision), STRUCTURED_OPERATIONS, supports_circuit=True)
 
 def _probability(value: object) -> float:
     number = finite_number(value)
@@ -126,9 +134,9 @@ async def execute_typesafe_choice(
 ) -> dict[str, Any]:
     """Execute a synthetic fixture with one injected, non-retrying transport attempt."""
     return await _execute_typesafe(
-        raw, owner_id=owner_id, authorized_lease=authorized_lease, model_revision=model_revision,
+        raw, owner_id=owner_id, authorized_lease=authorized_lease, capabilities=typesafe_choice_capabilities(model_revision),
         transport=transport, max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens,
-        clock=clock, operations=OPERATIONS,
+        clock=clock, result=_result,
     )
 
 
@@ -145,29 +153,23 @@ async def execute_typesafe_structured(
 ) -> dict[str, Any]:
     """Execute a synthetic numeric fixture with one injected, non-retrying transport attempt."""
     return await _execute_typesafe(
-        raw, owner_id=owner_id, authorized_lease=authorized_lease, model_revision=model_revision,
-        transport=transport, max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens,
-        clock=clock, operations=STRUCTURED_OPERATIONS,
+        raw, owner_id=owner_id, authorized_lease=authorized_lease,
+        capabilities=typesafe_structured_capabilities(model_revision), transport=transport,
+        max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens, clock=clock, result=_structured_result,
     )
 
 
 async def _execute_typesafe(
     raw: bytes, *, owner_id: str, authorized_lease: Callable[[], DecisionLease | None],
-    model_revision: str, transport: Callable[[str, bytes], Awaitable[bytes]],
+    capabilities: DecisionCapabilities, transport: Callable[[str, bytes], Awaitable[bytes]],
     max_input_tokens: int, max_output_tokens: int, clock: Callable[[], datetime],
-    operations: frozenset[DecisionOperation],
+    result: Callable[[DecisionPin, str, str], dict[str, Any]],
 ) -> dict[str, Any]:
-    pin = typesafe_jev_pin(model_revision)
-    result = _result if operations == OPERATIONS else _structured_result
+    pin = capabilities.pin
     if any(type(limit) is not int or limit <= 0 for limit in (max_input_tokens, max_output_tokens)):
         raise ValueError("invalid System One token limits")
 
-    def prepare(request: object, lease: DecisionLease) -> PreparedDecision:
-        operation = DecisionOperation(request.get("kind")) if isinstance(request, dict) else None
-        if operation is None:
-            raise ValueError("missing decision operation")
-        if operation not in operations:
-            return result(pin, "abstain", "unsupported_decision")
+    def prepare(operation: DecisionOperation, request: dict[str, Any], lease: DecisionLease) -> PreparedDecision:
         criteria = None
         if operation == DecisionOperation.CHOICE:
             validate_payload("decision.schema.json", request)
@@ -214,6 +216,6 @@ async def _execute_typesafe(
         return dispatch
 
     return await _execute_bound_decision(
-        raw, owner_id=owner_id, authorized_lease=authorized_lease, pin=pin, prepare=prepare,
-        result=lambda status, reason: result(pin, status, reason), clock=clock, supports_circuit=True,
+        raw, owner_id=owner_id, authorized_lease=authorized_lease, capabilities=capabilities, prepare=prepare,
+        result=lambda status, reason: result(pin, status, reason), clock=clock,
     )
