@@ -28,10 +28,19 @@ private struct ManualContextView: View {
     @State private var replyDuration: Duration?
     #endif
     private let store = SnapshotStore.appGroupStore()
+    private let privacyPolicyURL = PrivacyPolicyLink.url(
+        from: Bundle.main.object(forInfoDictionaryKey: "CommunicationPrivacyPolicyURL") as? String
+    )
 
     var body: some View {
         NavigationStack {
             Form {
+                if let privacyPolicyURL {
+                    Section {
+                        Link("Privacy policy", destination: privacyPolicyURL)
+                            .accessibilityIdentifier("privacyPolicy")
+                    }
+                }
                 Section("Manual context") {
                     Text("Paste or type only the text you want to stage. Staged context is available on this device for up to five minutes.")
                     TextEditor(text: $input)

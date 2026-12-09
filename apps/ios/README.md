@@ -73,4 +73,10 @@ On a Debug iPhone build, stage a synthetic question and tap **Reply** in **Offli
 
 **Local memory** lets you create or open a local conversation by its ID. Explicitly enable memory for that conversation before entering a preference and its evidence. You can edit a preference, delete its evidence and dependent preference, or turn memory off and delete it for the active conversation. Memory expires after seven days and is stored only in the app's private encrypted database. The keyboard continues to use the separate transient staging area.
 
+**Delete all local memory** asks for confirmation, then removes the private store and its Keychain item. Use it if the encrypted store cannot be opened or to clear memory for every conversation. Enabling memory again requires new consent.
+
 **Local session** keeps manually selected lines in memory for up to five minutes. New segments stay separate until you confirm and match an older or newer overlap. Tap a line to correct its text or speaker. Stopping the session discards it.
+
+## Release bundle verification
+
+Run `apps/ios/Tests/check-release-bundle.sh` from the repository root for the unsigned Simulator package. To check the unsigned iPhoneOS package, export the approved public HTTPS address as `COMMUNICATION_PRIVACY_POLICY_URL` and run `apps/ios/Tests/check-release-bundle.sh --app-store`. The app shows **Privacy policy** when built with a valid address. Use the same approved URL in App Store Connect and the signed candidate.

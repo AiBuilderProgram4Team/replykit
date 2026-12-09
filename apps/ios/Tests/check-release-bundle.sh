@@ -2,13 +2,45 @@
 set -euo pipefail
 
 ios=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+destination='generic/platform=iOS Simulator'
+platform=iPhoneSimulator
+product=Release-iphonesimulator
+policy="${COMMUNICATION_PRIVACY_POLICY_URL:-}"
+case "$#:${1:-}" in
+    '0:') ;;
+    '1:--app-store')
+        if [[ -z "$policy" ]]; then
+            printf '%s\n' 'Set COMMUNICATION_PRIVACY_POLICY_URL to the approved App Store privacy policy URL.' >&2
+            exit 1
+        fi
+        destination='generic/platform=iOS'
+        platform=iPhoneOS
+        product=Release-iphoneos
+        ;;
+    *)
+        printf '%s\n' 'Usage: check-release-bundle.sh [--app-store]' >&2
+        exit 2
+        ;;
+esac
 build=$(mktemp -d -t communication-release-preflight)
 trap 'rm -r -- "$build"' EXIT
-xcodebuild -quiet -project "$ios/CommunicationSpike.xcodeproj" -scheme CommunicationSpike \
-    -configuration Release -destination 'generic/platform=iOS Simulator' \
-    -derivedDataPath "$build" CODE_SIGNING_ALLOWED=NO build
+if [[ -n "$policy" ]]; then
+    cat > "$build/main.swift" <<'SWIFT'
+import Foundation
 
-python3 - "$build/Build/Products/Release-iphonesimulator/CommunicationSpike.app" <<'PY'
+guard PrivacyPolicyLink.url(from: ProcessInfo.processInfo.environment["COMMUNICATION_PRIVACY_POLICY_URL"]) != nil else {
+    FileHandle.standardError.write(Data("Privacy policy URL must be an absolute HTTPS address without credentials.\n".utf8))
+    exit(1)
+}
+SWIFT
+    xcrun swiftc "$ios/Sources/SpikeCore/PrivacyPolicyLink.swift" "$build/main.swift" -o "$build/check-policy-url"
+    COMMUNICATION_PRIVACY_POLICY_URL="$policy" "$build/check-policy-url"
+fi
+xcodebuild -quiet -project "$ios/CommunicationSpike.xcodeproj" -scheme CommunicationSpike \
+    -configuration Release -destination "$destination" -derivedDataPath "$build" \
+    CODE_SIGNING_ALLOWED=NO "COMMUNICATION_PRIVACY_POLICY_URL=$policy" build
+
+python3 - "$build/Build/Products/$product/CommunicationSpike.app" "$platform" "$policy" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
@@ -20,12 +52,21 @@ def require(condition, reason):
 
 
 app = Path(sys.argv[1])
+platform, policy = sys.argv[2:]
 keyboard = app / "PlugIns/SpikeKeyboard.appex"
 app_info = plistlib.loads((app / "Info.plist").read_bytes())
 keyboard_info = plistlib.loads((keyboard / "Info.plist").read_bytes())
 manifest = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
 manifest.setdefault("NSPrivacyTrackingDomains", [])
-require(app_info["CFBundleSupportedPlatforms"] == ["iPhoneSimulator"], "Expected a Simulator build")
+require(app_info["CFBundleSupportedPlatforms"] == [platform], "Release target platform did not match")
+require(set(app_info.get("UISupportedInterfaceOrientations~ipad", [])) == {
+    "UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown",
+    "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight",
+}, "Release app must declare all iPad multitasking orientations")
+require("UILaunchScreen" in app_info or "UILaunchStoryboardName" in app_info, "Release app has no launch screen")
+if policy:
+    require(app_info.get("CommunicationPrivacyPolicyURL") == policy, "Privacy policy URL did not reach the app bundle")
+require("CommunicationPrivacyPolicyURL" not in keyboard_info, "Privacy link belongs only to the containing app")
 require(app_info["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon", "Missing compiled AppIcon entry")
 require((app / "Assets.car").is_file(), "Missing compiled asset catalog")
 require(manifest == {
@@ -43,5 +84,7 @@ for bundle, info in ((app, app_info), (keyboard, keyboard_info)):
     binary = (bundle / info["CFBundleExecutable"]).read_bytes()
     for marker in (b"/demo/reply", b"COMM_MODEL_DEMO_TOKEN", b"Generate practice replies"):
         require(marker not in binary, f"Debug model demo found in {bundle.name}")
-print("Release Simulator packaging passed: app icon, privacy manifest, and embedded offline keyboard.")
+print(f"Release {platform} packaging passed: app icon, privacy manifest, and embedded offline keyboard.")
+if policy:
+    print("Privacy policy URL reached the containing app bundle.")
 PY

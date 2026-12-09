@@ -7,6 +7,10 @@ enum LocalMemoryPersistence {
         case keyUnavailable
     }
 
+    private static var directory: URL {
+        URL.applicationSupportDirectory.appending(path: "PrivateMemory", directoryHint: .isDirectory)
+    }
+
     private static var keyQuery: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
@@ -17,7 +21,7 @@ enum LocalMemoryPersistence {
     }
 
     static func open(creating: Bool = false) throws -> LocalPreferenceStore? {
-        var directory = URL.applicationSupportDirectory.appending(path: "PrivateMemory", directoryHint: .isDirectory)
+        var directory = Self.directory
         let database = directory.appending(path: "preferences.sqlite", directoryHint: .notDirectory)
         let existingDatabase = FileManager.default.fileExists(atPath: database.path)
         guard creating || existingDatabase else { return nil }
@@ -34,6 +38,17 @@ enum LocalMemoryPersistence {
             try Data().write(to: database, options: [.withoutOverwriting, .completeFileProtection])
         }
         return try LocalPreferenceStore(url: database, key: key)
+    }
+
+    static func reset() throws {
+        do {
+            try FileManager.default.removeItem(at: directory)
+        } catch CocoaError.fileNoSuchFile {}
+
+        switch SecItemDelete(keyQuery as CFDictionary) {
+        case errSecSuccess, errSecItemNotFound: break
+        default: throw Failure.keyUnavailable
+        }
     }
 
     private static func key(creating: Bool) throws -> SymmetricKey {

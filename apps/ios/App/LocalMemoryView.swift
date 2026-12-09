@@ -16,6 +16,8 @@ struct LocalMemoryView: View {
     @State private var evidence = ""
     @State private var editingID: UUID?
     @State private var unavailable = false
+    @State private var showingResetConfirmation = false
+    @State private var resetFailed = false
 
     private var scope: PreferenceScope? {
         guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
@@ -89,8 +91,20 @@ struct LocalMemoryView: View {
                     }
                 }
             }
+
+            Section {
+                Button("Delete all local memory", role: .destructive) { showingResetConfirmation = true }
+                    .accessibilityIdentifier("resetLocalMemory")
+                if resetFailed { Text("Local memory reset did not finish. Try again.") }
+            }
         }
         .navigationTitle("Local memory")
+        .alert("Delete all local memory?", isPresented: $showingResetConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete all memory", role: .destructive, action: reset)
+        } message: {
+            Text("This deletes saved preferences and evidence for every local conversation.")
+        }
         .onChange(of: scenePhase, initial: true) {
             if scenePhase == .active {
                 reload()
@@ -127,6 +141,21 @@ struct LocalMemoryView: View {
         } catch {
             unavailable = true
         }
+    }
+
+    private func reset() {
+        do {
+            try LocalMemoryPersistence.reset()
+        } catch {
+            resetFailed = true
+            reload()
+            return
+        }
+        resetFailed = false
+        conversationID = ""
+        requestedID = ""
+        clearEditor()
+        reload()
     }
 
     private func save() {

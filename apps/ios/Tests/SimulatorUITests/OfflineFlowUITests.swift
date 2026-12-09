@@ -73,6 +73,63 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
     }
 
+    func testLocalMemoryResetRequiresConfirmationAndErasesTheStore() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["New local conversation"].tap()
+        let selectedID = app.staticTexts.containing(NSPredicate(format: "label MATCHES %@", "[0-9A-F-]{36}")).firstMatch
+        XCTAssertTrue(selectedID.exists)
+        let originalID = selectedID.label
+        app.buttons["Enable local memory"].tap()
+
+        let value = app.textFields["preferenceValue"]
+        scrollTo(value, in: app, upwards: true)
+        value.tap()
+        value.typeText("SYNTHETIC reset preference")
+        let evidence = app.textFields["preferenceEvidence"]
+        evidence.tap()
+        evidence.typeText("SYNTHETIC reset evidence")
+        let save = app.buttons["Save preference"]
+        scrollTo(save, in: app, upwards: true)
+        save.tap()
+        let saved = app.staticTexts["SYNTHETIC reset preference"]
+        scrollTo(saved, in: app, upwards: true)
+
+        let reset = app.buttons["resetLocalMemory"]
+        scrollTo(reset, in: app, upwards: true)
+        reset.tap()
+        let confirmation = app.alerts["Delete all local memory?"]
+        XCTAssertTrue(confirmation.exists)
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(saved.exists)
+
+        reset.tap()
+        confirmation.buttons["Delete all memory"].tap()
+        XCTAssertFalse(selectedID.exists)
+        XCTAssertFalse(value.exists)
+        XCTAssertFalse(saved.exists)
+
+        scrollTo(reset, in: app, upwards: true)
+        reset.tap()
+        confirmation.buttons["Delete all memory"].tap()
+        XCTAssertFalse(app.staticTexts["Local memory reset did not finish. Try again."].exists)
+
+        let requested = app.textFields["Existing conversation ID"]
+        scrollTo(requested, in: app, upwards: false)
+        requested.tap()
+        requested.typeText(originalID)
+        app.buttons["Open local conversation"].tap()
+        XCTAssertTrue(app.staticTexts["Local memory is off."].exists)
+        app.buttons["Enable local memory"].tap()
+        scrollTo(value, in: app, upwards: true)
+        XCTAssertFalse(saved.exists)
+        XCTAssertFalse(app.staticTexts["SYNTHETIC reset evidence"].exists)
+    }
+
     func testOutcomeReviewLeavesUnverifiedSendUnknown() {
         let app = XCUIApplication()
         app.launch()
