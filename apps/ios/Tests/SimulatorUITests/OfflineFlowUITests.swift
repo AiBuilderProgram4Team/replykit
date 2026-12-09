@@ -96,6 +96,53 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(saved.exists)
     }
 
+    func testLocalMemorySearchAndEvidenceCorrectionRequireConfirmation() {
+        let app = XCUIApplication()
+        app.launch()
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        app.buttons["enableLocalMemory"].tap()
+
+        let value = app.textFields["preferenceValue"]
+        scrollTo(value, in: app, upwards: true)
+        value.tap()
+        value.typeText("SYNTHETIC prefer afternoon")
+        let evidence = app.textFields["preferenceEvidence"]
+        evidence.tap()
+        evidence.typeText("SYNTHETIC observed timing")
+        let save = app.buttons["savePreference"]
+        scrollTo(save, in: app, upwards: true)
+        save.tap()
+
+        let query = app.textFields["localMemoryQuery"]
+        scrollTo(query, in: app, upwards: true)
+        query.tap()
+        query.typeText("observed\n")
+        let original = app.staticTexts["SYNTHETIC observed timing"]
+        scrollTo(original, in: app, upwards: true)
+
+        let editEvidence = app.buttons["editLocalMemoryEvidence"]
+        scrollTo(editEvidence, in: app, upwards: true)
+        editEvidence.tap()
+        app.swipeDown()
+        scrollTo(evidence, in: app, upwards: false)
+        evidence.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        evidence.typeText(" confirmed")
+        let replacement = evidence.value as? String ?? ""
+        XCTAssertTrue(replacement.contains("confirmed"))
+        XCTAssertTrue(replacement.contains("observed"))
+        evidence.typeText("\n")
+
+        let confirmation = app.alerts["更正這項偏好的依據？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["更正依據並保留這項偏好"].firstMatch.tap()
+        let updated = app.staticTexts[replacement]
+        scrollTo(updated, in: app, upwards: true)
+        XCTAssertFalse(original.exists)
+    }
+
     func testLocalSessionKeepsUnconfirmedRepeatedLines() {
         let app = XCUIApplication()
         app.launch()
@@ -119,6 +166,52 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(start.exists)
         XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
+    }
+
+    func testSessionImageImportRequiresExplicitAppend() {
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-import-fixture"]
+        host.launch()
+
+        let app = XCUIApplication()
+        app.launch()
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        app.buttons["startLocalSession"].tap()
+        chooseSyntheticSessionImage(in: app)
+
+        let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists)
+        XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
+        app.buttons["appendSessionImage"].tap()
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists)
+
+        chooseSyntheticSessionImage(in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        app.buttons["cancelSessionImage"].tap()
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
+        XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
+    }
+
+    private func chooseSyntheticSessionImage(in app: XCUIApplication) {
+        let choose = app.buttons["chooseSessionImage"]
+        scrollTo(choose, in: app, upwards: false)
+        choose.tap()
+        let fixture = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "ReplyKit-Synthetic-Context")).firstMatch
+        if !fixture.waitForExistence(timeout: 2) {
+            let browse = app.buttons["Browse"].firstMatch
+            if browse.waitForExistence(timeout: 4) { browse.tap() }
+            let onDevice = app.descendants(matching: .any)["On My iPhone"].firstMatch
+            if onDevice.waitForExistence(timeout: 4) { onDevice.tap() }
+            let folder = app.descendants(matching: .any)["Synthetic Chat"].firstMatch
+            if folder.waitForExistence(timeout: 4) { folder.tap() }
+        }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 8))
+        fixture.tap()
     }
 
     func testLocalMemoryResetRequiresConfirmationAndErasesTheStore() {

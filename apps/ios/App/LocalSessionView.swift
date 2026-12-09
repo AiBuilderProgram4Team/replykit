@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LocalSessionView: View {
     private enum Overlap: String, CaseIterable, Identifiable {
@@ -16,6 +17,27 @@ struct LocalSessionView: View {
         var speaker: ContextSpeaker
     }
 
+    private struct ImageTicket {
+        let id = UUID()
+        let sessionID: UUID
+        let version: Int
+    }
+
+    private struct ImageRead: Identifiable {
+        let ticket: ImageTicket
+        let url: URL
+
+        var id: UUID { ticket.id }
+    }
+
+    private struct ImagePreview: Identifiable {
+        let ticket: ImageTicket
+        let selection: ContextSelection
+        let recognizedSession: CaptureSession
+
+        var id: UUID { ticket.id }
+    }
+
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -28,6 +50,9 @@ struct LocalSessionView: View {
     @State private var current: CaptureSession.View?
     @State private var sessionScope: PreferenceScope?
     @State private var outcomeReview: OutcomeReviewSource?
+    @State private var imageTicket: ImageTicket?
+    @State private var imageRead: ImageRead?
+    @State private var imagePreview: ImagePreview?
 
     private var selectedScope: PreferenceScope? {
         guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
@@ -37,7 +62,7 @@ struct LocalSessionView: View {
     var body: some View {
         Form {
             if let current, let session {
-                Section("整理對話") {
+                Section {
                     LabeledContent("到期時間", value: session.expiresAt.formatted(date: .omitted, time: .standard))
                     if let sessionScope {
                         LabeledContent("對話代碼", value: sessionScope.conversationID.uuidString)
@@ -55,8 +80,17 @@ struct LocalSessionView: View {
                     Button(overlap == .separate ? "新增對話段落" : "確認重疊並加入", action: append)
                         .accessibilityIdentifier("addSessionSegment")
                         .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("選擇對話截圖", action: chooseImage)
+                        .accessibilityIdentifier("chooseSessionImage")
+                        .disabled(imageRead != nil)
+                    if imageRead != nil { ProgressView("正在這部裝置辨識文字") }
                     Button("結束並清除對話內容", role: .destructive, action: stop)
                         .accessibilityIdentifier("stopLocalSession")
+                } header: {
+                    Text("整理對話")
+                } footer: {
+                    Text("只會使用你加入的片段，前後對話可能有缺漏。")
+                        .accessibilityIdentifier("sessionCoverageNotice")
                 }
 
                 ForEach(Array(current.segments.enumerated()), id: \.element.id) { index, segment in
@@ -68,7 +102,7 @@ struct LocalSessionView: View {
                                 }
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(Self.speakerLabel(line.speaker))
+                                    Text("\(Self.speakerLabel(line.speaker)) · \(Self.certaintyLabel(line.certainty))")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.secondary)
                                     Text(line.text).foregroundStyle(.primary)
@@ -97,7 +131,7 @@ struct LocalSessionView: View {
                             .accessibilityIdentifier("startScopedSession")
                     }
                 } footer: {
-                    Text("只貼上你選取的訊息。內容最多在這部裝置保留五分鐘。")
+                    Text("你可以貼上訊息或選擇截圖。內容最多在這部裝置保留五分鐘。")
                 }
             }
             if !status.isEmpty { Text(status) }
@@ -112,7 +146,10 @@ struct LocalSessionView: View {
         }
         .onChange(of: scenePhase) {
             if scenePhase == .active { _ = refresh(at: Date()) }
-            else { outcomeReview = nil }
+            else {
+                outcomeReview = nil
+                if scenePhase == .background { clearImageImport() }
+            }
         }
         .onChange(of: selectedScope) {
             if let sessionScope, sessionScope != selectedScope { stop() }
@@ -125,14 +162,146 @@ struct LocalSessionView: View {
                 refresh(at: now) && selectedScope == source.scope && current?.version == source.version
             }
         }
+        .background {
+            if let ticket = imageTicket {
+                ImagePicker(ticket: ticket, receive: receiveImage)
+                    .id(ticket.id)
+            }
+        }
+        .task(id: imageRead?.id) {
+            if let imageRead { await recognizeImage(imageRead) }
+        }
+        .sheet(item: $imagePreview) { preview in
+            ImageReview(preview: preview) { appendImage(preview) }
+        }
     }
 
-    private static func speakerLabel(_ speaker: ContextSpeaker) -> LocalizedStringKey {
+    private static func speakerLabel(_ speaker: ContextSpeaker) -> String {
         switch speaker {
         case .unknown: "未指定說話者"
         case .me: "我"
         case .other: "對方"
         }
+    }
+
+    private static func certaintyLabel(_ certainty: ContextCoverage.Certainty) -> String {
+        switch certainty {
+        case .confirmed: "已確認文字"
+        case .unconfirmed: "文字未確認"
+        case .ocrUncertain: "辨識可能有誤"
+        }
+    }
+
+    private func chooseImage() {
+        guard imageTicket == nil, sessionScope == nil || sessionScope == selectedScope,
+              refresh(at: Date()), let session
+        else { return }
+        imageTicket = ImageTicket(sessionID: session.id, version: session.version)
+        status = ""
+    }
+
+    private func receiveImage(_ ticket: ImageTicket, result: Result<URL, Error>) {
+        guard imageTicket?.id == ticket.id else { return }
+        imageTicket = nil
+        guard matchingSession(ticket, at: Date()) != nil else { return }
+        switch result {
+        case let .success(url):
+            imageRead = ImageRead(ticket: ticket, url: url)
+        case let .failure(error):
+            if (error as? CocoaError)?.code != .userCancelled {
+                status = "無法開啟所選的截圖。"
+            }
+        }
+    }
+
+    private func matchingSession(_ ticket: ImageTicket, at now: Date) -> CaptureSession? {
+        guard sessionScope == nil || sessionScope == selectedScope,
+              refresh(at: now), let session,
+              session.id == ticket.sessionID, session.version == ticket.version
+        else { return nil }
+        return session
+    }
+
+    private func recognizeImage(_ read: ImageRead) async {
+        defer { if imageRead?.id == read.id { imageRead = nil } }
+        guard !Task.isCancelled, let active = matchingSession(read.ticket, at: Date()) else { return }
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            var copy = active
+            guard copy.view(at: Date()) != nil else { throw CaptureSession.Failure.inactive }
+            let bytes = try Self.readImage(from: read.url)
+            try Task.checkCancellation()
+            let observedAt = Date()
+            let draft = try copy.recognizeImportedFrame(
+                bytes, frameID: read.id, expectedVersion: read.ticket.version, at: observedAt
+            )
+            try Task.checkCancellation()
+            guard copy.view(at: Date()) != nil else { throw CaptureSession.Failure.inactive }
+            return (copy, draft, observedAt)
+        }
+        do {
+            let (recognizedSession, draft, observedAt) = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, imageRead?.id == read.id,
+                  matchingSession(read.ticket, at: Date()) != nil
+            else { return }
+            guard !draft.messages.isEmpty else {
+                status = "這張截圖沒有辨識出文字。"
+                return
+            }
+            let selection = try draft.confirmWithCoverage(
+                conversationID: active.conversationID, sessionID: active.id, version: active.version,
+                draftVersion: 0, observedAt: observedAt, draft: ""
+            )
+            imagePreview = ImagePreview(ticket: read.ticket, selection: selection, recognizedSession: recognizedSession)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, imageRead?.id == read.id,
+                  matchingSession(read.ticket, at: Date()) != nil
+            else { return }
+            status = "無法辨識這張截圖。請選擇 12 MB 以內的 PNG、JPEG 或 HEIC 圖片。"
+        }
+    }
+
+    private nonisolated static func readImage(from url: URL) throws -> Data {
+        guard url.isFileURL, url.startAccessingSecurityScopedResource()
+        else { throw ContextParserError.invalidFrame }
+        defer { url.stopAccessingSecurityScopedResource() }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let bytes = try file.read(upToCount: ContextParser.maximumImportBytes + 1),
+              (1...ContextParser.maximumImportBytes).contains(bytes.count)
+        else { throw ContextParserError.invalidFrame }
+        return bytes
+    }
+
+    private func appendImage(_ preview: ImagePreview) {
+        let now = Date()
+        guard imagePreview?.id == preview.id else { return }
+        imagePreview = nil
+        guard matchingSession(preview.ticket, at: now) != nil else {
+            status = "對話已變更或結束，請重新選擇截圖。"
+            return
+        }
+        do {
+            var active = preview.recognizedSession
+            try active.append(preview.selection.snapshot, coverage: preview.selection.coverage, at: now)
+            session = active
+            _ = refresh(at: now)
+            status = "已將辨識內容另存為一段。"
+        } catch {
+            status = "無法加入這段辨識文字，請確認對話整理是否到期，以及訊息行數是否超過上限。"
+        }
+    }
+
+    private func clearImageImport() {
+        imageTicket = nil
+        imageRead = nil
+        imagePreview = nil
     }
 
     private func start(for scope: PreferenceScope? = nil) {
@@ -210,6 +379,7 @@ struct LocalSessionView: View {
     }
 
     private func stop() {
+        clearImageImport()
         session = nil
         sessionScope = nil
         outcomeReview = nil
@@ -219,6 +389,70 @@ struct LocalSessionView: View {
         overlap = .separate
         overlapCount = 1
         status = ""
+    }
+
+    private struct ImagePicker: View {
+        let ticket: ImageTicket
+        let receive: (ImageTicket, Result<URL, Error>) -> Void
+        @State private var isPresented = false
+
+        var body: some View {
+            Color.clear
+                .allowsHitTesting(false)
+                .task { isPresented = true }
+                .fileImporter(
+                    isPresented: $isPresented, allowedContentTypes: [.png, .jpeg, .heic],
+                    allowsMultipleSelection: false
+                ) { result in
+                    receive(ticket, result.flatMap { urls in
+                        guard urls.count == 1 else { return .failure(ContextParserError.invalidFrame) }
+                        return .success(urls[0])
+                    })
+                } onCancellation: {
+                    receive(ticket, .failure(CocoaError(.userCancelled)))
+                }
+        }
+    }
+
+    private struct ImageReview: View {
+        @Environment(\.dismiss) private var dismiss
+        let preview: ImagePreview
+        let append: () -> Void
+
+        var body: some View {
+            NavigationStack {
+                List {
+                    Section {
+                        ForEach(preview.selection.snapshot.messages.indices, id: \.self) { index in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(LocalSessionView.certaintyLabel(preview.selection.coverage.observations[index].certainty))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(preview.selection.snapshot.messages[index].text)
+                            }
+                            .privacySensitive()
+                        }
+                    } header: {
+                        Text("本機辨識結果")
+                            .accessibilityIdentifier("sessionImagePreview")
+                    } footer: {
+                        Text("截圖可能缺少前後訊息。說話者保留未指定，加入後可點選訊息更正。")
+                    }
+                }
+                .navigationTitle("預覽截圖文字")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { dismiss() }
+                            .accessibilityIdentifier("cancelSessionImage")
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("另存一段", action: append)
+                            .accessibilityIdentifier("appendSessionImage")
+                    }
+                }
+            }
+        }
     }
 
     private struct CorrectionForm: View {

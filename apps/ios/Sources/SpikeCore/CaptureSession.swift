@@ -2,7 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 
-struct CaptureSession {
+struct CaptureSession: Sendable {
     enum Failure: Error, Equatable {
         case invalidLease
         case inactive
@@ -25,14 +25,14 @@ struct CaptureSession {
         let direction: Direction
     }
 
-    struct Source: Equatable {
+    struct Source: Equatable, Sendable {
         let messageID: UUID
         let reference: String
         let bounds: CGRect
         let observedAt: Date
     }
 
-    struct Line: Equatable, Identifiable {
+    struct Line: Equatable, Identifiable, Sendable {
         let id: UUID
         fileprivate(set) var text: String
         fileprivate(set) var speaker: ContextSpeaker
@@ -50,7 +50,7 @@ struct CaptureSession {
         }
     }
 
-    struct Segment: Equatable, Identifiable {
+    struct Segment: Equatable, Identifiable, Sendable {
         let id = UUID()
         fileprivate(set) var lines: [Line]
         fileprivate(set) var observedAt: Date

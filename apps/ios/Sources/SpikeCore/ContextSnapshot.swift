@@ -2,7 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 
-enum ContextSpeaker: String, Encodable {
+enum ContextSpeaker: String, Encodable, Sendable {
     case me = "self"
     case other
     case unknown
@@ -19,7 +19,7 @@ struct ContextCoverage: Encodable {
         case snapshot, session, live
     }
 
-    enum Certainty: String, Encodable {
+    enum Certainty: String, Encodable, Sendable {
         case confirmed, unconfirmed
         case ocrUncertain = "ocr_uncertain"
     }
@@ -144,7 +144,7 @@ struct ContextCoverage: Encodable {
     }
 }
 
-struct ContextMessage: Encodable, Equatable {
+struct ContextMessage: Encodable, Equatable, Sendable {
     let id: UUID
     let speaker: ContextSpeaker
     let text: String

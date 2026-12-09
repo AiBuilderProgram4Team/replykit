@@ -84,6 +84,165 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertTrue(try store.preferences(for: consent, at: now).isEmpty)
     }
 
+    func testContextualRetrievalReturnsScopedMatchesWithEvidence() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let otherContact = PreferenceScope(ownerID: scope.ownerID, conversationID: UUID())
+        let otherOwner = PreferenceScope(ownerID: UUID(), conversationID: scope.conversationID)
+        let contactConsent = try store.optIn(for: otherContact, until: end, at: now)
+        let ownerConsent = try store.optIn(for: otherOwner, until: end, at: now)
+        let source = try store.addEvidence("合成偏好來源：排程", for: consent, until: end, at: now)
+        let first = try store.savePreference("Keep the reply short.", evidenceID: source, for: consent, until: end, at: now)
+        let later = now.addingTimeInterval(1)
+        let second = try store.savePreference("排程先確認時間", evidenceNote: "合成偏好來源",
+                                              for: consent, until: end, at: later)
+        _ = try store.savePreference("Call instead.", evidenceNote: "Synthetic comparison",
+                                    for: consent, until: end, at: later)
+        for wrong in [contactConsent, ownerConsent] {
+            _ = try store.savePreference("排程保留到明天", evidenceNote: "其他合成來源",
+                                        for: wrong, until: end, at: later)
+        }
+
+        let asOf = later.addingTimeInterval(1)
+        let matches = try store.retrievePreferences(matching: " 排程 ", for: consent, at: asOf, limit: 4)
+        XCTAssertEqual(matches.map(\.preference.id), [second, first])
+        XCTAssertEqual(matches.map(\.scope), [scope, scope])
+        XCTAssertEqual(matches.map(\.field), [.preference, .evidence])
+        XCTAssertEqual(matches.last?.preference.evidenceID, source)
+        XCTAssertEqual(matches.last?.preference.evidenceRecordedAt, now)
+        XCTAssertEqual(matches.last?.preference.expiresAt, end)
+        XCTAssertEqual(try store.retrievePreferences(matching: "排程", for: consent, at: asOf, limit: 1)
+            .map(\.preference.id), [second])
+        XCTAssertEqual(try store.retrievePreferences(matching: "reply short", for: consent, at: asOf)
+            .map(\.preference.id), [first])
+        XCTAssertThrowsError(try store.retrievePreferences(matching: " ", for: consent, at: asOf))
+        XCTAssertThrowsError(try store.retrievePreferences(matching: "排程", for: consent, at: asOf, limit: 0))
+    }
+
+    func testContextualRetrievalExcludesExpiredAndMissingEvidenceAfterReopen() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let expiry = now.addingTimeInterval(4)
+        let expiring = try store.savePreference("Synthetic plan", evidenceNote: "Synthetic short-lived source",
+                                                for: consent, until: expiry, at: now)
+        let missing = try store.addEvidence("Synthetic source that will be unavailable", for: consent, until: end, at: now)
+        _ = try store.savePreference("Synthetic plan", evidenceID: missing, for: consent, until: end, at: now)
+        let current = try store.savePreference("Synthetic plan", evidenceNote: "Synthetic current source",
+                                               for: consent, until: end, at: now)
+        try execute("DELETE FROM evidence WHERE id = '\(missing.uuidString)'")
+
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        XCTAssertEqual(Set(try reopened.retrievePreferences(matching: "PLAN", for: consent, at: now)
+            .map(\.preference.id)), [expiring, current])
+        XCTAssertEqual(try reopened.retrievePreferences(matching: "plan", for: consent, at: expiry)
+            .map(\.preference.id), [current])
+        XCTAssertThrowsError(try reopened.retrievePreferences(matching: "plan", for: consent, at: end)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+        try reopened.revoke(consent)
+        XCTAssertThrowsError(try store.retrievePreferences(matching: "plan", for: consent, at: now))
+    }
+
+    func testCorrectingEvidenceAtomicallyInvalidatesDerivedPreferences() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let otherContact = PreferenceScope(ownerID: scope.ownerID, conversationID: UUID())
+        let other = try store.optIn(for: otherContact, until: end, at: now)
+        let source = try store.addEvidence("Synthetic initial evidence", for: consent, until: end, at: now)
+        let first = try store.savePreference("Synthetic first", evidenceID: source, for: consent, until: end, at: now)
+        let second = try store.savePreference("Synthetic second", evidenceID: source, for: consent, until: end, at: now)
+        let unrelated = try store.savePreference("Synthetic independent", evidenceNote: "Other source",
+                                                 for: consent, until: end, at: now)
+
+        XCTAssertThrowsError(try store.correctEvidence(source, note: "Wrong contact", for: other, at: now))
+        XCTAssertThrowsError(try store.correctEvidence(source, note: "   ", for: consent, at: now))
+        XCTAssertEqual(Set(try store.retrievePreferences(matching: "initial", for: consent, at: now)
+            .map(\.preference.id)), [first, second])
+
+        let correctionTime = now.addingTimeInterval(1)
+        try execute("""
+            CREATE TRIGGER reject_replacement BEFORE DELETE ON evidence
+            WHEN OLD.id = '\(source.uuidString)' BEGIN SELECT RAISE(ABORT, 'selection fixture'); END
+            """)
+        XCTAssertThrowsError(try store.correctEvidence(source, note: "Synthetic corrected evidence",
+                                                       for: consent, at: correctionTime))
+        XCTAssertEqual(try scalar("SELECT count(*) FROM evidence"), 2)
+        XCTAssertEqual(Set(try store.preferences(for: consent, at: correctionTime).map(\.id)), [first, second, unrelated])
+        try execute("DROP TRIGGER reject_replacement")
+
+        let replacement = try store.correctEvidence(source, note: "Synthetic corrected evidence",
+                                                    for: consent, at: correctionTime)
+        XCTAssertNotEqual(replacement, source)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        XCTAssertEqual(try reopened.preferences(for: consent, at: correctionTime).map(\.id), [unrelated])
+        XCTAssertTrue(try reopened.retrievePreferences(matching: "initial", for: consent, at: correctionTime).isEmpty)
+        XCTAssertThrowsError(try reopened.savePreference("Stale", evidenceID: source,
+                                                         for: consent, until: end, at: correctionTime))
+        XCTAssertThrowsError(try reopened.savePreference("Outlives source", evidenceID: replacement,
+                                                         for: consent, until: end.addingTimeInterval(1), at: correctionTime))
+        let corrected = try reopened.savePreference("Synthetic confirmed preference", evidenceID: replacement,
+                                                    for: consent, until: end, at: correctionTime)
+        let retrieved = try XCTUnwrap(reopened.retrievePreferences(matching: "corrected", for: consent,
+                                                                    at: correctionTime).first)
+        XCTAssertEqual(retrieved.preference.id, corrected)
+        XCTAssertEqual(retrieved.preference.evidenceRecordedAt, correctionTime)
+        XCTAssertEqual(retrieved.preference.evidenceID, replacement)
+    }
+
+    func testReconfirmedPreferenceKeepsExpiryAndRejectsImplicitReconfirmation() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let source = try store.addEvidence("Synthetic old basis", for: consent, until: end, at: now)
+        let priorExpiry = now.addingTimeInterval(30)
+        let chosen = try store.savePreference("Synthetic chosen", evidenceID: source,
+                                              for: consent, until: priorExpiry, at: now)
+        let sibling = try store.savePreference("Synthetic sibling", evidenceID: source,
+                                               for: consent, until: end, at: now)
+        let correctionTime = now.addingTimeInterval(10)
+        XCTAssertThrowsError(try store.replaceEvidenceForPreference(
+            chosen, value: " ", note: "Synthetic correction", for: consent, at: correctionTime
+        ))
+        XCTAssertEqual(Set(try store.preferences(for: consent, at: correctionTime).map(\.id)), [chosen, sibling])
+        XCTAssertEqual(try scalar("SELECT count(*) FROM evidence"), 1)
+
+        let replacement = try store.replaceEvidenceForPreference(
+            chosen, value: "Synthetic explicitly reconfirmed", note: "Synthetic correction",
+            for: consent, at: correctionTime
+        )
+        XCTAssertNotEqual(replacement, chosen)
+        let listed = try store.preferences(for: consent, at: correctionTime)
+        XCTAssertEqual(listed.map(\.id), [replacement])
+        XCTAssertEqual(listed.first?.value, "Synthetic explicitly reconfirmed")
+        XCTAssertEqual(listed.first?.evidenceNote, "Synthetic correction")
+        XCTAssertNotEqual(listed.first?.evidenceID, source)
+        XCTAssertEqual(listed.first?.evidenceRecordedAt, correctionTime)
+        XCTAssertEqual(listed.first?.expiresAt, priorExpiry)
+        XCTAssertTrue(try store.preferences(for: consent, at: priorExpiry).isEmpty)
+        XCTAssertThrowsError(try store.replaceEvidenceForPreference(
+            chosen, value: "Stale", note: "Retired basis", for: consent, at: correctionTime
+        )) { XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .missingPreference) }
+    }
+
+    func testBoundedLookupStopsAtVerifiedMatchesAndRejectsUnreadableCandidatesWhenNeeded() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let older = try store.savePreference("Synthetic plan old", evidenceNote: "Synthetic old source",
+                                             for: consent, until: end, at: now)
+        let later = now.addingTimeInterval(1)
+        let newest = try store.savePreference("Synthetic plan new", evidenceNote: "Synthetic new source",
+                                              for: consent, until: end, at: later)
+        _ = try store.savePreference("Synthetic recent unrelated entry", evidenceNote: "Synthetic unrelated source",
+                                    for: consent, until: end, at: later.addingTimeInterval(1))
+        try execute("UPDATE preference SET payload = zeroblob(28) WHERE id = '\(older.uuidString)'")
+
+        let asOf = later.addingTimeInterval(2)
+        XCTAssertEqual(try store.retrievePreferences(matching: "plan", for: consent, at: asOf, limit: 1)
+            .map(\.preference.id), [newest])
+        XCTAssertThrowsError(try store.retrievePreferences(matching: "plan", for: consent, at: asOf, limit: 2)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .unreadable)
+        }
+    }
+
     func testRevocationPurgesAndCannotAffectRenewedConsent() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let consent = try store.optIn(for: scope, until: end, at: now)

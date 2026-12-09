@@ -23,7 +23,7 @@
 
 ## Full product execution
 
-U13 remains the MVP release milestone. [U14–U43](units/index.json) include core Agent, Skills, the full iOS workspace, native platform expansion, provider modes and production acceptance. U14 context coverage and local image recognition and U18 synthetic Choice routing have verified local increments. U15 remains in progress. U22's offline package validator is done and unlocks U23. Run `./dev next --all` for ready work and `./dev status` for waiting dependencies and external blockers.
+U13 remains the MVP release milestone. [U14–U43](units/index.json) include core Agent, Skills, the full iOS workspace, native platform expansion, provider modes and production acceptance. Current in-progress units have verified increments for [iOS context coverage and screenshot import](evidence/U14.md), [scoped memory search and correction](evidence/U15.md), [synthetic decision routing](evidence/U18.md), and [local skill exchange](evidence/U23.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready work and `./dev status` for waiting dependencies and external blockers.
 
 | Surface | Verified today | Release dependency |
 |---|---|---|

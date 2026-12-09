@@ -2,7 +2,33 @@ import SwiftUI
 
 struct LocalMemoryView: View {
     private enum Field: Hashable {
-        case conversation, value, evidence
+        case conversation, value, evidence, search
+    }
+
+    private enum Editor: Equatable {
+        case new
+        case preference(UUID, expiresAt: Date)
+        case evidence(UUID, expiresAt: Date)
+
+        var title: String {
+            switch self {
+            case .new: "新增偏好"
+            case .preference: "編輯偏好"
+            case .evidence: "更正偏好依據"
+            }
+        }
+
+        var requiresEvidence: Bool {
+            if case .preference = self { return false }
+            return true
+        }
+
+        var expiresAt: Date? {
+            switch self {
+            case .new: nil
+            case let .preference(_, expiresAt), let .evidence(_, expiresAt): expiresAt
+            }
+        }
     }
 
     @AppStorage("localMemoryOwner") private var ownerID = ""
@@ -12,9 +38,12 @@ struct LocalMemoryView: View {
     @State private var requestedID = ""
     @State private var consent: PreferenceConsent?
     @State private var preferences: [LocalPreference] = []
+    @State private var searchText = ""
+    @State private var submittedQuery = ""
     @State private var value = ""
     @State private var evidence = ""
-    @State private var editingID: UUID?
+    @State private var editor: Editor = .new
+    @State private var confirmingEvidenceReplacement = false
     @State private var unavailable = false
     @State private var showingResetConfirmation = false
     @State private var resetFailed = false
@@ -23,6 +52,18 @@ struct LocalMemoryView: View {
         guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
         return PreferenceScope(ownerID: owner, conversationID: conversation)
     }
+
+    private var selectedConsent: PreferenceConsent? {
+        guard let consent, consent.scope == scope else { return nil }
+        return consent
+    }
+
+    private var refreshDeadline: Date? {
+        guard let consent = selectedConsent else { return nil }
+        return [consent.expiresAt, preferences.map(\.expiresAt).min(), editor.expiresAt].compactMap { $0 }.min()
+    }
+
+    private var searchQuery: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         Form {
@@ -48,9 +89,10 @@ struct LocalMemoryView: View {
             if scope != nil {
                 Section {
                     if unavailable { Text("暫時無法讀取本機記憶，請再試一次。") }
-                    if let consent {
+                    if let consent = selectedConsent {
                         LabeledContent("到期時間", value: consent.expiresAt.formatted())
                         Button("關閉並刪除這段對話的記憶", role: .destructive) {
+                            clearSearch()
                             change { store, consent in try store.revoke(consent) }
                             clearEditor()
                         }
@@ -68,44 +110,10 @@ struct LocalMemoryView: View {
                 }
             }
 
-            if consent != nil {
-                Section(editingID == nil ? "新增偏好" : "編輯偏好") {
-                    TextField("偏好，例如回覆簡短一點", text: $value)
-                        .focused($editingField, equals: .value)
-                        .accessibilityIdentifier("preferenceValue")
-                    if editingID == nil {
-                        TextField("為什麼要記住這項偏好？", text: $evidence)
-                            .focused($editingField, equals: .evidence)
-                            .accessibilityIdentifier("preferenceEvidence")
-                    }
-                    Button("儲存偏好", action: save)
-                        .accessibilityIdentifier("savePreference")
-                        .disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                  (editingID == nil && evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    if editingID != nil { Button("取消編輯", action: clearEditor) }
-                }
-
-                if !preferences.isEmpty {
-                    Section("已儲存的偏好") {
-                        ForEach(preferences, id: \.id) { preference in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(preference.value).font(.headline)
-                                Text(preference.evidenceNote)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .privacySensitive()
-                            Button("編輯這項偏好") {
-                                editingID = preference.id
-                                value = preference.value
-                            }
-                            Button("刪除這項偏好及理由", role: .destructive) {
-                                change { store, consent in try store.deleteEvidence(preference.evidenceID, for: consent) }
-                                clearEditor()
-                            }
-                        }
-                    }
-                }
+            if selectedConsent != nil {
+                preferenceEditor
+                preferenceSearch
+                preferenceList
             }
 
             Section("裝置上的資料") {
@@ -125,21 +133,132 @@ struct LocalMemoryView: View {
         } message: {
             Text("這會清除所有本機對話的偏好及理由。")
         }
+        .alert("更正這項偏好的依據？", isPresented: $confirmingEvidenceReplacement) {
+            Button("取消", role: .cancel) {}
+            Button("更正依據並保留這項偏好", role: .destructive, action: save)
+        } message: {
+            Text("舊依據及所有使用它的偏好都會失效。只有這次重新確認的偏好會保留，到期日不變。")
+        }
+        .onChange(of: scope) {
+            clearEditor()
+            clearSearch()
+            reload()
+        }
         .onChange(of: scenePhase, initial: true) {
             if scenePhase == .active {
                 reload()
             } else {
                 clearEditor()
+                clearSearch()
                 consent = nil
                 preferences = []
             }
         }
-        .task(id: consent?.expiresAt) {
-            guard let expiry = consent?.expiresAt else { return }
+        .task(id: refreshDeadline) {
+            guard let expiry = refreshDeadline else { return }
             do { try await Task.sleep(for: .seconds(max(expiry.timeIntervalSinceNow, 0))) }
             catch { return }
-            clearEditor()
+            if let expiresAt = editor.expiresAt, expiresAt <= Date() { clearEditor() }
             reload()
+            if selectedConsent == nil {
+                clearEditor()
+                clearSearch()
+            }
+        }
+    }
+
+    private var preferenceEditor: some View {
+        Section(editor.title) {
+            TextField("偏好，例如回覆簡短一點", text: $value)
+                .focused($editingField, equals: .value)
+                .accessibilityIdentifier("preferenceValue")
+                .privacySensitive()
+            if editor.requiresEvidence {
+                TextField("記住這項偏好的依據", text: $evidence)
+                    .focused($editingField, equals: .evidence)
+                    .submitLabel(.done)
+                    .onSubmit(requestSave)
+                    .accessibilityIdentifier("preferenceEvidence")
+                    .privacySensitive()
+            }
+            Button("儲存偏好", action: requestSave)
+            .accessibilityIdentifier("savePreference")
+            .disabled(!canSave)
+            if editor != .new { Button("取消編輯", action: clearEditor) }
+        }
+    }
+
+    private var canSave: Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        (!editor.requiresEvidence || !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private func requestSave() {
+        guard canSave else { return }
+        if case .evidence = editor {
+            editingField = nil
+            confirmingEvidenceReplacement = true
+        } else {
+            save()
+        }
+    }
+
+    private var preferenceSearch: some View {
+        Section {
+            TextField("輸入關鍵字", text: $searchText)
+                .focused($editingField, equals: .search)
+                .submitLabel(.search)
+                .onSubmit(search)
+                .accessibilityIdentifier("localMemoryQuery")
+                .privacySensitive()
+            Button("搜尋目前對話", action: search)
+                .accessibilityIdentifier("searchLocalMemory")
+                .disabled(searchQuery.isEmpty || searchQuery.utf8.count > 8_192)
+            if !submittedQuery.isEmpty {
+                Button("清除搜尋") {
+                    clearSearch()
+                    reload()
+                }
+                .accessibilityIdentifier("clearLocalMemorySearch")
+            }
+        } footer: {
+            Text("搜尋只會查閱目前這段對話的本機偏好及其依據，最多顯示最近 20 筆結果。")
+        }
+    }
+
+    @ViewBuilder
+    private var preferenceList: some View {
+        if !preferences.isEmpty || !submittedQuery.isEmpty {
+            Section(submittedQuery.isEmpty ? "已儲存的偏好" : "搜尋結果") {
+                if preferences.isEmpty && !unavailable {
+                    Text("沒有符合的偏好。")
+                        .accessibilityIdentifier("localMemoryNoMatches")
+                }
+                ForEach(preferences) { preference in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(preference.value).font(.headline)
+                        Text(preference.evidenceNote).font(.subheadline)
+                        LabeledContent("依據記錄於", value: preference.evidenceRecordedAt.formatted())
+                        LabeledContent("偏好到期", value: preference.expiresAt.formatted())
+                    }
+                    .privacySensitive()
+                    Button("編輯這項偏好") {
+                        editor = .preference(preference.id, expiresAt: preference.expiresAt)
+                        value = preference.value
+                        evidence = ""
+                    }
+                    Button("更正這項偏好的依據") {
+                        editor = .evidence(preference.id, expiresAt: preference.expiresAt)
+                        value = preference.value
+                        evidence = preference.evidenceNote
+                    }
+                    .accessibilityIdentifier("editLocalMemoryEvidence")
+                    Button("刪除這項偏好及理由", role: .destructive) {
+                        change { store, consent in try store.deleteEvidence(preference.evidenceID, for: consent) }
+                        clearEditor()
+                    }
+                }
+            }
         }
     }
 
@@ -148,6 +267,7 @@ struct LocalMemoryView: View {
         conversationID = id.uuidString
         requestedID = ""
         clearEditor()
+        clearSearch()
         reload()
     }
 
@@ -175,23 +295,35 @@ struct LocalMemoryView: View {
         conversationID = ""
         requestedID = ""
         clearEditor()
+        clearSearch()
         reload()
     }
 
     private func save() {
         change { store, consent in
             let now = Date()
-            if let editingID {
-                try store.correctPreference(editingID, value: value, for: consent, at: now)
-            } else {
+            switch editor {
+            case .new:
                 _ = try store.savePreference(value, evidenceNote: evidence, for: consent, until: consent.expiresAt, at: now)
+            case let .preference(id, _):
+                try store.correctPreference(id, value: value, for: consent, at: now)
+            case let .evidence(id, _):
+                _ = try store.replaceEvidenceForPreference(id, value: value, note: evidence, for: consent, at: now)
             }
         }
         if !unavailable { clearEditor() }
     }
 
+    private func search() {
+        let query = searchQuery
+        guard selectedConsent != nil, !query.isEmpty, query.utf8.count <= 8_192 else { return }
+        editingField = nil
+        submittedQuery = query
+        reload()
+    }
+
     private func change(_ operation: (LocalPreferenceStore, PreferenceConsent) throws -> Void) {
-        guard let consent else { return }
+        guard let consent = selectedConsent else { return }
         do {
             guard let store = try LocalMemoryPersistence.open() else {
                 reload()
@@ -215,8 +347,13 @@ struct LocalMemoryView: View {
             let now = Date()
             try store.purgeExpired(at: now)
             guard let current = try store.activeConsent(for: scope, at: now) else { return }
-            preferences = try store.preferences(for: current, at: now)
             consent = current
+            if submittedQuery.isEmpty {
+                preferences = try store.preferences(for: current, at: now)
+            } else {
+                preferences = try store.retrievePreferences(matching: submittedQuery, for: current, at: now)
+                    .map(\.preference)
+            }
         } catch {
             unavailable = true
         }
@@ -224,8 +361,14 @@ struct LocalMemoryView: View {
 
     private func clearEditor() {
         editingField = nil
-        editingID = nil
+        editor = .new
         value = ""
         evidence = ""
+        confirmingEvidenceReplacement = false
+    }
+
+    private func clearSearch() {
+        searchText = ""
+        submittedQuery = ""
     }
 }

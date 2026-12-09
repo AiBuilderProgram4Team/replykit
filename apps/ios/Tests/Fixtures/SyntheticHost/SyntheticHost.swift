@@ -1,8 +1,30 @@
 import SwiftUI
+import UIKit
 
 @main
 struct SyntheticHost: App {
     @State private var message = ""
+
+    init() {
+        if ProcessInfo.processInfo.arguments.contains("--prepare-import-fixture") {
+            let size = CGSize(width: 640, height: 260)
+            let png = UIGraphicsImageRenderer(size: size).pngData { canvas in
+                UIColor.white.setFill()
+                canvas.fill(CGRect(origin: .zero, size: size))
+                ("SYNTHETIC FILE TEST" as NSString).draw(
+                    at: CGPoint(x: 40, y: 110),
+                    withAttributes: [.font: UIFont.boldSystemFont(ofSize: 35), .foregroundColor: UIColor.black]
+                )
+            }
+            let documents = URL.documentsDirectory
+            do {
+                try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+                try png.write(to: documents.appending(path: "ReplyKit-Synthetic-Context.png"), options: .atomic)
+            } catch {
+                fatalError("Could not create the synthetic import fixture.")
+            }
+        }
+    }
 
     var body: some Scene {
         WindowGroup {

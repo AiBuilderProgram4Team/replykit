@@ -17,7 +17,7 @@ enum ContextParserError: Error {
     case invalidSnapshot
 }
 
-struct ContextDraft {
+struct ContextDraft: Sendable {
     private(set) var messages: [ContextMessage]
     private var certainties: [UUID: ContextCoverage.Certainty]
 
@@ -66,7 +66,7 @@ struct ContextDraft {
     }
 }
 
-struct RecognizedLine {
+struct RecognizedLine: Sendable {
     let text: String
     let bounds: CGRect
     let confidence: Float

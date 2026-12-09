@@ -23,7 +23,19 @@ struct LocalPreference: Identifiable {
     let value: String
     let evidenceID: UUID
     let evidenceNote: String
+    let evidenceRecordedAt: Date
     let expiresAt: Date
+}
+
+struct LocalPreferenceMatch {
+    enum Field: Equatable {
+        case preference
+        case evidence
+    }
+
+    let scope: PreferenceScope
+    let preference: LocalPreference
+    let field: Field
 }
 
 final class LocalPreferenceStore {
@@ -84,6 +96,24 @@ final class LocalPreferenceStore {
         }
     }
 
+    func correctEvidence(_ id: UUID, note: String, for consent: PreferenceConsent, at now: Date) throws -> UUID {
+        try database.transaction {
+            try requireActive(consent, at: now)
+            return try replaceEvidence(id, note: note, for: consent, at: now)
+        }
+    }
+
+    func replaceEvidenceForPreference(
+        _ id: UUID, value: String, note: String, for consent: PreferenceConsent, at now: Date
+    ) throws -> UUID {
+        try database.transaction {
+            try requireActive(consent, at: now)
+            let (preference, evidenceID) = try readablePreference(id, for: consent, at: now)
+            let replacement = try replaceEvidence(evidenceID, note: note, for: consent, at: now)
+            return try insertPreference(value, evidenceID: replacement, for: consent, until: preference.expiresAt, at: now)
+        }
+    }
+
     func savePreference(
         _ value: String, evidenceID: UUID, for consent: PreferenceConsent, until expiresAt: Date, at now: Date
     ) throws -> UUID {
@@ -104,54 +134,73 @@ final class LocalPreferenceStore {
     }
 
     func preferences(for consent: PreferenceConsent, at now: Date) throws -> [LocalPreference] {
+        try readPreferences(for: consent, at: now) { $0 }
+    }
+
+    private func readPreferences<T>(
+        for consent: PreferenceConsent, at now: Date, newestFirst: Bool = false,
+        limit: Int? = nil, transform: (LocalPreference) -> T?
+    ) throws -> [T] {
         try database.transaction {
             try requireActive(consent, at: now)
-            return try database.query(
+            let order = newestFirst ? "p.created_at DESC, p.id DESC" : "p.created_at, p.id"
+            return try database.collect(
                 """
                 SELECT p.id, p.created_at, p.expires_at, p.payload, e.id, e.created_at, e.expires_at, e.payload
                 FROM preference p JOIN evidence e
                 ON e.owner = p.owner AND e.conversation = p.conversation AND e.id = p.evidence_id
                 WHERE p.owner = ? AND p.conversation = ?
                   AND p.created_at <= ? AND p.expires_at > ? AND e.created_at <= ? AND e.expires_at > ?
-                ORDER BY p.created_at, p.id
+                ORDER BY \(order)
                 """,
-                consent.scope.bindings + [.date(now), .date(now), .date(now), .date(now)]
+                consent.scope.bindings + [.date(now), .date(now), .date(now), .date(now)],
+                limit: limit
             ) { row in
                 let preference = try PreferenceRecord(row: row, firstColumn: 0)
                 let evidence = try PreferenceRecord(row: row, firstColumn: 4)
-                return LocalPreference(
+                return transform(LocalPreference(
                     id: preference.id,
                     value: try openText(preference.payload, using: binding(preference, for: consent, evidenceID: evidence.id)),
                     evidenceID: evidence.id,
                     evidenceNote: try openText(evidence.payload, using: binding(evidence, for: consent)),
+                    evidenceRecordedAt: evidence.createdAt,
                     expiresAt: preference.expiresAt
-                )
+                ))
             }
+        }
+    }
+
+    func retrievePreferences(
+        matching text: String, for consent: PreferenceConsent, at now: Date, limit: Int = 20
+    ) throws -> [LocalPreferenceMatch] {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...100).contains(limit) else { throw StoreError.invalidInput }
+        _ = try textBytes(query)
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        let locale = Locale(identifier: "en_US_POSIX")
+        return try readPreferences(for: consent, at: now, newestFirst: true, limit: limit) { preference in
+            let field: LocalPreferenceMatch.Field
+            if preference.value.range(of: query, options: options, locale: locale) != nil {
+                field = .preference
+            } else if preference.evidenceNote.range(of: query, options: options, locale: locale) != nil {
+                field = .evidence
+            } else {
+                return nil
+            }
+            return LocalPreferenceMatch(scope: consent.scope, preference: preference, field: field)
         }
     }
 
     func correctPreference(_ id: UUID, value: String, for consent: PreferenceConsent, at now: Date) throws {
         try database.transaction {
             try requireActive(consent, at: now)
-            let parameters = consent.scope.bindings + [.uuid(id)]
-            let records = try database.query(
-                """
-                SELECT id, created_at, expires_at, payload, evidence_id
-                FROM preference WHERE owner = ? AND conversation = ? AND id = ?
-                """,
-                parameters
-            ) { row in
-                (try PreferenceRecord(row: row, firstColumn: 0), try row.uuid(at: 4))
-            }
-            guard let (preference, evidenceID) = records.first,
-                  preference.isCurrent(at: now) else { throw StoreError.missingPreference }
+            let (preference, evidenceID) = try readablePreference(id, for: consent, at: now)
             _ = try readableEvidence(evidenceID, for: consent, at: now)
             let context = binding(preference, for: consent, evidenceID: evidenceID)
-            _ = try openText(preference.payload, using: context)
             let payload = try seal(textBytes(value), using: context)
             try database.execute(
                 "UPDATE preference SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
-                [.blob(payload)] + parameters
+                [.blob(payload)] + consent.scope.bindings + [.uuid(id)]
             )
         }
     }
@@ -180,10 +229,7 @@ final class LocalPreferenceStore {
     func deleteEvidence(_ id: UUID, for consent: PreferenceConsent) throws {
         try database.transaction {
             guard try storedConsent(for: consent.scope) == consent else { return }
-            try database.execute(
-                "DELETE FROM evidence WHERE owner = ? AND conversation = ? AND id = ?",
-                consent.scope.bindings + [.uuid(id)]
-            )
+            try removeEvidence(id, in: consent.scope)
         }
     }
 
@@ -194,6 +240,20 @@ final class LocalPreferenceStore {
             try database.execute("DELETE FROM evidence WHERE expires_at <= ?", [.date(now)])
             try database.execute("DELETE FROM preference WHERE expires_at <= ?", [.date(now)])
         }
+    }
+
+    private func removeEvidence(_ id: UUID, in scope: PreferenceScope) throws {
+        try database.execute(
+            "DELETE FROM evidence WHERE owner = ? AND conversation = ? AND id = ?",
+            scope.bindings + [.uuid(id)]
+        )
+    }
+
+    private func replaceEvidence(_ id: UUID, note: String, for consent: PreferenceConsent, at now: Date) throws -> UUID {
+        let previous = try readableEvidence(id, for: consent, at: now)
+        let replacement = try insertEvidence(note, for: consent, until: previous.expiresAt, at: now)
+        try removeEvidence(id, in: consent.scope)
+        return replacement
     }
 
     private func insertEvidence(
@@ -231,6 +291,25 @@ final class LocalPreferenceStore {
         guard let record, record.isCurrent(at: now) else { throw StoreError.missingEvidence }
         _ = try openText(record.payload, using: binding(record, for: consent))
         return record
+    }
+
+    private func readablePreference(
+        _ id: UUID, for consent: PreferenceConsent, at now: Date
+    ) throws -> (PreferenceRecord, UUID) {
+        let records = try database.query(
+            """
+            SELECT id, created_at, expires_at, payload, evidence_id
+            FROM preference WHERE owner = ? AND conversation = ? AND id = ?
+            """,
+            consent.scope.bindings + [.uuid(id)]
+        ) { row in
+            (try PreferenceRecord(row: row, firstColumn: 0), try row.uuid(at: 4))
+        }
+        guard let (record, evidenceID) = records.first, record.isCurrent(at: now) else {
+            throw StoreError.missingPreference
+        }
+        _ = try openText(record.payload, using: binding(record, for: consent, evidenceID: evidenceID))
+        return (record, evidenceID)
     }
 
     private func storedConsent(for scope: PreferenceScope) throws -> PreferenceConsent? {
@@ -468,11 +547,19 @@ private final class PreferenceDatabase {
     }
 
     func query<T>(_ sql: String, _ values: [Value] = [], row: (Row) throws -> T) throws -> [T] {
+        try collect(sql, values, limit: nil) { try row($0) }
+    }
+
+    func collect<T>(_ sql: String, _ values: [Value], limit: Int?, row: (Row) throws -> T?) throws -> [T] {
         try statement(sql, values) { statement in
             var rows: [T] = []
             while true {
                 switch sqlite3_step(statement) {
-                case SQLITE_ROW: rows.append(try row(Row(statement: statement)))
+                case SQLITE_ROW:
+                    if let match = try row(Row(statement: statement)) {
+                        rows.append(match)
+                        if rows.count == limit { return rows }
+                    }
                 case SQLITE_DONE: return rows
                 default: throw StoreError.databaseFailure
                 }

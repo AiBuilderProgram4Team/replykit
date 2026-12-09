@@ -161,6 +161,22 @@ final class ContextParserTests: XCTestCase {
         XCTAssertThrowsError(try ContextParser.scanImportedImage(Data(count: 12_000_001), frameID: frameID))
     }
 
+    func testDarkLargeSyntheticImportKeepsLinesAndUnknownSpeaker() throws {
+        let image = try SyntheticFrame.render(lines: [
+            .init("明天下午見", speaker: .other, y: 650),
+            .init("Confirmed at three", speaker: .me, y: 350),
+        ], typeface: "PingFangTC-Regular", size: 58, dark: true)
+        let data = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(
+            data, UTType.png.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(writer, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let draft = try ContextParser.scanImportedImage(data as Data, frameID: frameID)
+        XCTAssertEqual(draft.messages.map(\.text), ["明天下午見", "Confirmed at three"])
+        XCTAssertEqual(draft.messages.map(\.speaker), [.unknown, .unknown])
+    }
+
     private func line(_ text: String, x: CGFloat, y: CGFloat, confidence: Float = 0.98) -> RecognizedLine {
         RecognizedLine(text: text, bounds: CGRect(x: x, y: y, width: 0.16, height: 0.06), confidence: confidence)
     }
@@ -193,20 +209,21 @@ enum SyntheticFrame {
 
     enum RenderError: Error { case missingImage }
 
-    static func render(lines: [Line], typeface: String = "Helvetica", size: CGFloat = 39) throws -> CGImage {
+    static func render(lines: [Line], typeface: String = "Helvetica", size: CGFloat = 39, dark: Bool = false) throws -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil, width: 1000, height: 1000, bitsPerComponent: 8, bytesPerRow: 0,
             space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { throw RenderError.missingImage }
 
-        context.setFillColor(CGColor(red: 0.94, green: 0.95, blue: 0.96, alpha: 1))
+        context.setFillColor(dark ? CGColor(gray: 0.08, alpha: 1)
+                                  : CGColor(red: 0.94, green: 0.95, blue: 0.96, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 1000, height: 1000))
         let font = CTFontCreateWithName(typeface as CFString, size, nil)
         for fixture in lines {
             let attributed = CFAttributedStringCreate(nil, fixture.text as CFString, [
                 kCTFontAttributeName: font,
-                kCTForegroundColorAttributeName: CGColor(gray: 0.08, alpha: 1),
+                kCTForegroundColorAttributeName: CGColor(gray: dark ? 0.96 : 0.08, alpha: 1),
             ] as CFDictionary)!
             let text = CTLineCreateWithAttributedString(attributed)
             let width = CTLineGetTypographicBounds(text, nil, nil, nil)
@@ -216,10 +233,10 @@ enum SyntheticFrame {
             case .me: x = 952 - width
             case .unknown: x = (1000 - width) / 2
             }
-            let color = fixture.speaker == .me
+            let lightColor = fixture.speaker == .me
                 ? CGColor(red: 0.78, green: 0.90, blue: 0.78, alpha: 1)
                 : CGColor(gray: 1, alpha: 1)
-            context.setFillColor(color)
+            context.setFillColor(dark ? CGColor(gray: 0.17, alpha: 1) : lightColor)
             context.addPath(CGPath(roundedRect: CGRect(x: x - 14, y: fixture.y - 13, width: width + 28, height: size + 15),
                                    cornerWidth: 12, cornerHeight: 12, transform: nil))
             context.fillPath()
