@@ -1,0 +1,189 @@
+import CoreGraphics
+import Foundation
+
+struct CaptureSession {
+    enum Failure: Error, Equatable {
+        case invalidLease
+        case inactive
+        case scopeMismatch
+        case staleVersion
+        case invalidObservation
+        case invalidOverlap
+        case invalidCorrection
+        case capacityExceeded
+    }
+
+    struct ConfirmedOverlap {
+        enum Direction {
+            case older
+            case newer
+        }
+
+        let expectedVersion: Int
+        let count: Int
+        let direction: Direction
+    }
+
+    struct Source: Equatable {
+        let messageID: UUID
+        let reference: String
+        let bounds: CGRect
+        let observedAt: Date
+    }
+
+    struct Line: Equatable, Identifiable {
+        let id: UUID
+        fileprivate(set) var text: String
+        fileprivate(set) var speaker: ContextSpeaker
+        fileprivate(set) var sources: [Source]
+
+        fileprivate init(_ message: ContextMessage, observedAt: Date) {
+            id = message.id
+            text = message.text
+            speaker = message.speaker
+            sources = [Source(
+                messageID: message.id, reference: message.sourceRef, bounds: message.bounds, observedAt: observedAt
+            )]
+        }
+    }
+
+    struct Segment: Equatable, Identifiable {
+        let id = UUID()
+        fileprivate(set) var lines: [Line]
+        fileprivate(set) var observedAt: Date
+    }
+
+    struct View: Equatable {
+        let version: Int
+        let segments: [Segment]
+    }
+
+    static let maximumLeaseSeconds: TimeInterval = 300
+    private static let maxTextBytes = 32_768
+
+    let id: UUID
+    let conversationID: UUID
+    let startedAt: Date
+    let expiresAt: Date
+    private(set) var version = 0
+    private var segments: [Segment]? = []
+
+    init(conversationID: UUID, id: UUID = UUID(), startedAt: Date, expiresAt: Date) throws {
+        let duration = expiresAt.timeIntervalSince(startedAt)
+        guard (0...Self.maximumLeaseSeconds).contains(duration), duration > 0,
+              startedAt.timeIntervalSince1970.isFinite
+        else { throw Failure.invalidLease }
+        self.id = id
+        self.conversationID = conversationID
+        self.startedAt = startedAt
+        self.expiresAt = expiresAt
+    }
+
+    mutating func append(
+        _ snapshot: ContextSnapshot, confirming overlap: ConfirmedOverlap? = nil, at now: Date
+    ) throws {
+        guard var updated = activeSegments(at: now) else { throw Failure.inactive }
+        guard snapshot.conversationID == conversationID, snapshot.sessionID == id else {
+            throw Failure.scopeMismatch
+        }
+        guard snapshot.version == version, overlap.map({ $0.expectedVersion == version }) ?? true
+        else { throw Failure.staleVersion }
+
+        guard let observedAt = try? Date.ISO8601FormatStyle().parse(snapshot.observedAt),
+              observedAt.timeIntervalSince1970 >= floor(startedAt.timeIntervalSince1970), observedAt <= now,
+              updated.last.map({ observedAt >= $0.observedAt }) ?? true
+        else { throw Failure.invalidObservation }
+        let sources = updated.flatMap(\.lines).flatMap(\.sources)
+        guard sources.count + snapshot.messages.count <= ContextSnapshot.maxMessages, version < Int.max
+        else { throw Failure.capacityExceeded }
+
+        var usedIDs = Set(sources.map(\.messageID))
+        var usedReferences = Set(sources.map(\.reference))
+        let lines = try snapshot.messages.enumerated().map { order, message in
+            guard message.order == order, Self.validText(message.text),
+                  (1...256).contains(message.sourceRef.utf8.count),
+                  usedIDs.insert(message.id).inserted, usedReferences.insert(message.sourceRef).inserted
+            else { throw Failure.invalidObservation }
+            return Line(message, observedAt: observedAt)
+        }
+        if let overlap {
+            guard var segment = updated.popLast() else { throw Failure.invalidOverlap }
+            try Self.merge(lines, into: &segment, confirming: overlap)
+            segment.observedAt = observedAt
+            updated.append(segment)
+        } else {
+            updated.append(Segment(lines: lines, observedAt: observedAt))
+        }
+        guard Self.fitsTextBudget(updated) else { throw Failure.capacityExceeded }
+        segments = updated
+        version += 1
+    }
+
+    mutating func view(at now: Date) -> View? {
+        activeSegments(at: now).map { View(version: version, segments: $0) }
+    }
+
+    mutating func snapshot(for segmentID: UUID, draft: String, draftVersion: Int, at now: Date) -> ContextSnapshot? {
+        guard let segment = activeSegments(at: now)?.first(where: { $0.id == segmentID }) else { return nil }
+        let messages = segment.lines.enumerated().map { order, line in
+            ContextMessage(
+                id: line.id, speaker: line.speaker, text: line.text, order: order,
+                sourceRef: line.sources[0].reference, bounds: line.sources[0].bounds
+            )
+        }
+        return ContextSnapshot(
+            conversationID: conversationID, sessionID: id, version: version, draftVersion: draftVersion,
+            observedAt: segment.observedAt, messages: messages, draft: draft
+        )
+    }
+
+    mutating func correct(
+        message id: UUID, text: String, speaker: ContextSpeaker, expectedVersion: Int, at now: Date
+    ) throws {
+        guard var updated = activeSegments(at: now) else { throw Failure.inactive }
+        guard expectedVersion == version else { throw Failure.staleVersion }
+        guard Self.validText(text), let segment = updated.firstIndex(where: { $0.lines.contains { $0.id == id } }),
+              let line = updated[segment].lines.firstIndex(where: { $0.id == id })
+        else { throw Failure.invalidCorrection }
+        updated[segment].lines[line].text = text
+        updated[segment].lines[line].speaker = speaker
+        guard Self.fitsTextBudget(updated), version < Int.max else { throw Failure.capacityExceeded }
+        segments = updated
+        version += 1
+    }
+
+    mutating func revoke() {
+        segments = nil
+    }
+
+    private mutating func activeSegments(at now: Date) -> [Segment]? {
+        if now >= expiresAt || segments?.last.map({ now < $0.observedAt }) == true { revoke() }
+        return startedAt <= now && now < expiresAt ? segments : nil
+    }
+
+    private static func merge(_ incoming: [Line], into segment: inout Segment, confirming overlap: ConfirmedOverlap) throws {
+        let count = overlap.count
+        guard count > 0, count <= min(segment.lines.count, incoming.count) else { throw Failure.invalidOverlap }
+        let isNewer = overlap.direction == .newer
+        let storedBoundary = isNewer ? segment.lines.suffix(count) : segment.lines.prefix(count)
+        let incomingBoundary = isNewer ? incoming.prefix(count) : incoming.suffix(count)
+        let stitched = try zip(storedBoundary, incomingBoundary).map { stored, captured in
+            guard stored.speaker == captured.speaker, stored.text.utf8.elementsEqual(captured.text.utf8)
+            else { throw Failure.invalidOverlap }
+            var combined = stored
+            combined.sources += captured.sources
+            return combined
+        }
+        segment.lines = isNewer
+            ? Array(segment.lines.dropLast(count)) + stitched + incoming.dropFirst(count)
+            : Array(incoming.dropLast(count)) + stitched + segment.lines.dropFirst(count)
+    }
+
+    private static func validText(_ text: String) -> Bool {
+        text.utf8.count <= 2_048 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func fitsTextBudget(_ segments: [Segment]) -> Bool {
+        segments.flatMap(\.lines).reduce(0) { $0 + $1.text.utf8.count } <= maxTextBytes
+    }
+}

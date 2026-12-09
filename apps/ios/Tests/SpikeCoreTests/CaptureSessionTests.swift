@@ -1,0 +1,188 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import SpikeCore
+
+final class CaptureSessionTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000.5)
+
+    func testMatchingTextWithoutConfirmationStaysInSeparateSegments() throws {
+        var session = try makeSession()
+        try session.append(try frame(["明天見", "好"], in: session), at: start)
+        try session.append(try frame(["好", "下午三點"], in: session), at: start)
+
+        let view = try XCTUnwrap(session.view(at: start))
+        XCTAssertEqual(view.segments.map { $0.lines.map(\.text) }, [["明天見", "好"], ["好", "下午三點"]])
+        let selected = try XCTUnwrap(session.snapshot(
+            for: view.segments[1].id, draft: "", draftVersion: 2, at: start
+        ))
+        XCTAssertEqual(selected.messages.map(\.text), ["好", "下午三點"])
+        XCTAssertEqual(selected.conversationID, session.conversationID)
+        XCTAssertEqual(selected.sessionID, session.id)
+        XCTAssertEqual(selected.version, view.version)
+        XCTAssertEqual(selected.draftVersion, 2)
+        XCTAssertTrue(selected.messages.allSatisfy { $0.speaker == .unknown })
+        XCTAssertFalse(selected.recipientVerified)
+        XCTAssertFalse(selected.historyComplete)
+    }
+
+    func testConfirmedContiguousOverlapPreservesRepeatedOccurrencesAndBothSources() throws {
+        var session = try makeSession()
+        let first = try frame(["Start", "收到", "收到"], in: session)
+        try session.append(first, at: start)
+        let second = try frame(["收到", "收到", "Done"], in: session)
+        try session.append(second, confirming: .init(expectedVersion: session.version, count: 2, direction: .newer), at: start)
+
+        let view = try XCTUnwrap(session.view(at: start))
+        XCTAssertEqual(view.segments.count, 1)
+        let lines = view.segments[0].lines
+        XCTAssertEqual(lines.map(\.text), ["Start", "收到", "收到", "Done"])
+        XCTAssertNotEqual(lines[1].id, lines[2].id)
+        XCTAssertEqual(lines[1].sources.map(\.reference), [first.messages[1].sourceRef, second.messages[0].sourceRef])
+        XCTAssertEqual(lines[2].sources.map(\.reference), [first.messages[2].sourceRef, second.messages[1].sourceRef])
+
+        let selected = try XCTUnwrap(session.snapshot(for: view.segments[0].id, draft: "", draftVersion: 0, at: start))
+        XCTAssertEqual(selected.messages.map(\.order), [0, 1, 2, 3])
+    }
+
+    func testEarlierFramePrependsAndInvalidAlignmentDoesNotChangeCollection() throws {
+        var session = try makeSession()
+        try session.append(try frame(["Together", "Later"], in: session), at: start)
+        let before = try XCTUnwrap(session.view(at: start))
+        let earlier = try frame(["Earlier", "Together"], in: session)
+        XCTAssertThrowsError(try session.append(
+            earlier, confirming: .init(expectedVersion: session.version, count: 2, direction: .older), at: start
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .invalidOverlap) }
+        let otherSpeaker = try frame(["Earlier", "Together"], in: session, layout: .otherOnLeft)
+        XCTAssertThrowsError(try session.append(
+            otherSpeaker, confirming: .init(expectedVersion: session.version, count: 1, direction: .older), at: start
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .invalidOverlap) }
+        XCTAssertEqual(session.view(at: start), before)
+
+        try session.append(earlier, confirming: .init(expectedVersion: session.version, count: 1, direction: .older), at: start)
+        let after = try XCTUnwrap(session.view(at: start))
+        XCTAssertEqual(after.segments[0].id, before.segments[0].id)
+        XCTAssertEqual(after.segments[0].lines.map(\.text), ["Earlier", "Together", "Later"])
+    }
+
+    func testScopeStaleVersionAndRepeatedFrameRejectWithoutMutation() throws {
+        var session = try makeSession()
+        let originalFrameID = UUID()
+        let original = try frame(["Selected"], in: session, frameID: originalFrameID)
+        try session.append(original, at: start)
+        let before = try XCTUnwrap(session.view(at: start))
+        let otherContact = try frame(["Other"], in: session, conversationID: UUID())
+        let otherSession = try frame(["Other"], in: session, sessionID: UUID())
+        for invalid in [otherContact, otherSession] {
+            XCTAssertThrowsError(try session.append(invalid, at: start)) {
+                XCTAssertEqual($0 as? CaptureSession.Failure, .scopeMismatch)
+            }
+        }
+        XCTAssertThrowsError(try session.append(original, at: start)) {
+            XCTAssertEqual($0 as? CaptureSession.Failure, .staleVersion)
+        }
+        XCTAssertThrowsError(try session.append(
+            try frame(["Selected"], in: session, frameID: originalFrameID), at: start
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .invalidObservation) }
+        let next = try frame(["Selected", "Next"], in: session)
+        XCTAssertThrowsError(try session.append(
+            next, confirming: .init(expectedVersion: 0, count: 1, direction: .newer), at: start
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .staleVersion) }
+        XCTAssertEqual(session.view(at: start), before)
+    }
+
+    func testCorrectionInvalidatesPriorVersionAndPreservesProvenance() throws {
+        var session = try makeSession()
+        try session.append(try frame(["Wrong"], in: session), at: start)
+        let before = try XCTUnwrap(session.view(at: start))
+        let line = before.segments[0].lines[0]
+        let selectionID = before.segments[0].id
+        let oldSnapshot = try XCTUnwrap(session.snapshot(for: selectionID, draft: "", draftVersion: 0, at: start))
+        let pendingFrame = try frame(["Next"], in: session)
+
+        try session.correct(message: line.id, text: "Corrected", speaker: .other, expectedVersion: before.version, at: start)
+        let after = try XCTUnwrap(session.view(at: start))
+        let corrected = try XCTUnwrap(session.snapshot(for: selectionID, draft: "", draftVersion: 0, at: start))
+        XCTAssertGreaterThan(corrected.version, oldSnapshot.version)
+        XCTAssertEqual(corrected.messages.first?.text, "Corrected")
+        XCTAssertEqual(corrected.messages.first?.speaker, .other)
+        XCTAssertEqual(after.segments[0].lines[0].sources, line.sources)
+        XCTAssertThrowsError(try session.append(pendingFrame, at: start)) {
+            XCTAssertEqual($0 as? CaptureSession.Failure, .staleVersion)
+        }
+        XCTAssertThrowsError(try session.correct(
+            message: line.id, text: " ", speaker: .unknown, expectedVersion: after.version, at: start
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .invalidCorrection) }
+        XCTAssertEqual(session.view(at: start), after)
+    }
+
+    func testExpirationAndRevocationPurgeEvenAfterClockRollback() throws {
+        var expired = try makeSession()
+        try expired.append(try frame(["Test only"], in: expired), at: start)
+        let segmentID = try XCTUnwrap(expired.view(at: start)).segments[0].id
+        XCTAssertNil(expired.snapshot(
+            for: segmentID, draft: "", draftVersion: 0, at: start.addingTimeInterval(300)
+        ))
+        XCTAssertNil(expired.view(at: start))
+        XCTAssertThrowsError(try expired.append(try frame(["Late"], in: expired), at: start)) {
+            XCTAssertEqual($0 as? CaptureSession.Failure, .inactive)
+        }
+
+        var revoked = try makeSession()
+        try revoked.append(try frame(["Test only"], in: revoked), at: start)
+        revoked.revoke()
+        revoked.revoke()
+        XCTAssertNil(revoked.view(at: start))
+    }
+
+    func testCaptureTimestampsAndEvidenceCountAreBounded() throws {
+        var session = try makeSession()
+        let beforeStart = try frame(["Previous"], in: session, capturedAt: start.addingTimeInterval(-2))
+        let future = try frame(["Future"], in: session, capturedAt: start.addingTimeInterval(2))
+        for invalid in [beforeStart, future] {
+            XCTAssertThrowsError(try session.append(invalid, at: start)) {
+                XCTAssertEqual($0 as? CaptureSession.Failure, .invalidObservation)
+            }
+        }
+        try session.append(try frame(Array(repeating: "Same", count: 199), in: session), at: start)
+        let next = try frame(["Same"], in: session)
+        try session.append(next, confirming: .init(expectedVersion: session.version, count: 1, direction: .newer), at: start)
+        let before = try XCTUnwrap(session.view(at: start))
+        XCTAssertEqual(before.segments[0].lines.count, 199)
+        let excess = try frame(["Same"], in: session)
+        XCTAssertThrowsError(try session.append(
+            excess, confirming: .init(expectedVersion: session.version, count: 1, direction: .newer), at: start
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .capacityExceeded) }
+        XCTAssertEqual(session.view(at: start), before)
+    }
+
+    func testClockRollbackCannotExposeObservationsFromFuture() throws {
+        var session = try makeSession()
+        let capturedAt = start.addingTimeInterval(10)
+        try session.append(try frame(["Future after rollback"], in: session, capturedAt: capturedAt), at: capturedAt)
+        let segmentID = try XCTUnwrap(session.view(at: capturedAt)).segments[0].id
+
+        XCTAssertNil(session.snapshot(for: segmentID, draft: "", draftVersion: 0, at: start))
+        XCTAssertNil(session.view(at: capturedAt))
+    }
+
+    private func makeSession() throws -> CaptureSession {
+        try CaptureSession(conversationID: UUID(), startedAt: start, expiresAt: start.addingTimeInterval(300))
+    }
+
+    private func frame(
+        _ texts: [String], in session: CaptureSession, conversationID: UUID? = nil,
+        sessionID: UUID? = nil, frameID: UUID = UUID(), capturedAt: Date? = nil, layout: SpeakerLayout = .unknown
+    ) throws -> ContextSnapshot {
+        let lines = texts.enumerated().map { index, text in
+            RecognizedLine(
+                text: text, bounds: CGRect(x: 0.1, y: 0.9 - Double(index) / Double(texts.count) * 0.8, width: 0.25, height: 0.02),
+                confidence: 1
+            )
+        }
+        return try ContextParser.parse(lines: lines, frameID: frameID, layout: layout).confirm(
+            conversationID: conversationID ?? session.conversationID, sessionID: sessionID ?? session.id,
+            version: session.version, draftVersion: 0, observedAt: capturedAt ?? start, draft: ""
+        )
+    }
+}
