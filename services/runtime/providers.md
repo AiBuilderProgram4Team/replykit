@@ -1,6 +1,6 @@
 # U06 provider verification
 
-Public documentation checked 2026-12-09. Prices are listed input and output rates per million tokens in USD. The live paths have no authenticated smoke, upstream policy configuration or measured token usage. The local tests use only synthetic fixtures and an ephemeral local bearer.
+Public documentation checked 2026-12-09. Prices are listed input and output rates per million tokens in USD. This table covers the U06 investigation. The later one-request evidence is in [I01](../../evidence/I01.md) and [U12](../../evidence/U12.md).
 
 | Route | Documented request and result | Published price and status |
 | --- | --- | --- |
@@ -18,3 +18,11 @@ I01 adds a separate one-shot path for the Simulator's built-in Reply fixture. It
 TypeSafe reports no training on customer inputs or outputs and has no published fixed retention period for standard usage. Its help center describes an organizational ZDR setting. Effective settings and applicable terms for a real account require verification before sharing. [Input handling and retention](https://help.typesafe.ai/articles/5974925716-how-is-submitted-data-used-or-retained) · [Privacy policy](https://typesafe.ai/legal/privacy-policy)
 
 AnyJev's server has no authentication and forwards to a configured inference upstream. Running it locally does not establish that the upstream processes data locally or meets a retention policy. The project ships no network client for it. The experiment is gated by trusted synthetic approval. It stops waiting at the deadline and cancels its transport task. A real transport must use nonblocking I/O and cooperate with cancellation to release resources. [AnyJev README](https://github.com/nokia-applied-research/AnyJev/blob/35311c58955716cb8955ce1368a665988bc63735/README.md)
+
+## U18 synthetic gateway
+
+[The gateway](decision_gateway.py) executes one Choice on a supplied pinned route. Its trusted synthetic lease binds the question to exact request bytes, owner, conversation, session, consent version, expiry, configured revision, endpoint and cloud policy. It checks the lease before dispatch and again before publication. Unsupported operations and unresolved ties abstain. Requests are never sent to a second route. The gateway limits canonical request and result bytes and cancels an in-flight adapter on timeout or caller cancellation. Adapters own their transport limits. The OpenRouter adapter continues to require its own upstream authorization, retention and spending controls.
+
+Both adapter bindings advertise Choice with at most 26 options. The AnyJev binding runs with the existing injected experiment transport. The OpenRouter binding wraps the existing evaluation adapter and retains its configured version and `typesafe/zdr` endpoint. Run the adapter contract suite with `python -m unittest discover -s tests -p 'test_decision_gateway.py'` after activating the locked environment. This run uses synthetic transport fixtures.
+
+Provider capabilities are separate from what ReplyKit currently maps. OpenRouter documents other Decision question types, TypeSafe documents a separate direct API, and AnyJev documents Decider and Tacit. Additional operation mapping, direct endpoints, circuit breaking, multi-route policy and comparative qualification remain U18 acceptance work. [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) · [TypeSafe System One](https://docs.typesafe.ai/api/system-one) · [AnyJev](https://github.com/nokia-applied-research/AnyJev)
