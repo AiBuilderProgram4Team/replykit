@@ -1,6 +1,9 @@
+import io
 import runpy
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +43,24 @@ class UnitPlanningTests(unittest.TestCase):
         self.assertEqual(inventory[0]["reason"], "Device unavailable")
         self.assertEqual(inventory[1]["waiting_for"], ["blocked"])
         self.assertEqual([item["id"] for item in inventory if item["state"] == "READY"], ["independent"])
+
+    def test_next_displays_resumable_work_when_no_new_unit_is_ready(self):
+        inventory = DEV["plan_units"]([unit("active"), unit("review"), unit("waiting", "review")], {
+            "active": {"state": "IN_PROGRESS"},
+            "review": {"state": "IN_REVIEW"},
+            "waiting": {"state": "IN_PROGRESS"},
+        })
+        output = io.StringIO()
+        next_unit = DEV["next_unit"]
+        with patch.dict(next_unit.__globals__, load_units=lambda: inventory), redirect_stdout(output):
+            next_unit(["--all"])
+        self.assertIn("IN_PROGRESS active active units/active.md", output.getvalue())
+        self.assertIn("IN_REVIEW review review units/review.md", output.getvalue())
+        self.assertNotIn("waiting", output.getvalue())
+        output = io.StringIO()
+        with patch.dict(next_unit.__globals__, load_units=lambda: inventory), redirect_stdout(output):
+            next_unit(["--json"])
+        self.assertEqual(output.getvalue().strip(), "[]")
 
     def test_rejects_invalid_graph_state_and_unexplained_blockers(self):
         with self.assertRaisesRegex(ValueError, "unknown or out-of-order dependency"):

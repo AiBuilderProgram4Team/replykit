@@ -3,7 +3,7 @@
 ## 1. 啟動
 `./dev doctor`、`./dev test`。先讀 [目前狀態](STATUS.md)、[PRD](docs/prd.md) 和 [架構](docs/architecture.md)。新環境先完成 U00。U00 驗收後可用 `./dev verify offline` 一起檢查 pstack 完整性和離線測試，再跑 `./dev next`。
 
-`./dev status` 會列出進度和缺少的依賴，`./dev next --all` 會列出所有可開工單元。兩個命令都支援 `--json`。開始後在 `units/state.json` 記為 `IN_PROGRESS`，整合驗證交由獨立 reviewer 和 verifier。驗收後才記為 `DONE`。等待外部資源的工作記為 `BLOCKED` 並附原因。最後把可重現命令、結果與待辦寫進 Unit 的 evidence。
+`./dev status` 會列出進度和缺少的依賴，`./dev next --all` 會列出所有可開工單元。沒有新工作時，終端機會提示可接續的單元。兩個命令都支援 `--json`，其中 `next` 的 JSON 只列新工作。開始後在 `units/state.json` 記為 `IN_PROGRESS`，整合驗證交由獨立 reviewer 和 verifier。驗收後才記為 `DONE`。等待外部資源的工作記為 `BLOCKED` 並附原因。最後把可重現命令、結果與待辦寫進 Unit 的 evidence。
 
 ## 2. 真正使用 pstack（必須）
 - `./dev pstack prepare`：clone mirror 到 `.bootstrap/pstack`，顯示 commit；此目錄不是 Codex skills 路徑。

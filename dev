@@ -142,7 +142,10 @@ def next_unit(args):
         for unit in ready:
             print(unit['id'], unit['title'], unit['file'])
     else:
-        print('No ready unit; review blocked or completed states.')
+        print('No new ready unit.')
+        for unit in inventory:
+            if unit['state'] in {'IN_PROGRESS', 'IN_REVIEW', 'VERIFIED'} and not unit['waiting_for']:
+                print(unit['state'], unit['id'], unit['title'], unit['file'])
 
 
 def unit_status(json_output):
