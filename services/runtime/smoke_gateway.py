@@ -6,17 +6,55 @@ import statistics
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
+from http.client import HTTPConnection
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import ProxyHandler, Request, build_opener
 
+from services.runtime.harness import Budget
 from starter.contracts import validate_payload
+from starter.guards import ContextBinding, Suggestion, may_insert
+
+
+def verify_reply(request: dict, result: dict, now: datetime) -> None:
+    validate_payload("result.schema.json", result)
+    context = request["context"]
+    active = ContextBinding(
+        context["conversation_id"], context["session_id"], context["version"],
+        context["draft_version"], context["recipient_verified"],
+    )
+    suggestion = Suggestion(
+        ContextBinding(
+            result["conversation_id"], result["session_id"], result["context_version"],
+            result["draft_version"], active.recipient_verified,
+        ),
+        datetime.fromisoformat(result["expires_at"].upper()),
+    )
+    observed = datetime.fromisoformat(context["observed_at"].upper())
+    requested_expiry = datetime.fromisoformat(request["expires_at"].upper())
+    if (
+        result["status"] != "ok"
+        or result["request_id"] != request["request_id"]
+        or suggestion.binding != active
+        or not observed <= now < suggestion.expires_at <= requested_expiry
+    ):
+        raise RuntimeError("synthetic result does not match the active request")
+    if may_insert(suggestion, active, now, explicitly_applied=True, consent_active=True):
+        raise RuntimeError("synthetic result unexpectedly permits insertion")
 
 
 def main() -> None:
     root = Path(__file__).resolve().parents[2]
     fixture = root / "tests" / "fixtures" / "contracts" / "execute.json"
-    payload = json.dumps(json.loads(fixture.read_text(encoding="utf-8"))["request"]).encode()
+    exchange = json.loads(fixture.read_text(encoding="utf-8"))
+    request = exchange["request"]
+    validate_payload("request.schema.json", request)
+    context = request["context"]
+    now = datetime.fromisoformat(context["observed_at"].upper()) + timedelta(seconds=1)
+    payload = json.dumps(request).encode()
+    changed_draft = json.dumps(request | {
+        "context": context | {"draft_version": context["draft_version"] + 1},
+    }).encode()
+    response_limit = Budget().max_response_bytes
     token = secrets.token_urlsafe()
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
@@ -28,22 +66,23 @@ def main() -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
-    opener = build_opener(ProxyHandler({}))
-    url = f"http://127.0.0.1:{port}/v1/execute"
 
     def post(raw: bytes, authenticated: bool = True) -> tuple[int, dict, float]:
         headers = {"Content-Type": "application/json"}
         if authenticated:
             headers["Authorization"] = f"Bearer {token}"
         started = time.perf_counter_ns()
+        connection = HTTPConnection("127.0.0.1", port, timeout=2)
         try:
-            response = opener.open(Request(url, raw, headers), timeout=2)
-        except HTTPError as rejected:
-            response = rejected
-        with response:
-            body = response.read()
+            connection.request("POST", "/v1/execute", raw, headers)
+            response = connection.getresponse()
+            body = response.read(response_limit + 1)
             elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+            if len(body) > response_limit:
+                raise RuntimeError("gateway reply exceeds the response budget")
             return response.status, json.loads(body), elapsed_ms
+        finally:
+            connection.close()
 
     try:
         for _ in range(100):
@@ -62,20 +101,29 @@ def main() -> None:
             (b"{", True, 400, "invalid_request"),
             (b" " * 65_537, True, 429, "request_too_large"),
             (b"{}", True, 403, "policy_blocked"),
+            (changed_draft, True, 403, "policy_blocked"),
         ):
             if post(raw, authenticate)[:2] != (expected_status, {"error": expected_error}):
                 raise RuntimeError(f"expected sanitized HTTP {expected_status}")
         status, warmup, _ = post(payload)
-        if status != 200 or warmup.get("status") != "ok":
+        if status != 200:
             raise RuntimeError("expected successful synthetic result")
-        validate_payload("result.schema.json", warmup)
+        verify_reply(request, warmup, now)
+        if (
+            warmup["candidates"] != exchange["result"]["candidates"]
+            or warmup["skill_versions"]
+            or warmup["model_revision"] != "synthetic-gateway-v1"
+        ):
+            raise RuntimeError("unexpected content, model, or skill selection in synthetic result")
 
         samples = []
         for _ in range(20):
             status, result, elapsed = post(payload)
-            validate_payload("result.schema.json", result)
-            if status != 200 or result != warmup:
-                raise RuntimeError('synthetic result changed during the sample')
+            if status != 200:
+                raise RuntimeError("expected successful synthetic result")
+            verify_reply(request, result, now)
+            if result != warmup:
+                raise RuntimeError("synthetic result changed during the sample")
             samples.append(elapsed)
     finally:
         process.terminate()
@@ -92,7 +140,7 @@ def main() -> None:
     p95 = samples[math.ceil(len(samples) * 0.95) - 1]
     print(
         "Loopback HTTP synthetic mock: 401 unauthenticated, 400 invalid JSON, "
-        "429 oversized, 403 wrong fixture, 200 validated."
+        "429 oversized, 403 wrong fixture and changed draft, 200 bound result with insertion denied."
     )
     print(
         f"Revision {warmup['model_revision']}. {len(samples)} warm requests, zero failures, "
