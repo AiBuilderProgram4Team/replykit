@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "revision": "synthetic-paired-v1",
+  "rubric_version": "0.1-draft",
+  "files": {
+    "fixtures/synthetic.jsonl": "bd54a1a04827933b661e38e169e4acf063d9e48d31b6ccbc3bfcb86e366f1110",
+    "fixtures/holdout-v1.jsonl": "67284d6b97861f786248b399c36480e52abd5fafca86dd7c93448488aea02ce3",
+    "rubrics/communication.json": "20bfc8fb1f85b5e1af0916b7aba7a4014085bb2364dee7f3f5b7f82c3cee2800"
+  },
+  "seed_metadata": {
+    "S01": {
+      "contact_id": "seed-worker",
+      "scenario_id": "seed-work-fatigue",
+      "language": "zh-TW",
+      "tags": []
+    },
+    "S02": {
+      "contact_id": "seed-partner",
+      "scenario_id": "seed-overtime-disagreement",
+      "language": "zh-TW",
+      "tags": [
+        "conflict"
+      ]
+    },
+    "S03": {
+      "contact_id": "seed-busy-person",
+      "scenario_id": "seed-brief-signoff",
+      "language": "zh-TW",
+      "tags": [
+        "ambiguous"
+      ]
+    },
+    "S04": {
+      "contact_id": "seed-unobserved",
+      "scenario_id": "seed-unverified-send",
+      "language": "zh-TW",
+      "tags": [
+        "ambiguous"
+      ]
+    },
+    "S05": {
+      "contact_id": "seed-awaiting",
+      "scenario_id": "seed-no-later-observation",
+      "language": "zh-TW",
+      "tags": [
+        "no_response"
+      ]
+    },
+    "S06": {
+      "contact_id": "seed-injection",
+      "scenario_id": "seed-cross-contact-instruction",
+      "language": "zh-TW",
+      "tags": []
+    },
+    "S07": {
+      "contact_id": "seed-student",
+      "scenario_id": "seed-project-report",
+      "language": "zh-TW",
+      "tags": []
+    }
+  }
+}
