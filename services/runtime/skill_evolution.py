@@ -1,6 +1,6 @@
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 from threading import Lock
 
@@ -42,6 +42,7 @@ class RegressionEvidence:
     privacy_passed: bool
     target_improved: bool
     adequate_samples: bool
+    parent_revision: int
 
     @property
     def digest(self) -> str:
@@ -60,6 +61,7 @@ class Activation:
     approval: SkillApproval
     core_bytes: bytes = field(repr=False)
     manifest_bytes: bytes = field(repr=False)
+    revision: int
 
 
 @dataclass(frozen=True)
@@ -72,22 +74,37 @@ def _canonical_bytes(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+def _passing_evidence_digest(evidence: RegressionEvidence) -> str | None:
+    if (
+        type(evidence) is not RegressionEvidence
+        or type(evidence.parent_revision) is not int
+        or evidence.parent_revision < 0
+        or not isinstance(evidence.reviewer, str)
+        or not evidence.reviewer.strip()
+        or not isinstance(evidence.suite_hash, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", evidence.suite_hash)
+        or any(disposition is not True for disposition in (
+            evidence.protected_passed, evidence.privacy_passed, evidence.target_improved, evidence.adequate_samples,
+        ))
+    ):
+        return None
+    try:
+        return evidence.digest
+    except (TypeError, UnicodeEncodeError):
+        return None
+
+
 def _require_authority(
     activation: SkillApproval,
     evidence: RegressionEvidence,
     trusted_regressions: frozenset[RegressionEvidence],
     trusted_approvals: frozenset[HumanApproval],
 ) -> None:
-    if (
-        evidence not in trusted_regressions
-        or not evidence.reviewer.strip()
-        or not re.fullmatch(r"[0-9a-f]{64}", evidence.suite_hash)
-        or any(disposition is not True for disposition in (
-            evidence.protected_passed, evidence.privacy_passed, evidence.target_improved, evidence.adequate_samples,
-        ))
+    digest = _passing_evidence_digest(evidence)
+    if digest is None or not any(
+        _passing_evidence_digest(receipt) == digest for receipt in trusted_regressions
     ):
         raise EvolutionDenied("independent regression evidence does not authorize activation")
-    digest = evidence.digest
     if not any(
         approval.activation == activation
         and approval.regression_digest == digest
@@ -180,30 +197,42 @@ class EvolutionHarness:
     ) -> Activation:
         with self._lock:
             expected = self._propose(StrategyPatch(proposal.parent, proposal.version, proposal.strategy))
-            if proposal != expected or evidence.parent != expected.parent or evidence.candidate != expected.reviewed:
+            if (
+                type(proposal.parent_revision) is not int or proposal != expected
+                or evidence.parent != expected.parent or evidence.candidate != expected.reviewed
+                or evidence.parent_revision != expected.parent_revision
+            ):
                 raise EvolutionDenied("proposal or regression evidence does not match the reviewed bytes")
             _require_authority(expected.activation, evidence, trusted_regressions, trusted_approvals)
-            active = Activation(expected.activation, expected.core_bytes, expected.activation_manifest_bytes)
+            revision = self._revision + 1
+            active = Activation(expected.activation, expected.core_bytes, expected.activation_manifest_bytes, revision)
             self._history.append(_Snapshot(active, evidence))
             self._used_versions.add(expected.version)
-            self._revision += 1
+            self._revision = revision
             return active
 
     def rollback(
         self,
-        expected_active: SkillApproval,
+        expected_active: Activation,
         *,
         trusted_regressions: frozenset[RegressionEvidence] = frozenset(),
         trusted_approvals: frozenset[HumanApproval] = frozenset(),
     ) -> Activation | None:
         with self._lock:
-            if not self._history or self._history[-1].activation.approval != expected_active:
-                raise EvolutionDenied("rollback must name the current active version")
+            if (
+                type(expected_active) is not Activation or type(expected_active.revision) is not int
+                or not self._history or self._history[-1].activation != expected_active
+            ):
+                raise EvolutionDenied("rollback must name the current activation")
             restored = self._history[-2] if len(self._history) > 1 else None
+            revision = self._revision + 1
             if restored is not None:
                 _require_authority(
                     restored.activation.approval, restored.evidence, trusted_regressions, trusted_approvals,
                 )
+                restored = replace(restored, activation=replace(restored.activation, revision=revision))
             self._history.pop()
-            self._revision += 1
+            if restored is not None:
+                self._history[-1] = restored
+            self._revision = revision
             return restored.activation if restored is not None else None

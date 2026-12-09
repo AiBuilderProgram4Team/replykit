@@ -29,7 +29,7 @@ class SkillEvolutionTests(unittest.TestCase):
     def evidence(self, proposal, **changes):
         return replace(RegressionEvidence(
             proposal.parent, proposal.reviewed, SUITE, "synthetic independent reviewer",
-            True, True, True, True,
+            True, True, True, True, proposal.parent_revision,
         ), **changes)
 
     def approval(self, proposal, report):
@@ -142,20 +142,21 @@ class SkillEvolutionTests(unittest.TestCase):
         regressions = frozenset({report})
         approvals = frozenset({approval})
         for expected, accepted_reports, accepted_approvals in (
-            (old.approval, regressions, approvals),
-            (newer.approval, frozenset(), approvals),
-            (newer.approval, regressions, frozenset()),
+            (old, regressions, approvals),
+            (newer, frozenset(), approvals),
+            (newer, regressions, frozenset()),
         ):
             with self.assertRaises(EvolutionDenied):
                 self.harness.rollback(
                     expected, trusted_regressions=accepted_reports, trusted_approvals=accepted_approvals,
                 )
             self.assertEqual(self.harness.champion, newer)
-        self.assertEqual(
-            self.harness.rollback(newer.approval, trusted_regressions=regressions, trusted_approvals=approvals),
-            old,
+        restored = self.harness.rollback(
+            newer, trusted_regressions=regressions, trusted_approvals=approvals,
         )
-        self.assertIsNone(self.harness.rollback(old.approval))
+        self.assertEqual(restored, replace(old, revision=restored.revision))
+        self.assertGreater(restored.revision, newer.revision)
+        self.assertIsNone(self.harness.rollback(restored))
         self.assertEqual(self.harness.reference, self.base)
         with self.assertRaises(EvolutionDenied):
             self.proposal()
@@ -163,13 +164,81 @@ class SkillEvolutionTests(unittest.TestCase):
     def test_a_restored_parent_does_not_revive_an_old_proposal(self):
         waiting = self.proposal("synthetic-waiting")
         active, _, _ = self.activate(self.proposal())
-        self.assertIsNone(self.harness.rollback(active.approval))
+        self.assertIsNone(self.harness.rollback(active))
         self.assertEqual(self.harness.reference, waiting.parent)
         with self.assertRaises(EvolutionDenied):
             self.activate(waiting)
         fresh = self.proposal("synthetic-waiting")
         enabled, _, _ = self.activate(fresh)
         self.assertEqual(self.harness.champion, enabled)
+
+    def test_delayed_rollback_cannot_target_a_restored_activation(self):
+        older, report, approval = self.activate(self.proposal())
+        newer, _, _ = self.activate(self.proposal("synthetic-3", ("Newer synthetic strategy.",)))
+        restored = self.harness.rollback(
+            newer, trusted_regressions=frozenset({report}),
+            trusted_approvals=frozenset({approval}),
+        )
+        with self.assertRaises(EvolutionDenied):
+            self.harness.rollback(older)
+        self.assertEqual(self.harness.champion, restored)
+
+    def test_regenerating_a_proposal_cannot_reuse_old_evidence_or_human_approval(self):
+        pending = self.proposal("synthetic-waiting")
+        old_report = self.evidence(pending)
+        old_approval = self.approval(pending, old_report)
+        active, _, _ = self.activate(self.proposal())
+        self.assertIsNone(self.harness.rollback(active))
+        replacement = self.proposal("synthetic-waiting")
+        self.assertEqual(replacement.reviewed, pending.reviewed)
+        self.assertEqual(replacement.activation, pending.activation)
+        with self.assertRaises(EvolutionDenied):
+            self.harness.promote(
+                replacement, old_report, trusted_regressions=frozenset({old_report}),
+                trusted_approvals=frozenset({old_approval}),
+            )
+        self.assertIsNone(self.harness.champion)
+        fresh_report = self.evidence(replacement)
+        with self.assertRaises(EvolutionDenied):
+            self.harness.promote(
+                replacement, fresh_report, trusted_regressions=frozenset({fresh_report}),
+                trusted_approvals=frozenset({old_approval}),
+            )
+        self.assertIsNone(self.harness.champion)
+        self.activate(replacement)
+
+    def test_equal_but_wrongly_typed_trusted_receipt_does_not_authorize(self):
+        proposal = self.proposal()
+        report = self.evidence(proposal)
+        integer_receipt = replace(report, protected_passed=1)
+        self.assertEqual(report, integer_receipt)
+        self.assertNotEqual(report.digest, integer_receipt.digest)
+        with self.assertRaises(EvolutionDenied):
+            self.harness.promote(
+                proposal, report, trusted_regressions=frozenset({integer_receipt}),
+                trusted_approvals=frozenset({self.approval(proposal, report)}),
+            )
+        self.assertIsNone(self.harness.champion)
+
+    def test_bool_revisions_do_not_match_integer_revisions(self):
+        proposal = self.proposal()
+        report = self.evidence(proposal)
+        approval = self.approval(proposal, report)
+        with self.assertRaises(EvolutionDenied):
+            self.harness.promote(
+                replace(proposal, parent_revision=False), report,
+                trusted_regressions=frozenset({report}), trusted_approvals=frozenset({approval}),
+            )
+        with self.assertRaises(EvolutionDenied):
+            self.harness.promote(
+                proposal, report, trusted_regressions=frozenset({replace(report, parent_revision=False)}),
+                trusted_approvals=frozenset({approval}),
+            )
+        active, _, _ = self.activate(proposal)
+        self.assertEqual(active.revision, 1)
+        with self.assertRaises(EvolutionDenied):
+            self.harness.rollback(replace(active, revision=True))
+        self.assertEqual(self.harness.champion, active)
 
     def test_invalid_strategy_never_creates_an_artifact(self):
         for strategy in ((), (" ",), ("\ud800",), ("界" * 6_000,), ("a",) * 10_000):
