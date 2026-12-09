@@ -13,6 +13,7 @@
 - U09: development done. Encrypted local preferences, deletion lineage and Session passed offline tests and independent Simulator UI replay. Hardware lock-state behavior remains in U13. See [U09 evidence](evidence/U09.md).
 - U10: development done. Scoped outcome review passed the frozen synthetic cases and independent Simulator verification. The app keeps each review within the Session. See [U10 evidence](evidence/U10.md).
 - U11: development done. The offline skill evolution and rollback harness passed independent synthetic verification. Product skill activation requires real evaluation and human approval. See [U11 evidence](evidence/U11.md).
-- U12 is ready. U13 awaits U12. Direct screen capture, live providers, account-level retention, AI evaluation and release were not verified.
+- U12: blocked on authorized live provider runs and human blinded ratings. The frozen inputs, offline metrics and synthetic rehearsal passed independent verification. See [U12 evidence](evidence/U12.md).
+- U13 awaits U12. The consolidated signed iPhone workflow, on-device timing, lock-state protection and release approvals remain pending. Direct screen capture and account-level retention remain unverified.
 - The local iOS 26.5 spike uses explicit manual import. iOS 27 ScreenCaptureKit and ReplayKit need separate hardware evidence. See [ADR-002](docs/adr/ADR-002-manual-context-spike.md).
 - `units/state.json` records Unit state. Local benchmark smoke timings do not establish release thresholds or model performance.
