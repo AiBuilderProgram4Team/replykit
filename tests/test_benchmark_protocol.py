@@ -73,6 +73,29 @@ class FrozenBenchmarkTests(unittest.TestCase):
                 with self.assertRaises(BenchmarkError):
                     load_frozen_benchmark(self.directory)
 
+    def test_resealed_case_cannot_reuse_existing_blind_ids(self):
+        original = load_frozen_benchmark(self.directory)
+        holdout_path = self.directory / "fixtures/holdout-v1.jsonl"
+        rows = [json.loads(line) for line in holdout_path.read_text().splitlines()]
+        rows[0]["intent"] = "SYNTHETIC changed intent"
+        holdout_path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+        lock = json.loads(self.lock_path.read_text())
+        lock["files"]["fixtures/holdout-v1.jsonl"] = hashlib.sha256(holdout_path.read_bytes()).hexdigest()
+        self.lock_path.write_text(json.dumps(lock))
+        resealed = load_frozen_benchmark(self.directory)
+        self.assertNotEqual(original.digest, resealed.digest)
+        self.assertEqual(tuple(case.case_id for case in original.cases), tuple(case.case_id for case in resealed.cases))
+
+        old_slots = assign_pairs(
+            (case for case in original.cases if case.split == "holdout"), seed="fixture-seed", benchmark_digest=original.digest,
+        )
+        new_slots = assign_pairs(
+            (case for case in resealed.cases if case.split == "holdout"), seed="fixture-seed", benchmark_digest=resealed.digest,
+        )
+        old_ids = {value for slot in old_slots for key, value in asdict(slot.for_judge()).items() if key != "case_id"}
+        new_ids = {value for slot in new_slots for key, value in asdict(slot.for_judge()).items() if key != "case_id"}
+        self.assertTrue(old_ids.isdisjoint(new_ids))
+
 
 class PairAssignmentTests(unittest.TestCase):
     def setUp(self):
@@ -80,7 +103,7 @@ class PairAssignmentTests(unittest.TestCase):
         self.cases = [case for case in self.study.cases if case.split == "holdout"][:2]
 
     def test_every_pair_is_counterbalanced_and_roles_are_blind(self):
-        assignments = assign_pairs(self.cases, seed="fixture-seed")
+        assignments = assign_pairs(self.cases, seed="fixture-seed", benchmark_digest=self.study.digest)
         self.assertEqual(len(assignments), 24)
         self.assertEqual(len({pair.assignment_id for pair in assignments}), 24)
         responses = []
@@ -99,15 +122,23 @@ class PairAssignmentTests(unittest.TestCase):
         self.assertEqual(len(set(responses)), 48)
 
     def test_assignment_is_reproducible_and_varies_with_seed(self):
-        result = assign_pairs(self.cases, seed="fixture-seed")
-        self.assertEqual(result, assign_pairs(reversed(self.cases), seed="fixture-seed"))
-        other = assign_pairs(self.cases, seed="second-seed")
+        result = assign_pairs(self.cases, seed="fixture-seed", benchmark_digest=self.study.digest)
+        self.assertEqual(result, assign_pairs(reversed(self.cases), seed="fixture-seed", benchmark_digest=self.study.digest))
+        other = assign_pairs(self.cases, seed="second-seed", benchmark_digest=self.study.digest)
         self.assertTrue({pair.assignment_id for pair in result}.isdisjoint(pair.assignment_id for pair in other))
 
     def test_duplicate_and_mixed_partitions_fail_closed(self):
         with self.assertRaises(BenchmarkError):
-            assign_pairs([self.cases[0], replace(self.cases[1], case_id=self.cases[0].case_id)], seed="fixture-seed")
+            assign_pairs([self.cases[0], replace(self.cases[1], case_id=self.cases[0].case_id)],
+                         seed="fixture-seed", benchmark_digest=self.study.digest)
         with self.assertRaises(BenchmarkError):
-            assign_pairs([self.cases[0], next(case for case in self.study.cases if case.split == "dev")], seed="fixture-seed")
+            assign_pairs([self.cases[0], next(case for case in self.study.cases if case.split == "dev")],
+                         seed="fixture-seed", benchmark_digest=self.study.digest)
         with self.assertRaises(BenchmarkError):
-            assign_pairs(self.cases, seed=" ")
+            assign_pairs(self.cases, seed=" ", benchmark_digest=self.study.digest)
+
+    def test_malformed_benchmark_digest_fails_closed(self):
+        for digest in (None, b"a" * 64, "A" * 64, "f" * 63, "f" * 64 + "\n"):
+            with self.subTest(digest=digest):
+                with self.assertRaises(BenchmarkError):
+                    assign_pairs(self.cases, seed="fixture-seed", benchmark_digest=digest)

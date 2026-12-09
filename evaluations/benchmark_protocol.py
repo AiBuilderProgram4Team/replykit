@@ -210,7 +210,11 @@ def load_frozen_benchmark(directory: Path | None = None) -> FrozenBenchmark:
     )
 
 
-def assign_pairs(cases: Iterable[BenchmarkCase], *, seed: str) -> tuple[PairAssignment, ...]:
+def assign_pairs(
+    cases: Iterable[BenchmarkCase], *, seed: str, benchmark_digest: str,
+) -> tuple[PairAssignment, ...]:
+    if not isinstance(benchmark_digest, str) or not _DIGEST.fullmatch(benchmark_digest):
+        raise BenchmarkError("assignment benchmark digest is invalid")
     key = _text(seed, limit=256).encode("utf-8")
     cases = tuple(cases)
     splits = {case.split for case in cases}
@@ -220,7 +224,8 @@ def assign_pairs(cases: Iterable[BenchmarkCase], *, seed: str) -> tuple[PairAssi
         raise BenchmarkError("assignment case IDs must be unique")
 
     def opaque(kind: str, *components: str) -> str:
-        return hmac.new(key, "\0".join((kind, *components)).encode("ascii"), hashlib.sha256).hexdigest()
+        message = "\0".join((benchmark_digest, kind, *components)).encode("ascii")
+        return hmac.new(key, message, hashlib.sha256).hexdigest()
 
     assignments = []
     for case in cases:
