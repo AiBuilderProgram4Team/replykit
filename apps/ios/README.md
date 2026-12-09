@@ -2,6 +2,8 @@
 
 ReplyKit includes a SwiftUI reply workspace, a UIKit keyboard extension, and encrypted per-conversation memory. It stages explicitly entered text for up to five minutes. The keyboard supports basic local input with Full Access off. To transfer staged text, copy it from the app and confirm the destination before pasting. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
 
+Use **助理** to stage text and compare replies, **對象** to open local conversations and manage memory, **技能** to inspect the available offline actions, and **設定** to review data handling or reopen the guide.
+
 ## Local verification
 
 From this directory on macOS with Xcode:
@@ -61,7 +63,7 @@ Run `./dev verify ios` from the repository root. The OCR tests render synthetic 
 
 ## Offline actions and explicit copy
 
-Stage a synthetic phrase with a question mark in ReplyKit, then open **Synthetic Chat** and select the ReplyKit keyboard. **Reply**, **Understand**, and **Review** show deterministic previews from that staged revision. The matching app actions are **擬回覆**, **理解對話**, and **檢查草稿** in **回覆工作台**. The pasteboard item is local and expires with the staged revision. Check the recipient before pasting.
+Stage a synthetic phrase with a question mark in ReplyKit, then open **Synthetic Chat** and select the ReplyKit keyboard. **回覆**, **解析**, and **評估** show deterministic previews from that staged revision. **Agent** shows the keyboard guide. Use **返回鍵盤** for ordinary typing. Copy a selected reply from **回覆工作台** in the main app. The pasteboard item is local and expires with the staged revision. Check the recipient before pasting.
 
 **Cancel** or a change to the host draft or selection clears the keyboard preview. When the app revokes, replaces, or expires the staged snapshot, a pending suggestion cannot be copied, even if the text of the replacement matches. Close and reopen the keyboard to test the host lifecycle. The ordinary keys remain available without context or Full Access. The mock reads only explicitly staged input.
 

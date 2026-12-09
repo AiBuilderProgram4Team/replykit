@@ -2,6 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LocalMemoryView: View {
+    static let selectedConversationKey = "localMemoryConversation"
+
     private enum Field: Hashable {
         case conversation, value, evidence, search, goalSearch, goalValue, goalEvidence
     }
@@ -83,7 +85,7 @@ struct LocalMemoryView: View {
     }
 
     @AppStorage("localMemoryOwner") private var ownerID = ""
-    @AppStorage("localMemoryConversation") private var conversationID = ""
+    @AppStorage(LocalMemoryView.selectedConversationKey) private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var editingField: Field?
     @State private var requestedID = ""

@@ -6,6 +6,42 @@ final class OfflineFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testWorkspaceDestinationsExposeLocalToolsAndSettings() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        tabs.buttons["對象"].tap()
+        XCTAssertTrue(app.navigationBars["對象"].exists)
+        app.buttons["workspacePeopleManage"].tap()
+        app.buttons["newLocalConversation"].tap()
+        XCTAssertTrue(app.staticTexts["localMemoryDisabled"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        let recent = app.buttons["workspacePeopleRecent"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        recent.tap()
+        XCTAssertTrue(app.staticTexts["localMemoryDisabled"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+
+        tabs.buttons["技能"].tap()
+        let skill = app.buttons["workspaceSkillReview"]
+        XCTAssertTrue(skill.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["workspaceSkillReviewDetail"].exists)
+        skill.tap()
+        XCTAssertTrue(app.staticTexts["workspaceSkillReviewDetail"].exists)
+
+        tabs.buttons["設定"].tap()
+        XCTAssertTrue(app.staticTexts["workspaceInferenceMode"].exists)
+        app.buttons["workspaceSettingsGuide"].tap()
+        XCTAssertTrue(app.staticTexts["workspaceHelpTitle"].waitForExistence(timeout: 5))
+        app.buttons["closeWorkspaceHelp"].tap()
+
+        tabs.buttons["助理"].tap()
+        XCTAssertTrue(app.staticTexts["workspaceTitle"].exists)
+        XCTAssertTrue(app.textViews["contextInput"].exists)
+    }
+
     func testReplyKitHomeExplainsTheFirstReply() {
         let app = XCUIApplication()
         app.launch()
@@ -829,7 +865,23 @@ final class OfflineFlowUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "Let me check and get back to you.")
         ).firstMatch
         XCTAssertTrue(preview.exists)
+        XCTAssertTrue(host.staticTexts["keyboardReplyAlternate"].exists)
         XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        let details = host.buttons["keyboardReplyPrimaryDetails"]
+        let tradeoff = host.staticTexts["keyboardReplyPrimaryTradeoff"]
+        XCTAssertFalse(tradeoff.exists)
+        details.tap()
+        XCTAssertTrue(tradeoff.exists)
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        details.tap()
+        XCTAssertFalse(tradeoff.exists)
+        let guide = host.buttons["Agent"]
+        guide.tap()
+        XCTAssertTrue(host.staticTexts["keyboardAgentGuide"].exists)
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        reply.tap()
+        XCTAssertTrue(preview.exists)
         let cancel = host.buttons["Cancel"]
         cancel.tap()
         XCTAssertFalse(cancel.exists)
@@ -847,6 +899,7 @@ final class OfflineFlowUITests: XCTestCase {
         composer.tap()
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         XCTAssertFalse(reply.isEnabled)
+        XCTAssertEqual(host.staticTexts["keyboardContextStatus"].label, "先在 ReplyKit 加入對話脈絡")
         host.buttons["q"].tap()
         XCTAssertEqual(composer.value as? String, "q")
     }

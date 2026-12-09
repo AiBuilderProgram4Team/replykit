@@ -6,8 +6,239 @@ import UniformTypeIdentifiers
 struct SpikeApp: App {
     var body: some Scene {
         WindowGroup {
-            ManualContextView()
+            ReplyKitWorkspace()
         }
+    }
+}
+
+private struct ReplyKitWorkspace: View {
+    private enum Section: Hashable { case agent, people, skills, settings }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var selection = Section.agent
+    @State private var showsGuide = false
+    @State private var practice = ""
+
+    var body: some View {
+        TabView(selection: $selection) {
+            ManualContextView(isCurrent: selection == .agent, practice: practice) { showsGuide = true }
+                .tabItem { Label("助理", systemImage: "bubble.left.and.bubble.right") }
+                .tag(Section.agent)
+            NavigationStack {
+                PeopleWorkspaceView()
+            }
+            .tabItem { Label("對象", systemImage: "person.2") }
+            .tag(Section.people)
+            NavigationStack {
+                WorkspaceSkillsView()
+            }
+            .tabItem { Label("技能", systemImage: "square.grid.2x2") }
+            .tag(Section.skills)
+            NavigationStack {
+                WorkspaceSettingsView { showsGuide = true }
+            }
+            .tabItem { Label("設定", systemImage: "slider.horizontal.3") }
+            .tag(Section.settings)
+        }
+        .tint(WorkspacePalette(colorScheme).accent)
+        .sheet(isPresented: $showsGuide) {
+            WorkspaceGuide(practice: $practice) { showsGuide = false }
+        }
+    }
+}
+
+private struct WorkspacePalette {
+    let dark: Bool
+
+    init(_ scheme: ColorScheme) { dark = scheme == .dark }
+
+    var accent: Color {
+        dark ? Color(red: 0.49, green: 0.87, blue: 0.78) : Color(red: 0.06, green: 0.39, blue: 0.35)
+    }
+
+    var canvas: Color {
+        dark ? Color(white: 0.075) : Color(white: 0.966)
+    }
+
+    var surface: Color {
+        dark ? Color(white: 0.10) : .white
+    }
+}
+
+private struct PeopleWorkspaceView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(LocalMemoryView.selectedConversationKey) private var selectedConversationID = ""
+
+    var body: some View {
+        let palette = WorkspacePalette(colorScheme)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("開啟本機對話，檢視該對話的偏好、目標與記憶授權。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if let selectedConversation = UUID(uuidString: selectedConversationID) {
+                    NavigationLink {
+                        LocalMemoryView()
+                    } label: {
+                        personRow("上次開啟的對話", detail: String(selectedConversation.uuidString.prefix(8)), icon: "person.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("workspacePeopleRecent")
+                    Divider()
+                }
+                NavigationLink {
+                    LocalMemoryView()
+                } label: {
+                    personRow("管理本機對話", detail: "新增對話或使用既有代碼", icon: "bubble.left.and.bubble.right")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("workspacePeopleManage")
+                Divider()
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .background(palette.canvas)
+        .navigationTitle("對象")
+    }
+
+    private func personRow(_ title: String, detail: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.tint)
+                .frame(width: 44, height: 44)
+                .background(WorkspacePalette(colorScheme).accent.opacity(0.12), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 56)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct WorkspaceSkillsView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded: AssistanceAction?
+
+    var body: some View {
+        let palette = WorkspacePalette(colorScheme)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("在助理的回覆工作台使用這些本機操作。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 18)
+                Divider()
+                ForEach(AssistanceAction.allCases, id: \.self) { action in
+                    skill(for: action)
+                        .padding(.vertical, 8)
+                    Divider()
+                }
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .background(palette.canvas)
+        .navigationTitle("技能")
+    }
+
+    private func skill(for action: AssistanceAction) -> some View {
+        let tool = WorkspaceTool(action)
+        let isExpanded = expanded == action
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                    expanded = isExpanded ? nil : action
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Label(tool.title, systemImage: tool.icon).font(.headline)
+                    Spacer(minLength: 8)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "已展開" : "已收合")
+            .accessibilityIdentifier("workspaceSkill" + action.rawValue)
+            if isExpanded {
+                Text(tool.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("workspaceSkill" + action.rawValue + "Detail")
+            }
+        }
+    }
+}
+
+private struct WorkspaceTool {
+    let title: String
+    let icon: String
+    let detail: String
+
+    init(_ action: AssistanceAction) {
+        switch action {
+        case .reply:
+            (title, icon, detail) = ("擬回覆", "arrowshape.turn.up.left", "比較兩種回覆策略，再選擇要手動複製的文字。")
+        case .understand:
+            (title, icon, detail) = ("理解對話", "text.magnifyingglass", "分開顯示脈絡中已觀察到的線索與仍不確定的部分。")
+        case .review:
+            (title, icon, detail) = ("檢查草稿", "checkmark.bubble", "貼上前先確認草稿和目前對話的收件對象。")
+        }
+    }
+}
+
+private struct WorkspaceSettingsView: View {
+    let openGuide: () -> Void
+    private let privacyPolicyURL = PrivacyPolicyLink.url(
+        from: Bundle.main.object(forInfoDictionaryKey: "CommunicationPrivacyPolicyURL") as? String
+    )
+
+    var body: some View {
+        Form {
+            Section("模型") {
+                LabeledContent("日常輔助", value: "本機離線")
+                    .accessibilityIdentifier("workspaceInferenceMode")
+                Text("從助理開始的回覆、理解與評估使用本機功能。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section("隱私") {
+                LabeledContent("脈絡來源", value: "手動貼入或匯入")
+                LabeledContent("對話暫存", value: "最多 5 分鐘")
+                NavigationLink {
+                    LocalMemoryView()
+                } label: {
+                    Label("本機記憶與資料管理", systemImage: "lock")
+                }
+                if let privacyPolicyURL {
+                    Link(destination: privacyPolicyURL) {
+                        Label("隱私權政策", systemImage: "hand.raised")
+                    }
+                }
+            }
+            Section("支援") {
+                Button(action: openGuide) { Label("使用指南", systemImage: "questionmark.circle") }
+                    .accessibilityIdentifier("workspaceSettingsGuide")
+            }
+        }
+        .navigationTitle("設定")
     }
 }
 
@@ -16,18 +247,19 @@ private struct ManualContextView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isStagingText: Bool
+    let isCurrent: Bool
+    let practice: String
+    let openGuide: () -> Void
     #if DEBUG && targetEnvironment(simulator)
     private let modelReplyDemo = ModelReplyDemo(environment: ProcessInfo.processInfo.environment)
     #endif
     @State private var input = ""
-    @State private var practice = ""
     @State private var expiresAt: Date?
     @State private var status: ContextStatus = .empty
     @State private var assistance = OfflineAssistance()
     @State private var canRequestAssistance = false
     @State private var suggestionCopied = false
     @State private var selectedReply: ReplyOption?
-    @State private var showsGuide = false
     #if DEBUG
     @State private var replyDuration: Duration?
     #endif
@@ -67,10 +299,7 @@ private struct ManualContextView: View {
 
     private var canUseStagedContext: Bool { canRequestAssistance && !containsUnconfirmedText }
 
-    private var workspaceTint: Color {
-        colorScheme == .dark ? Color(red: 0.26, green: 0.66, blue: 0.63)
-            : Color(red: 0.06, green: 0.38, blue: 0.39)
-    }
+    private var palette: WorkspacePalette { WorkspacePalette(colorScheme) }
 
     var body: some View {
         NavigationStack {
@@ -87,19 +316,23 @@ private struct ManualContextView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(Color(uiColor: .systemGroupedBackground))
-            .tint(workspaceTint)
+            .background(palette.canvas)
             .navigationTitle("ReplyKit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showsGuide) { guide }
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active {
                     refresh()
                 } else {
-                    assistance = OfflineAssistance()
-                    selectedReply = nil
-                    suggestionCopied = false
+                    clearAssistance()
+                }
+            }
+            .onChange(of: isCurrent) {
+                if isCurrent {
+                    refresh()
+                } else {
+                    isStagingText = false
+                    clearAssistance()
                 }
             }
             .onChange(of: input) { invalidateAssistanceAfterEdit() }
@@ -119,38 +352,43 @@ private struct ManualContextView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("ReplyKit")
+            HStack(alignment: .center) {
+                Text("我的助理")
                     .font(.largeTitle.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("workspaceTitle")
-                Spacer(minLength: 12)
-                Button {
-                    showsGuide = true
-                } label: {
-                    Image(systemName: "questionmark.circle")
-                        .font(.title2)
-                        .frame(minWidth: 44, minHeight: 44)
+                Spacer(minLength: 8)
+                Button(action: openGuide) {
+                    Image(systemName: "questionmark.circle").font(.title2).frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityLabel("使用指南")
                 .accessibilityIdentifier("workspaceHelp")
             }
-            Text("貼上對話，找到合適的回覆。")
-                .font(.title3.weight(.medium))
-                .foregroundStyle(Color(red: 0.79, green: 0.91, blue: 0.94))
-        }
-        .foregroundStyle(.white)
-        .padding(20)
-        .background {
-            RoundedRectangle(cornerRadius: 24)
-                .fill(
-                    LinearGradient(
-                        colors: [Color(red: 0.07, green: 0.13, blue: 0.22),
-                                 Color(red: 0.11, green: 0.25, blue: 0.30)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(RadialGradient(colors: [palette.accent.opacity(0.62), palette.accent.opacity(0.1), .clear],
+                                             center: .center, startRadius: 4, endRadius: 43))
+                        .frame(width: 86, height: 86)
+                    Ellipse()
+                        .strokeBorder(palette.accent.opacity(0.60), lineWidth: 1)
+                        .frame(width: 75, height: 32)
+                        .rotationEffect(.degrees(-28))
+                    Image(systemName: "text.bubble.fill")
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                .accessibilityHidden(true)
+                Text("ReplyKit")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("workspaceTitle")
+                Text("本機離線助理")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .multilineTextAlignment(.center)
+            Divider().padding(.top, 6)
         }
     }
 
@@ -177,7 +415,7 @@ private struct ManualContextView: View {
                         .accessibilityHidden(true)
                 }
             }
-            .background(Color(uiColor: .systemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 14))
 
             Button(action: stage) {
                 Label("確認這段對話", systemImage: "arrow.right")
@@ -189,10 +427,14 @@ private struct ManualContextView: View {
             .disabled(!containsUnconfirmedText || store == nil)
             .accessibilityIdentifier("stageContext")
 
-            Text(expiresAt != nil && containsUnconfirmedText ? "輸入的新片段尚未確認。" : status.message)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("contextStatus")
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: canUseStagedContext ? "checkmark.circle.fill" : "circle.dashed")
+                    .accessibilityHidden(true)
+                Text(expiresAt != nil && containsUnconfirmedText ? "輸入的新片段尚未確認。" : status.message)
+                    .accessibilityIdentifier("contextStatus")
+            }
+            .font(.footnote)
+            .foregroundStyle(canUseStagedContext ? palette.accent : .secondary)
             if expiresAt != nil {
                 let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                     : AnyLayout(HStackLayout(spacing: 18))
@@ -229,9 +471,9 @@ private struct ManualContextView: View {
             let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8))
                 : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                actionButton(.reply, title: "擬回覆", icon: "arrowshape.turn.up.left")
-                actionButton(.understand, title: "理解對話", icon: "text.magnifyingglass")
-                actionButton(.review, title: "檢查草稿", icon: "checkmark.bubble")
+                ForEach(AssistanceAction.allCases, id: \.self) { action in
+                    actionButton(action)
+                }
             }
 
             switch assistance.state {
@@ -295,21 +537,30 @@ private struct ManualContextView: View {
         }
     }
 
-    private func actionButton(_ action: AssistanceAction, title: String, icon: String) -> some View {
-        Button {
+    private func actionButton(_ action: AssistanceAction) -> some View {
+        let tool = WorkspaceTool(action)
+        let isSelected: Bool
+        if case let .result(suggestion) = assistance.state {
+            isSelected = suggestion.action == action
+        } else {
+            isSelected = false
+        }
+        return Button {
             request(action)
         } label: {
-            VStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.title3)
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity, minHeight: 54)
+            Label(tool.title, systemImage: tool.icon)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .multilineTextAlignment(.center)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.plain)
+        .foregroundStyle(isSelected ? palette.accent : .primary)
+        .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(isSelected ? palette.accent : .clear) }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .disabled(!canUseStagedContext)
+        .opacity(canUseStagedContext ? 1 : 0.55)
         .accessibilityIdentifier("suggestion" + action.rawValue)
     }
 
@@ -324,7 +575,7 @@ private struct ManualContextView: View {
                     Text(reply.strategy).font(.headline)
                     Spacer(minLength: 8)
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(isSelected ? workspaceTint : Color.secondary)
+                        .foregroundStyle(isSelected ? palette.accent : Color.secondary)
                         .accessibilityHidden(true)
                 }
                 Text(reply.text).font(.body)
@@ -334,10 +585,10 @@ private struct ManualContextView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
-            .background(Color(uiColor: .systemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 14))
             .overlay {
                 RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(isSelected ? workspaceTint : Color.clear, lineWidth: 2)
+                    .strokeBorder(isSelected ? palette.accent : Color.clear, lineWidth: 2)
             }
         }
         .buttonStyle(.plain)
@@ -352,6 +603,7 @@ private struct ManualContextView: View {
             NavigationLink {
                 LocalSessionView()
                     .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
             } label: {
                 Label("對話整理", systemImage: "bubble.left.and.bubble.right")
             }
@@ -360,6 +612,7 @@ private struct ManualContextView: View {
             NavigationLink {
                 LocalMemoryView()
                     .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
             } label: {
                 Label("本機記憶", systemImage: "lock")
             }
@@ -370,6 +623,7 @@ private struct ManualContextView: View {
                 NavigationLink {
                     ModelReplyDemoView(demo: modelReplyDemo)
                         .toolbar(.visible, for: .navigationBar)
+                        .toolbar(.hidden, for: .tabBar)
                 } label: {
                     Label("模型回覆展示", systemImage: "flask")
                 }
@@ -386,46 +640,6 @@ private struct ManualContextView: View {
         }
     }
 
-    private var guide: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("開始使用 ReplyKit")
-                        .font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("workspaceHelpTitle")
-                    guideStep("貼入對話", "把需要參考的片段貼到首頁，再按確認。", icon: "text.bubble")
-                    guideStep("即時擷取尚未開放", "可在首頁貼入對話，或在「對話整理」匯入截圖。", icon: "rectangle.dashed")
-                    guideStep("選擇要做的事", "你可以擬回覆、理解對話，或檢查草稿。", icon: "sparkles")
-                    guideStep("複製並貼上", "比較兩個回覆，選中一則後複製。貼上前請確認收件對象。", icon: "doc.on.doc")
-                    Divider()
-                    guideStep("使用 ReplyKit 鍵盤", "到 iPhone 的「設定 → 一般 → 鍵盤 → 鍵盤」，加入 ReplyKit，再用地球鍵切換。", icon: "keyboard")
-                    TextField("在這裡練習輸入", text: $practice)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("practiceMessage")
-                }
-                .frame(maxWidth: 540, alignment: .leading)
-                .padding(24)
-                .frame(maxWidth: .infinity)
-            }
-            .navigationTitle("使用指南")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showsGuide = false }
-                        .accessibilityIdentifier("closeWorkspaceHelp")
-                }
-            }
-        }
-    }
-
-    private func guideStep(_ title: String, _ description: String, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Label(title, systemImage: icon).font(.headline)
-            Text(description).font(.subheadline).foregroundStyle(.secondary)
-        }
-    }
-
     private func heading(_ title: String, icon: String) -> some View {
         Label(title, systemImage: icon)
             .font(.title3.weight(.semibold))
@@ -436,7 +650,7 @@ private struct ManualContextView: View {
         VStack(alignment: .leading, spacing: 14, content: content)
             .padding(17)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func stage() {
@@ -534,6 +748,12 @@ private struct ManualContextView: View {
         }
     }
 
+    private func clearAssistance() {
+        assistance = OfflineAssistance()
+        selectedReply = nil
+        suggestionCopied = false
+    }
+
     private func updateAssistance(snapshot: ManualSnapshot?) {
         let now = Date()
         canRequestAssistance = OfflineAssistance.canRequest(snapshot: snapshot, at: now)
@@ -560,6 +780,51 @@ private struct ManualContextView: View {
             expiresAt = nil
             status = .readFailed
             updateAssistance(snapshot: nil)
+        }
+    }
+}
+
+private struct WorkspaceGuide: View {
+    @Binding var practice: String
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("開始使用 ReplyKit")
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("workspaceHelpTitle")
+                    guideStep("貼入對話", "把需要參考的片段貼到首頁，再按確認。", icon: "text.bubble")
+                    guideStep("即時擷取尚未開放", "可在首頁貼入對話，或在「對話整理」匯入截圖。", icon: "rectangle.dashed")
+                    guideStep("選擇要做的事", "你可以擬回覆、理解對話，或檢查草稿。", icon: "sparkles")
+                    guideStep("複製並貼上", "比較兩個回覆，選中一則後複製。貼上前請確認收件對象。", icon: "doc.on.doc")
+                    Divider()
+                    guideStep("使用 ReplyKit 鍵盤", "到 iPhone 的「設定 → 一般 → 鍵盤 → 鍵盤」，加入 ReplyKit，再用地球鍵切換。", icon: "keyboard")
+                    TextField("在這裡練習輸入", text: $practice)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("practiceMessage")
+                }
+                .frame(maxWidth: 540, alignment: .leading)
+                .padding(24)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("使用指南")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", action: close)
+                        .accessibilityIdentifier("closeWorkspaceHelp")
+                }
+            }
+        }
+    }
+
+    private func guideStep(_ title: String, _ description: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(title, systemImage: icon).font(.headline)
+            Text(description).font(.subheadline).foregroundStyle(.secondary)
         }
     }
 }
