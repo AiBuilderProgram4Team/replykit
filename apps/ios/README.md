@@ -85,6 +85,8 @@ In **本機記憶**, search the selected conversation's preferences and their ev
 
 **移除這項記憶…** lets you remove one preference or its evidence and all dependent preferences. The same evidence remains available to other preferences after a single preference is removed.
 
+Expand **溝通目標** to add goals and their reasons to the current conversation's encrypted memory. It has separate edit and removal controls. The preference search and its export still contain preferences.
+
 ## Release bundle verification
 
 Run `apps/ios/Tests/check-release-bundle.sh` from the repository root for the unsigned Simulator package. To check the unsigned iPhoneOS package, export the approved public HTTPS address as `COMMUNICATION_PRIVACY_POLICY_URL` and run `apps/ios/Tests/check-release-bundle.sh --app-store`. The app shows **隱私權政策** when built with a valid address. Use the same approved URL in App Store Connect and the signed candidate.

@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 struct LocalMemoryView: View {
     private enum Field: Hashable {
-        case conversation, value, evidence, search
+        case conversation, value, evidence, search, goalValue, goalEvidence
     }
 
     private enum Editor: Equatable {
@@ -43,6 +43,13 @@ struct LocalMemoryView: View {
         let consent: PreferenceConsent
     }
 
+    private struct GoalSelection {
+        let id: LocalCommunicationGoal.ID
+        let evidenceID: UUID
+        let expiresAt: Date
+        let consent: PreferenceConsent
+    }
+
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -65,6 +72,14 @@ struct LocalMemoryView: View {
     @State private var exportSucceeded: Bool?
     @State private var confirmingForget = false
     @State private var forgetRequest: ForgetRequest?
+    @State private var goals: [LocalCommunicationGoal] = []
+    @State private var showingGoals = false
+    @State private var goalValue = ""
+    @State private var goalEvidence = ""
+    @State private var goalEditor: GoalSelection?
+    @State private var removingGoal: GoalSelection?
+    @State private var confirmingGoalRemoval = false
+    @State private var goalVersionChanged = false
 
     private var scope: PreferenceScope? {
         guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
@@ -78,7 +93,8 @@ struct LocalMemoryView: View {
 
     private var refreshDeadline: Date? {
         guard let consent = selectedConsent else { return nil }
-        return [consent.expiresAt, preferences.map(\.expiresAt).min(), editor.expiresAt].compactMap { $0 }.min()
+        return [consent.expiresAt, preferences.map(\.expiresAt).min(), editor.expiresAt,
+                goals.map(\.expiresAt).min(), goalEditor?.expiresAt].compactMap { $0 }.min()
     }
 
     private var searchQuery: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -111,6 +127,7 @@ struct LocalMemoryView: View {
                         LabeledContent("到期時間", value: consent.expiresAt.formatted())
                         Button("關閉並刪除這段對話的記憶", role: .destructive) {
                             clearForget()
+                            clearGoalActions()
                             clearExport()
                             clearSearch()
                             change { store, consent in try store.revoke(consent) }
@@ -126,7 +143,7 @@ struct LocalMemoryView: View {
                 } header: {
                     Text("記憶設定")
                 } footer: {
-                    Text("你輸入的偏好會留在這部裝置，最多保存 7 天。")
+                    Text("你儲存的偏好與目標會留在這部裝置，最多保存 7 天。")
                 }
             }
 
@@ -134,6 +151,7 @@ struct LocalMemoryView: View {
                 preferenceEditor
                 preferenceSearch
                 preferenceList
+                goalSection
             }
 
             Section("裝置上的資料") {
@@ -160,7 +178,7 @@ struct LocalMemoryView: View {
             Button("取消", role: .cancel) {}
             Button("刪除所有記憶", role: .destructive, action: reset)
         } message: {
-            Text("這會清除所有本機對話的偏好及理由。")
+            Text("這會清除所有本機對話的偏好、目標及其依據。")
         }
         .alert("更正這項偏好的依據？", isPresented: $confirmingEvidenceReplacement) {
             Button("取消", role: .cancel) {}
@@ -184,6 +202,13 @@ struct LocalMemoryView: View {
         } message: { _ in
             Text("只刪除這項偏好會保留其他使用同一依據的偏好。移除依據也會刪除所有使用它的偏好。")
         }
+        .alert("移除這項溝通目標？", isPresented: $confirmingGoalRemoval, presenting: removingGoal) { request in
+            Button("取消", role: .cancel) { removingGoal = nil }
+            Button("移除目標與依據", role: .destructive) { removeGoal(request) }
+                .accessibilityIdentifier("confirmLocalCommunicationGoalRemoval")
+        } message: { _ in
+            Text("這會移除目前對話的這項目標與它的依據。")
+        }
         .background {
             if let exportRequest, exportWrite == nil {
                 ExportFolderPicker(request: exportRequest, receive: receiveExportFolder)
@@ -193,10 +218,12 @@ struct LocalMemoryView: View {
         .onDisappear {
             clearExport()
             clearForget()
+            clearGoalActions()
         }
         .onChange(of: scope) {
             clearExport()
             clearForget()
+            clearGoalActions()
             clearEditor()
             clearSearch()
             reload()
@@ -207,10 +234,12 @@ struct LocalMemoryView: View {
             } else {
                 if scenePhase == .background { clearExport() }
                 clearForget()
+                clearGoalActions()
                 clearEditor()
                 clearSearch()
                 consent = nil
                 preferences = []
+                goals = []
             }
         }
         .task(id: refreshDeadline) {
@@ -218,10 +247,12 @@ struct LocalMemoryView: View {
             do { try await Task.sleep(for: .seconds(max(expiry.timeIntervalSinceNow, 0))) }
             catch { return }
             if let expiresAt = editor.expiresAt, expiresAt <= Date() { clearEditor() }
+            if let expiresAt = goalEditor?.expiresAt, expiresAt <= Date() { clearGoalActions() }
             reload()
             if selectedConsent == nil {
                 clearExport()
                 clearForget()
+                clearGoalActions()
                 clearEditor()
                 clearSearch()
             }
@@ -328,11 +359,124 @@ struct LocalMemoryView: View {
         }
     }
 
+    private var goalSection: some View {
+        Section {
+            Button {
+                showingGoals.toggle()
+                if !showingGoals { clearGoalActions() }
+            } label: {
+                HStack {
+                    Text("溝通目標")
+                    Spacer()
+                    Image(systemName: showingGoals ? "chevron.down" : "chevron.forward")
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(showingGoals ? "已展開" : "已收合")
+            .accessibilityIdentifier("localCommunicationGoals")
+            if showingGoals {
+                if goalVersionChanged { Text("這項目標已更新或移除，請重新選擇後再操作。") }
+                ForEach(goals) { goal in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(goal.value).font(.headline)
+                        Text(goal.evidenceNote).font(.subheadline)
+                        LabeledContent("由你確認於", value: goal.evidenceRecordedAt.formatted())
+                        LabeledContent("到期時間", value: goal.expiresAt.formatted())
+                    }
+                    .privacySensitive()
+                    Button("編輯這項目標") { editGoal(goal) }
+                        .accessibilityIdentifier("editLocalCommunicationGoal")
+                    Button("移除這項目標…", role: .destructive) {
+                        guard let selection = selectGoal(goal) else { return }
+                        editingField = nil
+                        removingGoal = selection
+                        confirmingGoalRemoval = true
+                    }
+                    .accessibilityIdentifier("removeLocalCommunicationGoal")
+                }
+                TextField("目標，例如讓對方知道我的界線", text: $goalValue)
+                    .focused($editingField, equals: .goalValue)
+                    .accessibilityIdentifier("localCommunicationGoalValue")
+                    .privacySensitive()
+                TextField("你設定這項目標的原因", text: $goalEvidence)
+                    .focused($editingField, equals: .goalEvidence)
+                    .accessibilityIdentifier("localCommunicationGoalEvidence")
+                    .privacySensitive()
+                if let expiresAt = goalEditor?.expiresAt ?? selectedConsent?.expiresAt {
+                    LabeledContent("目標到期", value: expiresAt.formatted())
+                }
+                Button(goalEditor == nil ? "儲存目標到這段對話" : "更新這段對話的目標", action: saveGoal)
+                    .accessibilityIdentifier("saveLocalCommunicationGoal")
+                    .disabled(!canSaveGoal)
+                if goalEditor != nil { Button("取消編輯目標", action: clearGoalActions) }
+            }
+        }
+    }
+
+    private var canSaveGoal: Bool {
+        !goalValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !goalEvidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func selectGoal(_ goal: LocalCommunicationGoal) -> GoalSelection? {
+        guard let consent = selectedConsent, goal.scope == consent.scope, Date() < goal.expiresAt else { return nil }
+        return GoalSelection(id: goal.id, evidenceID: goal.evidenceID, expiresAt: goal.expiresAt, consent: consent)
+    }
+
+    private func editGoal(_ goal: LocalCommunicationGoal) {
+        guard let selection = selectGoal(goal) else { return }
+        goalVersionChanged = false
+        goalEditor = selection
+        goalValue = goal.value
+        goalEvidence = goal.evidenceNote
+    }
+
+    private func saveGoal() {
+        guard canSaveGoal else { return }
+        if let goalEditor, goalEditor.consent != selectedConsent || goalEditor.expiresAt <= Date() {
+            clearGoalActions()
+            return
+        }
+        goalVersionChanged = false
+        change { store, consent in
+            let now = Date()
+            if let goalEditor {
+                try store.correctCommunicationGoal(goalEditor.id, expectedEvidenceID: goalEditor.evidenceID,
+                                                   value: goalValue, evidenceNote: goalEvidence,
+                                                   for: consent, at: now)
+            } else {
+                _ = try store.saveCommunicationGoal(goalValue, evidenceNote: goalEvidence, for: consent,
+                                                    until: consent.expiresAt, at: now)
+            }
+        }
+        if !unavailable && !goalVersionChanged { clearGoalActions() }
+    }
+
+    private func removeGoal(_ selection: GoalSelection) {
+        clearGoalActions()
+        guard selection.consent == selectedConsent, Date() < selection.expiresAt else { return }
+        change { store, consent in
+            try store.deleteCommunicationGoal(selection.id, expectedEvidenceID: selection.evidenceID, for: consent, at: Date())
+        }
+    }
+
+    private func clearGoalActions() {
+        if editingField == .goalValue || editingField == .goalEvidence { editingField = nil }
+        goalValue = ""
+        goalEvidence = ""
+        goalEditor = nil
+        removingGoal = nil
+        confirmingGoalRemoval = false
+        goalVersionChanged = false
+    }
+
     private func select(_ id: UUID) {
         if ownerID.isEmpty { ownerID = UUID().uuidString }
         conversationID = id.uuidString
         requestedID = ""
         clearEditor()
+        clearGoalActions()
         clearSearch()
         reload()
     }
@@ -352,6 +496,7 @@ struct LocalMemoryView: View {
     private func reset() {
         clearExport()
         clearForget()
+        clearGoalActions()
         do {
             try LocalMemoryPersistence.reset()
         } catch {
@@ -400,6 +545,10 @@ struct LocalMemoryView: View {
             }
             try operation(store, consent)
             reload()
+        } catch LocalPreferenceStore.StoreError.staleGoal, LocalPreferenceStore.StoreError.missingGoal {
+            reload()
+            clearGoalActions()
+            goalVersionChanged = true
         } catch {
             reload()
             unavailable = true
@@ -409,6 +558,7 @@ struct LocalMemoryView: View {
     private func reload() {
         consent = nil
         preferences = []
+        goals = []
         unavailable = false
         guard let scope else { return }
         do {
@@ -423,6 +573,7 @@ struct LocalMemoryView: View {
                 preferences = try store.retrievePreferences(matching: submittedQuery, for: current, at: now)
                     .map(\.preference)
             }
+            goals = try store.communicationGoals(for: current, at: now)
         } catch {
             unavailable = true
         }

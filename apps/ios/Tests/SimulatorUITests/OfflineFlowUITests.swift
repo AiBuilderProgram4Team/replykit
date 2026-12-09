@@ -173,11 +173,26 @@ final class OfflineFlowUITests: XCTestCase {
 
         export.tap()
         confirmation.buttons["選擇儲存資料夾"].tap()
-        let browse = app.buttons["Browse"].firstMatch
-        if browse.waitForExistence(timeout: 4), browse.isHittable { browse.tap() }
-        let onDevice = app.cells["On My iPhone"].firstMatch
-        if onDevice.waitForExistence(timeout: 4), onDevice.isHittable { onDevice.tap() }
-        XCTAssertTrue(app.staticTexts["On My iPhone"].firstMatch.waitForExistence(timeout: 8))
+        let localDirectory = app.otherElements.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "DOC.browsingRoot Source: com.apple.FileProvider.LocalStorage,"
+        )).firstMatch
+        let onDevice = app.staticTexts["On My iPhone"].firstMatch
+        if !localDirectory.exists {
+            let browseTab = app.tabBars.buttons["Browse"].firstMatch
+            if browseTab.waitForExistence(timeout: 4), !browseTab.isSelected, browseTab.isHittable {
+                browseTab.tap()
+            }
+        }
+        if !localDirectory.exists {
+            if !onDevice.waitForExistence(timeout: 2) {
+                let locations = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                                  "BackButton", "Browse")).firstMatch
+                if locations.waitForExistence(timeout: 4), locations.isHittable { locations.tap() }
+            }
+            XCTAssertTrue(onDevice.waitForExistence(timeout: 8))
+            onDevice.tap()
+        }
+        XCTAssertTrue(localDirectory.waitForExistence(timeout: 8))
         let open = app.buttons["Open"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         open.tap()
@@ -217,6 +232,67 @@ final class OfflineFlowUITests: XCTestCase {
         onlyPreference.tap()
         XCTAssertFalse(saved.exists)
         XCTAssertFalse(app.staticTexts["SYNTHETIC removable source"].exists)
+    }
+
+    func testLocalCommunicationGoalsCanBeEditedAndRemovedWithoutChangingPreferences() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        XCTAssertFalse(app.textFields["localCommunicationGoalValue"].exists)
+        app.buttons["enableLocalMemory"].tap()
+
+        let preference = app.textFields["preferenceValue"]
+        scrollTo(preference, in: app, upwards: true)
+        preference.tap()
+        preference.typeText("SYNTHETIC separate preference")
+        let preferenceEvidence = app.textFields["preferenceEvidence"]
+        preferenceEvidence.tap()
+        preferenceEvidence.typeText("SYNTHETIC separate source\n")
+
+        let goals = app.buttons["localCommunicationGoals"].firstMatch
+        scrollTo(goals, in: app, upwards: true)
+        goals.tap()
+        let goal = app.textFields["localCommunicationGoalValue"]
+        scrollTo(goal, in: app, upwards: true)
+        goal.tap()
+        goal.typeText("SYNTHETIC clarify my schedule")
+        let evidence = app.textFields["localCommunicationGoalEvidence"]
+        scrollTo(evidence, in: app, upwards: true)
+        evidence.tap()
+        evidence.typeText("SYNTHETIC explicit goal source")
+        let save = app.buttons["saveLocalCommunicationGoal"]
+        scrollTo(save, in: app, upwards: true)
+        save.tap()
+
+        let original = app.staticTexts["SYNTHETIC clarify my schedule"]
+        let edit = app.buttons["editLocalCommunicationGoal"]
+        scrollTo(edit, in: app, upwards: false)
+        XCTAssertTrue(original.exists)
+        edit.tap()
+        scrollTo(goal, in: app, upwards: true)
+        goal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        goal.typeText(" today")
+        let revised = try XCTUnwrap(goal.value as? String)
+        XCTAssertTrue(revised.contains("today"))
+        scrollTo(save, in: app, upwards: true)
+        save.tap()
+
+        let remove = app.buttons["removeLocalCommunicationGoal"]
+        scrollTo(remove, in: app, upwards: false)
+        XCTAssertFalse(original.exists)
+        let changed = app.staticTexts[revised]
+        XCTAssertTrue(changed.exists)
+        remove.tap()
+        let confirm = app.alerts["移除這項溝通目標？"].buttons["移除目標與依據"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertFalse(changed.exists)
+        XCTAssertFalse(app.staticTexts["SYNTHETIC explicit goal source"].exists)
+        scrollTo(app.staticTexts["SYNTHETIC separate preference"], in: app, upwards: false)
+        XCTAssertTrue(app.staticTexts["SYNTHETIC separate source"].exists)
     }
 
     func testLocalSessionKeepsUnconfirmedRepeatedLines() {

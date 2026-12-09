@@ -416,7 +416,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
     func testMigrationInitializesOnceAndRejectsFutureSchema() throws {
         try execute("PRAGMA user_version = 0")
         let store = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 1)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 2)
         _ = try store.optIn(for: scope, until: end, at: now)
         _ = try LocalPreferenceStore(url: url, key: key)
         XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
@@ -424,6 +424,161 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: key))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 77)
         XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
+    }
+
+    func testGoalMigrationAuthenticatesBeforeUpgradingAndPreservesLegacyPreferenceExport() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        _ = try store.savePreference("Synthetic v1 preference", evidenceNote: "Synthetic v1 source",
+                                     for: consent, until: end, at: now)
+        let before = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
+        let evidence = try textValue("SELECT hex(payload) FROM evidence")
+        let preference = try textValue("SELECT hex(payload) FROM preference")
+        try execute("DROP TABLE IF EXISTS communication_goal; PRAGMA user_version = 1")
+
+        XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 1)
+        XCTAssertEqual(try scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'communication_goal'"), 0)
+
+        try execute("CREATE TABLE communication_goal (synthetic_conflict INTEGER);")
+        XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: key))
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 1)
+        try execute("DROP TABLE communication_goal")
+
+        let migrated = try LocalPreferenceStore(url: url, key: key)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 2)
+        XCTAssertEqual(try textValue("SELECT hex(payload) FROM evidence"), evidence)
+        XCTAssertEqual(try textValue("SELECT hex(payload) FROM preference"), preference)
+        XCTAssertEqual(try migrated.withPreferenceExport(for: consent, clock: { now }) { $0 }, before)
+    }
+
+    func testCommunicationGoalsRemainScopedAndIndependentFromPreferenceSearchAndExport() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let other = try store.optIn(for: PreferenceScope(ownerID: scope.ownerID, conversationID: UUID()), until: end, at: now)
+        let otherOwner = try store.optIn(for: PreferenceScope(ownerID: UUID(), conversationID: scope.conversationID), until: end, at: now)
+        let pref = try store.savePreference("Synthetic preference", evidenceNote: "Synthetic preference source",
+                                           for: consent, until: end, at: now)
+        let export = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
+        let id = try store.saveCommunicationGoal("Synthetic goal", evidenceNote: "Synthetic goal source",
+                                                 for: consent, until: end, at: now)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        let initial = try XCTUnwrap(reopened.communicationGoals(for: consent, at: now).first)
+        XCTAssertEqual(initial.id, id)
+        XCTAssertEqual(initial.scope, scope)
+        XCTAssertEqual(initial.value, "Synthetic goal")
+        XCTAssertEqual(initial.source, .userDeclared)
+        XCTAssertEqual(initial.evidenceRecordedAt, now)
+        XCTAssertEqual(initial.evidenceNote, "Synthetic goal source")
+        for otherConsent in [other, otherOwner] {
+            XCTAssertTrue(try reopened.communicationGoals(for: otherConsent, at: now).isEmpty)
+            XCTAssertThrowsError(try reopened.correctCommunicationGoal(id, expectedEvidenceID: initial.evidenceID, value: "Synthetic wrong goal",
+                                                                        evidenceNote: "Synthetic wrong source",
+                                                                        for: otherConsent, at: now))
+            XCTAssertThrowsError(try reopened.deleteCommunicationGoal(id, expectedEvidenceID: initial.evidenceID,
+                                                                       for: otherConsent, at: now))
+        }
+        XCTAssertTrue(try reopened.retrievePreferences(matching: "Synthetic goal", for: consent, at: now).isEmpty)
+        XCTAssertEqual(try reopened.withPreferenceExport(for: consent, clock: { now }) { $0 }, export)
+        XCTAssertThrowsError(try reopened.correctCommunicationGoal(.init(rawValue: pref), expectedEvidenceID: initial.evidenceID,
+                                                                    value: "Synthetic wrong kind",
+                                                                    evidenceNote: "Synthetic wrong source", for: consent, at: now))
+        XCTAssertThrowsError(try reopened.correctPreference(id.rawValue, value: "Synthetic wrong kind", for: consent, at: now))
+        let later = now.addingTimeInterval(1)
+        try reopened.correctCommunicationGoal(id, expectedEvidenceID: initial.evidenceID,
+                                               value: "Synthetic revised goal", evidenceNote: "Synthetic revised source",
+                                               for: consent, at: later)
+        let edited = try XCTUnwrap(reopened.communicationGoals(for: consent, at: later).first)
+        XCTAssertEqual(edited.id, id)
+        XCTAssertEqual(edited.value, "Synthetic revised goal")
+        XCTAssertEqual(edited.evidenceNote, "Synthetic revised source")
+        XCTAssertEqual(edited.evidenceRecordedAt, later)
+        XCTAssertNotEqual(edited.evidenceID, initial.evidenceID)
+        XCTAssertEqual(edited.expiresAt, end)
+        XCTAssertTrue(try reopened.communicationGoals(for: consent, at: now).isEmpty)
+        XCTAssertThrowsError(try reopened.correctCommunicationGoal(id, expectedEvidenceID: edited.evidenceID,
+                                                                    value: "Synthetic backdated goal",
+                                                                    evidenceNote: "Synthetic backdated source", for: consent, at: now))
+        try reopened.deleteCommunicationGoal(id, expectedEvidenceID: edited.evidenceID, for: consent, at: later)
+        let openedAgain = try LocalPreferenceStore(url: url, key: key)
+        XCTAssertTrue(try openedAgain.communicationGoals(for: consent, at: later).isEmpty)
+        XCTAssertEqual(try openedAgain.preferences(for: consent, at: later).map(\.id), [pref])
+    }
+
+    func testCommunicationGoalCiphertextCannotCrossKindContactOrExpiry() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let first = try store.optIn(for: scope, until: end, at: now)
+        let second = try store.optIn(for: PreferenceScope(ownerID: scope.ownerID, conversationID: UUID()), until: end, at: now)
+        let goal = try store.saveCommunicationGoal("Synthetic goal plaintext", evidenceNote: "Synthetic rationale plaintext",
+                                                   for: first, until: end, at: now)
+        let other = try store.saveCommunicationGoal("Synthetic other goal", evidenceNote: "Synthetic other reason",
+                                                    for: second, until: end, at: now)
+        _ = try store.savePreference("Synthetic preference", evidenceNote: "Synthetic source", for: first, until: end, at: now)
+        let file = try Data(contentsOf: url)
+        XCTAssertNil(file.range(of: Data("Synthetic goal plaintext".utf8)))
+        XCTAssertNil(file.range(of: Data("Synthetic rationale plaintext".utf8)))
+
+        let firstID = goal.rawValue.uuidString
+        let secondID = other.rawValue.uuidString
+        try execute("""
+            UPDATE communication_goal SET payload = (SELECT payload FROM communication_goal WHERE id = '\(firstID)')
+            WHERE id = '\(secondID)'
+            """)
+        XCTAssertThrowsError(try store.communicationGoals(for: second, at: now))
+        try execute("UPDATE communication_goal SET expires_at = expires_at + 1 WHERE id = '\(firstID)'")
+        XCTAssertThrowsError(try store.communicationGoals(for: first, at: now))
+        try execute("""
+            UPDATE communication_goal SET expires_at = expires_at - 1, payload = (SELECT payload FROM preference)
+            WHERE id = '\(firstID)'
+            """)
+        XCTAssertThrowsError(try store.communicationGoals(for: first, at: now))
+        XCTAssertEqual(try store.preferences(for: first, at: now).map(\.value), ["Synthetic preference"])
+    }
+
+    func testStaleCommunicationGoalEditorCannotOverwriteOrDeleteNewerEvidence() throws {
+        let first = try LocalPreferenceStore(url: url, key: key)
+        let second = try LocalPreferenceStore(url: url, key: key)
+        let consent = try first.optIn(for: scope, until: end, at: now)
+        let id = try first.saveCommunicationGoal("Synthetic original goal", evidenceNote: "Synthetic original source",
+                                                 for: consent, until: end, at: now)
+        let stale = try XCTUnwrap(first.communicationGoals(for: consent, at: now).first)
+        let later = now.addingTimeInterval(1)
+        try second.correctCommunicationGoal(id, expectedEvidenceID: stale.evidenceID,
+                                             value: "Synthetic current goal", evidenceNote: "Synthetic current source",
+                                             for: consent, at: later)
+        let current = try XCTUnwrap(second.communicationGoals(for: consent, at: later).first)
+        XCTAssertNotEqual(stale.evidenceID, current.evidenceID)
+        XCTAssertThrowsError(try first.correctCommunicationGoal(stale.id, expectedEvidenceID: stale.evidenceID,
+                                                                 value: "Synthetic obsolete goal",
+                                                                 evidenceNote: "Synthetic obsolete source", for: consent, at: later)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .staleGoal)
+        }
+        XCTAssertEqual(try second.communicationGoals(for: consent, at: later).map(\.value), [current.value])
+        XCTAssertThrowsError(try first.deleteCommunicationGoal(stale.id, expectedEvidenceID: stale.evidenceID,
+                                                                for: consent, at: later)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .staleGoal)
+        }
+        XCTAssertEqual(try second.communicationGoals(for: consent, at: later).map(\.evidenceID), [current.evidenceID])
+    }
+
+    func testCommunicationGoalsRequireCurrentConsentAndPurgeOnExpiryOrRevocation() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let shortExpiry = now.addingTimeInterval(5)
+        _ = try store.saveCommunicationGoal("Synthetic expiring goal", evidenceNote: "Synthetic explicit source",
+                                             for: consent, until: shortExpiry, at: now)
+        XCTAssertTrue(try store.communicationGoals(for: consent, at: shortExpiry).isEmpty)
+        try store.purgeExpired(at: shortExpiry)
+        XCTAssertEqual(try scalar("SELECT count(*) FROM communication_goal"), 0)
+        _ = try store.saveCommunicationGoal("Synthetic retained goal", evidenceNote: "Synthetic explicit source",
+                                             for: consent, until: end, at: shortExpiry)
+        try store.revoke(consent)
+        XCTAssertEqual(try scalar("SELECT count(*) FROM communication_goal"), 0)
+        let renewed = try store.optIn(for: scope, until: end, at: shortExpiry)
+        XCTAssertThrowsError(try store.communicationGoals(for: consent, at: shortExpiry))
+        XCTAssertThrowsError(try store.saveCommunicationGoal("Synthetic unauthorized", evidenceNote: "Synthetic source",
+                                                              for: consent, until: end, at: shortExpiry))
+        XCTAssertTrue(try store.communicationGoals(for: renewed, at: shortExpiry).isEmpty)
     }
 
     func testUnversionedDatabaseWithExistingDataIsNotOverwritten() throws {
@@ -446,6 +601,16 @@ final class LocalPreferenceStoreTests: XCTestCase {
             defer { sqlite3_finalize(statement) }
             XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
             return Int(sqlite3_column_int64(statement, 0))
+        }
+    }
+
+    private func textValue(_ sql: String) throws -> String {
+        try withDatabase { db in
+            var statement: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, sql, -1, &statement, nil), SQLITE_OK)
+            defer { sqlite3_finalize(statement) }
+            XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+            return String(cString: try XCTUnwrap(sqlite3_column_text(statement, 0)))
         }
     }
 

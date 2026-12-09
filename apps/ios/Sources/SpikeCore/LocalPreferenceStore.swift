@@ -42,6 +42,25 @@ struct LocalPreferenceMatch {
     let field: Field
 }
 
+struct LocalCommunicationGoal: Identifiable {
+    struct ID: Hashable {
+        let rawValue: UUID
+    }
+
+    enum Source: String, Codable {
+        case userDeclared
+    }
+
+    let id: ID
+    let scope: PreferenceScope
+    let value: String
+    let source: Source
+    let evidenceID: UUID
+    let evidenceNote: String
+    let evidenceRecordedAt: Date
+    let expiresAt: Date
+}
+
 final class LocalPreferenceStore {
     private struct PreferenceExport: Encodable {
         let format = "replykit-preferences/v1"
@@ -49,11 +68,21 @@ final class LocalPreferenceStore {
         let preferences: [LocalPreference]
     }
 
+    private struct GoalPayload: Codable {
+        let value: String
+        let source: LocalCommunicationGoal.Source
+        let evidenceID: UUID
+        let evidenceNote: String
+        let evidenceRecordedAt: Date
+    }
+
     enum StoreError: Error, Equatable {
         case invalidInput
         case inactiveConsent
         case missingEvidence
         case missingPreference
+        case missingGoal
+        case staleGoal
         case unreadable
         case databaseFailure
         case unsupportedSchema
@@ -266,12 +295,93 @@ final class LocalPreferenceStore {
         }
     }
 
+    func saveCommunicationGoal(
+        _ value: String, evidenceNote: String, for consent: PreferenceConsent, until expiresAt: Date, at now: Date
+    ) throws -> LocalCommunicationGoal.ID {
+        try database.transaction {
+            try requireActive(consent, at: now)
+            try checkWindow(from: now, to: expiresAt, noLaterThan: consent.expiresAt)
+            let record = PreferenceRecord(id: UUID(), createdAt: now, expiresAt: expiresAt, payload: Data())
+            let payload = try sealGoal(value, evidenceNote: evidenceNote, record: record, consent: consent, at: now)
+            try database.execute(
+                "INSERT INTO communication_goal VALUES (?, ?, ?, ?, ?, ?)",
+                consent.scope.bindings + [.uuid(record.id), .date(now), .date(expiresAt), .blob(payload)]
+            )
+            return LocalCommunicationGoal.ID(rawValue: record.id)
+        }
+    }
+
+    func communicationGoals(for consent: PreferenceConsent, at now: Date) throws -> [LocalCommunicationGoal] {
+        try database.transaction {
+            try requireActive(consent, at: now)
+            return try database.collect(
+                """
+                SELECT id, created_at, expires_at, payload FROM communication_goal
+                WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
+                ORDER BY created_at, id
+                """,
+                consent.scope.bindings + [.date(now), .date(now)], limit: nil
+            ) { row in
+                let record = try PreferenceRecord(row: row, firstColumn: 0)
+                let payload = try openGoal(record, consent: consent)
+                guard payload.evidenceRecordedAt <= now else { return nil }
+                return LocalCommunicationGoal(
+                    id: .init(rawValue: record.id), scope: consent.scope, value: payload.value, source: payload.source,
+                    evidenceID: payload.evidenceID, evidenceNote: payload.evidenceNote,
+                    evidenceRecordedAt: payload.evidenceRecordedAt, expiresAt: record.expiresAt
+                )
+            }
+        }
+    }
+
+    func correctCommunicationGoal(
+        _ id: LocalCommunicationGoal.ID, expectedEvidenceID: UUID, value: String, evidenceNote: String,
+        for consent: PreferenceConsent, at now: Date
+    ) throws {
+        try database.transaction {
+            let record = try confirmedGoal(id, expectedEvidenceID: expectedEvidenceID, for: consent, at: now)
+            let payload = try sealGoal(value, evidenceNote: evidenceNote, record: record, consent: consent, at: now)
+            try database.execute(
+                "UPDATE communication_goal SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
+                [.blob(payload)] + consent.scope.bindings + [.uuid(id.rawValue)]
+            )
+        }
+    }
+
+    func deleteCommunicationGoal(
+        _ id: LocalCommunicationGoal.ID, expectedEvidenceID: UUID, for consent: PreferenceConsent, at now: Date
+    ) throws {
+        try database.transaction {
+            _ = try confirmedGoal(id, expectedEvidenceID: expectedEvidenceID, for: consent, at: now)
+            try database.execute(
+                "DELETE FROM communication_goal WHERE owner = ? AND conversation = ? AND id = ?",
+                consent.scope.bindings + [.uuid(id.rawValue)]
+            )
+        }
+    }
+
+    private func confirmedGoal(
+        _ id: LocalCommunicationGoal.ID, expectedEvidenceID: UUID, for consent: PreferenceConsent, at now: Date
+    ) throws -> PreferenceRecord {
+        try requireActive(consent, at: now)
+        let record = try database.query(
+            "SELECT id, created_at, expires_at, payload FROM communication_goal WHERE owner = ? AND conversation = ? AND id = ?",
+            consent.scope.bindings + [.uuid(id.rawValue)]
+        ) { try PreferenceRecord(row: $0, firstColumn: 0) }.first
+        guard let record, record.isCurrent(at: now) else { throw StoreError.missingGoal }
+        let payload = try openGoal(record, consent: consent)
+        guard payload.evidenceRecordedAt <= now else { throw StoreError.missingGoal }
+        guard payload.evidenceID == expectedEvidenceID else { throw StoreError.staleGoal }
+        return record
+    }
+
     func purgeExpired(at now: Date) throws {
         guard now.timeIntervalSinceReferenceDate.isFinite else { throw StoreError.invalidInput }
         try database.transaction {
             try database.execute("DELETE FROM memory_consent WHERE expires_at <= ?", [.date(now)])
             try database.execute("DELETE FROM evidence WHERE expires_at <= ?", [.date(now)])
             try database.execute("DELETE FROM preference WHERE expires_at <= ?", [.date(now)])
+            try database.execute("DELETE FROM communication_goal WHERE expires_at <= ?", [.date(now)])
         }
     }
 
@@ -383,12 +493,37 @@ final class LocalPreferenceStore {
     }
 
     private func binding(_ record: PreferenceRecord, for consent: PreferenceConsent, evidenceID: UUID? = nil) -> Data {
+        recordBinding(record, for: consent, domain: evidenceID == nil ? "evidence-v1" : "preference-v1", evidenceID: evidenceID)
+    }
+
+    private func recordBinding(
+        _ record: PreferenceRecord, for consent: PreferenceConsent, domain: String, evidenceID: UUID? = nil
+    ) -> Data {
         Data([
-            evidenceID == nil ? "evidence-v1" : "preference-v1",
+            domain,
             consent.scope.ownerID.uuidString, consent.scope.conversationID.uuidString, consent.revision.uuidString,
             record.id.uuidString, record.createdAt.authenticationValue, record.expiresAt.authenticationValue,
             evidenceID?.uuidString ?? ""
         ].joined(separator: "\n").utf8)
+    }
+
+    private func sealGoal(
+        _ value: String, evidenceNote: String, record: PreferenceRecord, consent: PreferenceConsent, at now: Date
+    ) throws -> Data {
+        _ = try textBytes(value)
+        _ = try textBytes(evidenceNote)
+        let payload = GoalPayload(value: value, source: .userDeclared, evidenceID: UUID(), evidenceNote: evidenceNote, evidenceRecordedAt: now)
+        let data = try JSONEncoder().encode(payload)
+        guard data.count <= 8_192 else { throw StoreError.invalidInput }
+        return try seal(data, using: recordBinding(record, for: consent, domain: "communication-goal-v1"))
+    }
+
+    private func openGoal(_ record: PreferenceRecord, consent: PreferenceConsent) throws -> GoalPayload {
+        let data = try open(record.payload, using: recordBinding(record, for: consent, domain: "communication-goal-v1"))
+        guard let payload = try? JSONDecoder().decode(GoalPayload.self, from: data),
+              record.createdAt <= payload.evidenceRecordedAt, payload.evidenceRecordedAt < record.expiresAt
+        else { throw StoreError.unreadable }
+        return payload
     }
 
     private func seal(_ bytes: Data, using context: Data) throws -> Data {
@@ -423,14 +558,17 @@ final class LocalPreferenceStore {
             guard tables.isEmpty else { throw StoreError.unsupportedSchema }
             try database.exec(Self.schema)
             try database.execute("INSERT INTO store_key VALUES (1, ?)", [.blob(try seal(Data(), using: keyProof))])
-            try database.exec("PRAGMA user_version = 1")
-        case 1:
+        case 1, 2:
             guard let payload = try database.query("SELECT payload FROM store_key WHERE id = 1", row: {
                 try $0.blob(at: 0)
             }).first,
                   try open(payload, using: keyProof).isEmpty else { throw StoreError.unreadable }
         default:
             throw StoreError.unsupportedSchema
+        }
+        if version != 2 {
+            try database.exec(Self.goalSchema)
+            try database.exec("PRAGMA user_version = 2")
         }
     }
 
@@ -456,6 +594,15 @@ final class LocalPreferenceStore {
             FOREIGN KEY (owner, conversation, evidence_id) REFERENCES evidence ON DELETE CASCADE
         ) WITHOUT ROWID;
         CREATE INDEX preference_evidence ON preference (owner, conversation, evidence_id);
+        """
+
+    private static let goalSchema = """
+        CREATE TABLE communication_goal (
+            owner TEXT NOT NULL, conversation TEXT NOT NULL, id TEXT NOT NULL,
+            created_at REAL NOT NULL, expires_at REAL NOT NULL CHECK (expires_at > created_at), payload BLOB NOT NULL,
+            PRIMARY KEY (owner, conversation, id),
+            FOREIGN KEY (owner, conversation) REFERENCES memory_consent ON DELETE CASCADE
+        ) WITHOUT ROWID;
         """
 }
 
