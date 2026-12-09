@@ -9,6 +9,7 @@
 - U05: done. The scoped offline runtime passed independent review and verification. See [U05 evidence](evidence/U05.md).
 - U06: done. The authenticated loopback gateway and synthetic AnyJev mapping passed independent verification. See [U06 evidence](evidence/U06.md).
 - U07: done. The declarative built-in registry passed independent synthetic verification. All shipped candidates remain unapproved. See [U07 evidence](evidence/U07.md).
-- U08–U13 depend on later verification. Direct screen capture, live providers, account-level retention, AI evaluation and release were not verified.
+- U08: blocked on the signed iPhone UI replay and local Reply timing. The integrated candidate passed independent review, offline tests and loopback HTTP. Debug build 8 is installed on the iPhone. See [U08 evidence](evidence/U08.md).
+- U09–U13 await their dependencies. Direct screen capture, live providers, account-level retention, AI evaluation and release were not verified.
 - The local iOS 26.5 spike uses explicit manual import. iOS 27 ScreenCaptureKit and ReplayKit need separate hardware evidence. See [ADR-002](docs/adr/ADR-002-manual-context-spike.md).
 - `units/state.json` records Unit state. Local benchmark smoke timings do not establish release thresholds or model performance.
