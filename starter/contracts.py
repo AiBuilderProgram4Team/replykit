@@ -18,6 +18,7 @@ CONTRACTS = Path(__file__).resolve().parents[1] / "specs" / "contracts"
 BASE_URI = "https://contracts.invalid/specs/"
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 REQUIRED_SCHEMAS = {
+    "context-coverage.schema.json",
     "context.schema.json",
     "decision-result.schema.json",
     "decision.schema.json",

@@ -117,12 +117,306 @@
     "file": "units/U13.md"
   },
   {
-    "id": "U14",
+    "id": "I01",
     "title": "Synthetic model Reply integration",
     "depends_on": [
       "U06",
       "U08"
     ],
+    "file": "units/I01.md"
+  },
+  {
+    "id": "I02",
+    "title": "ReplyKit iOS workspace",
+    "depends_on": [
+      "U08",
+      "U09",
+      "U10",
+      "I01"
+    ],
+    "file": "units/I02.md"
+  },
+  {
+    "id": "U14",
+    "title": "Advanced Context Engine",
+    "depends_on": [
+      "U03",
+      "U08"
+    ],
     "file": "units/U14.md"
+  },
+  {
+    "id": "U15",
+    "title": "Advanced Memory Architecture",
+    "depends_on": [
+      "U09"
+    ],
+    "file": "units/U15.md"
+  },
+  {
+    "id": "U16",
+    "title": "Advanced Relationship Model",
+    "depends_on": [
+      "U15",
+      "U10"
+    ],
+    "file": "units/U16.md"
+  },
+  {
+    "id": "U17",
+    "title": "Advanced Outcome Evaluation",
+    "depends_on": [
+      "U14",
+      "U16"
+    ],
+    "file": "units/U17.md"
+  },
+  {
+    "id": "U18",
+    "title": "Decision Model Gateway",
+    "depends_on": [
+      "U06"
+    ],
+    "file": "units/U18.md"
+  },
+  {
+    "id": "U19",
+    "title": "Advanced Communication Harness",
+    "depends_on": [
+      "U14",
+      "U17",
+      "U18"
+    ],
+    "file": "units/U19.md"
+  },
+  {
+    "id": "U20",
+    "title": "Complete Evolution Harness",
+    "depends_on": [
+      "U11",
+      "U17",
+      "U19"
+    ],
+    "file": "units/U20.md"
+  },
+  {
+    "id": "U21",
+    "title": "Agent Profiles",
+    "depends_on": [
+      "U19",
+      "U20"
+    ],
+    "file": "units/U21.md"
+  },
+  {
+    "id": "U22",
+    "title": "Communication Skill Standard",
+    "depends_on": [
+      "U07"
+    ],
+    "file": "units/U22.md"
+  },
+  {
+    "id": "U23",
+    "title": "Skill Import, Fork & Sharing",
+    "depends_on": [
+      "U22"
+    ],
+    "file": "units/U23.md"
+  },
+  {
+    "id": "U24",
+    "title": "Skills Marketplace",
+    "depends_on": [
+      "U23",
+      "U20"
+    ],
+    "file": "units/U24.md"
+  },
+  {
+    "id": "U25",
+    "title": "Advanced Keyboard UX",
+    "depends_on": [
+      "U19"
+    ],
+    "file": "units/U25.md"
+  },
+  {
+    "id": "U26",
+    "title": "Main App",
+    "depends_on": [
+      "I02",
+      "U15",
+      "U21",
+      "U23",
+      "U25"
+    ],
+    "file": "units/U26.md"
+  },
+  {
+    "id": "U27",
+    "title": "Onboarding & Accessibility",
+    "depends_on": [
+      "U25",
+      "U26"
+    ],
+    "file": "units/U27.md"
+  },
+  {
+    "id": "U28",
+    "title": "Android App & Keyboard",
+    "depends_on": [
+      "U25",
+      "U27"
+    ],
+    "file": "units/U28.md"
+  },
+  {
+    "id": "U29",
+    "title": "macOS Floating Assistant",
+    "depends_on": [
+      "U14",
+      "U19"
+    ],
+    "file": "units/U29.md"
+  },
+  {
+    "id": "U30",
+    "title": "Windows Floating Assistant",
+    "depends_on": [
+      "U29"
+    ],
+    "file": "units/U30.md"
+  },
+  {
+    "id": "U31",
+    "title": "Live Context Mode",
+    "depends_on": [
+      "U14",
+      "U25"
+    ],
+    "file": "units/U31.md"
+  },
+  {
+    "id": "U32",
+    "title": "Managed Runtime",
+    "depends_on": [
+      "U18",
+      "U19"
+    ],
+    "file": "units/U32.md"
+  },
+  {
+    "id": "U33",
+    "title": "BYOK",
+    "depends_on": [
+      "U18"
+    ],
+    "file": "units/U33.md"
+  },
+  {
+    "id": "U34",
+    "title": "Self-hosted Runtime",
+    "depends_on": [
+      "U18",
+      "U19"
+    ],
+    "file": "units/U34.md"
+  },
+  {
+    "id": "U35",
+    "title": "On-device Models",
+    "depends_on": [
+      "U18"
+    ],
+    "file": "units/U35.md"
+  },
+  {
+    "id": "U36",
+    "title": "Secure Cross-device Sync",
+    "depends_on": [
+      "U15",
+      "U21"
+    ],
+    "file": "units/U36.md"
+  },
+  {
+    "id": "U37",
+    "title": "Security Hardening",
+    "depends_on": [
+      "U22",
+      "U32"
+    ],
+    "file": "units/U37.md"
+  },
+  {
+    "id": "U38",
+    "title": "Comprehensive Evaluation Harness",
+    "depends_on": [
+      "U16",
+      "U17",
+      "U19",
+      "U20",
+      "U23"
+    ],
+    "file": "units/U38.md"
+  },
+  {
+    "id": "U39",
+    "title": "Performance & Cost Optimization",
+    "depends_on": [
+      "U31",
+      "U32",
+      "U38"
+    ],
+    "file": "units/U39.md"
+  },
+  {
+    "id": "U40",
+    "title": "Observability & Operations",
+    "depends_on": [
+      "U32",
+      "U37"
+    ],
+    "file": "units/U40.md"
+  },
+  {
+    "id": "U41",
+    "title": "Account, Subscription & Billing",
+    "depends_on": [
+      "U32",
+      "U40"
+    ],
+    "file": "units/U41.md"
+  },
+  {
+    "id": "U42",
+    "title": "Compliance & Distribution",
+    "depends_on": [
+      "U24",
+      "U27",
+      "U28",
+      "U29",
+      "U30",
+      "U33",
+      "U36",
+      "U37",
+      "U41"
+    ],
+    "file": "units/U42.md"
+  },
+  {
+    "id": "U43",
+    "title": "Full Product Release Gate",
+    "depends_on": [
+      "U13",
+      "U34",
+      "U35",
+      "U39",
+      "U40",
+      "U42",
+      "U38"
+    ],
+    "file": "units/U43.md"
   }
 ]

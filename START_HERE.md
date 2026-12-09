@@ -1,7 +1,9 @@
 # Codex 開工入口
 
 ## 1. 啟動
-`./dev doctor`、`./dev test`。讀 `STATUS.md`、`units/index.json`、當前 Unit。先做 U00，不要先生成整個 App。
+`./dev doctor`、`./dev test`。先讀 [目前狀態](STATUS.md)、[PRD](docs/prd.md) 和 [架構](docs/architecture.md)。新環境先完成 U00。U00 驗收後可用 `./dev verify offline` 一起檢查 pstack 完整性和離線測試，再跑 `./dev next`。
+
+`./dev status` 會列出進度和缺少的依賴，`./dev next --all` 會列出所有可開工單元。兩個命令都支援 `--json`。開始後在 `units/state.json` 記為 `IN_PROGRESS`，整合驗證交由獨立 reviewer 和 verifier。驗收後才記為 `DONE`。等待外部資源的工作記為 `BLOCKED` 並附原因。最後把可重現命令、結果與待辦寫進 Unit 的 evidence。
 
 ## 2. 真正使用 pstack（必須）
 - `./dev pstack prepare`：clone mirror 到 `.bootstrap/pstack`，顯示 commit；此目錄不是 Codex skills 路徑。
@@ -25,3 +27,5 @@ Read START_HERE.md and run ./dev next. Execute one ready Unit at a time using ps
 
 ## 3. 每個 Unit
 讀相關契約、BDD、ADR；提出最小方案；先寫會失敗的行為測試，再實作、重構、執行驗證；由獨立 reviewer 審查；提交 evidence 與更新狀態。若需改契約，先提出 ADR 與消費方相容性測試。iOS 開發先用 Simulator 跑合成資料流程，依 [驗證準則](engineering/verification.md) 集中執行必要的真機測試。分別記錄 Simulator 和真機結果，缺少必要真機證據時保留對應關卡的阻礙。
+
+U13 是 MVP 里程碑。依賴已滿足的 U14–U43 可在 MVP 發版等待期間繼續開發。正式對外驗收依 U43。

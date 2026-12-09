@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["conversation_id", "session_id", "version", "history_complete", "source_mode", "observations", "gaps"],
+  "properties": {
+    "conversation_id": {"type": "string", "minLength": 1},
+    "session_id": {"type": "string", "minLength": 1},
+    "version": {"type": "integer", "minimum": 0},
+    "history_complete": {"const": false},
+    "source_mode": {"enum": ["manual_import", "snapshot", "session", "live"]},
+    "observations": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["message_id", "source_ref", "certainty"],
+        "properties": {
+          "message_id": {"type": "string", "minLength": 1},
+          "source_ref": {"type": "string", "minLength": 1},
+          "certainty": {"enum": ["confirmed", "unconfirmed", "ocr_uncertain"]}
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 201,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["location", "reason"],
+        "properties": {
+          "location": {"enum": ["before_selection", "after_selection", "between_messages", "unknown"]},
+          "reason": {"enum": ["outside_selection", "missing_frames", "uncertain_alignment", "unobserved"]},
+          "after_message_id": {"type": "string", "minLength": 1},
+          "before_message_id": {"type": "string", "minLength": 1}
+        },
+        "if": {"properties": {"location": {"const": "between_messages"}}},
+        "then": {"required": ["after_message_id", "before_message_id"]},
+        "else": {"not": {"anyOf": [{"required": ["after_message_id"]}, {"required": ["before_message_id"]}]}}
+      }
+    }
+  }
+}

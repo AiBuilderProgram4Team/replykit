@@ -1,0 +1,171 @@
+@FR-FULL-014 @FR-FULL-015 @FR-FULL-016 @FR-FULL-017 @FR-FULL-018 @FR-FULL-019 @FR-FULL-020 @FR-FULL-021 @FR-FULL-022 @FR-FULL-023 @FR-FULL-024
+Feature: Verified context, learning, decision routing, and skills
+
+  @FR-FULL-014
+  Scenario: Repeated text from different times survives the merge
+    Given two authorized frames from one confirmed room that show identical text at different times
+    When the context engine collects a new frame in the same session
+    Then both observations remain traceable to their distinct sources
+    And uncertain overlaps remain separate
+    And neither frame is treated as proof of a complete history
+
+  @FR-FULL-014
+  Scenario: A room change cannot append to the previous room
+    Given an authorized capture session with context for one room
+    When a frame appears from a room that has not been confirmed
+    Then the frame does not join the earlier room
+    And a sender without evidence remains Unknown
+    And uncertain OCR and gaps remain visible as uncertainty
+
+  @FR-FULL-014
+  Scenario: Revocation stops collection and invalidates cached context
+    Given a capture session with temporary frames and a pending OCR result
+    When the user withdraws capture consent
+    Then collection stops
+    And late OCR results cannot publish
+    And session caches are cleared under the retention policy
+
+  @FR-FULL-015
+  Scenario: Retrieval is scoped and cites stored evidence
+    Given same-name contacts with different consent and evidence
+    When the authorized contact requests personal memory for a context
+    Then retrieved rows cite sources from that contact and context
+    And no unconsented record, assumption or other contact is returned as fact
+
+  @FR-FULL-015
+  Scenario: Forgetting evidence invalidates retrieval and export
+    Given a preference derived from a locally indexed observation
+    When that evidence is deleted or corrected
+    Then dependent knowledge is rechecked
+    And deleted material is absent from retrieval, exports and the search index after reopening
+
+  @FR-FULL-016
+  Scenario: One observation cannot classify a new contact
+    Given a new contact with one authorized response
+    When relationship evidence is summarized
+    Then the contact stays in cold start
+    And the response is shown as an observation with its context
+    And no personality or relationship score is produced
+
+  @FR-FULL-016
+  Scenario: Counterevidence changes only the supported context
+    Given a contextual strategy preference tied to multiple observations
+    When authorized counterevidence arrives in that context
+    Then confidence in that preference may fall
+    And the user can inspect its contributing and contrary evidence
+    And other contexts are not silently rewritten
+
+  @FR-FULL-017
+  Scenario: Accepting a suggestion does not establish an outcome
+    Given an accepted suggestion with no independently observed send
+    When feedback is evaluated
+    Then the outcome remains Unknown
+    And it cannot update preference or relationship knowledge
+
+  @FR-FULL-017
+  Scenario: Delayed feedback stays bound to an observed send
+    Given an observed send with a scoped intent and candidate record
+    When authorized feedback arrives that matches the same contact and interaction
+    Then review cites the actual feedback and original intent
+    And new knowledge requires verified evidence and scope
+    But missing or ambiguous feedback leaves the outcome Unknown
+
+  @FR-FULL-018
+  Scenario: Missing operation support cannot cause silent provider fallback
+    Given a provider verified for Choice but without verified Noul or batch support
+    When the runtime requests Noul or a batch of decisions
+    Then the operation returns an explicit unsupported or abstain result
+    And no unapproved provider receives the request
+
+  @FR-FULL-018
+  Scenario: Malformed, late or ambiguous decisions fail closed
+    Given a decision request with pinned option identities, a deadline and a budget
+    When a provider returns mismatched options, misses the deadline or cannot be verified
+    Then the runtime does not publish that decision
+    And escalation happens only within an independently authorized fallback policy
+
+  @FR-FULL-019
+  Scenario: A deterministic route satisfies a simple request
+    Given a task covered by deterministic rules and complete authorized context
+    When the runtime selects a route
+    Then the task runs without starting a multi-step agent loop
+    And the selected route and stop reason can be verified
+
+  @FR-FULL-019
+  Scenario: A late or invalid result cannot be applied
+    Given a streaming or cached result for one revision and intent
+    When the user cancels, the context expires or validation rejects the payload
+    Then no stale candidate can be displayed as current or applied
+    And execution stops within the configured limits
+
+  @FR-FULL-020
+  Scenario: A candidate cannot define the test it must pass
+    Given an active champion and a candidate that changes its core or frozen evaluation
+    When independent review checks the candidate
+    Then the candidate is rejected
+    And the champion stays active
+
+  @FR-FULL-020
+  Scenario: Activation and rollback preserve traceable approved versions
+    Given several proposed strategies tied to the same approved parent
+    When one candidate clears frozen quality and safety checks and receives approval
+    Then only the approved version can activate
+    And runtime can keep serving an authorized snapshot during evolution
+    And monitoring can restore a previously approved version without widening permissions
+
+  @FR-FULL-021
+  Scenario: A profile narrows policy but never grants permissions
+    Given a profile that requests an unavailable provider or broader privacy permissions
+    When a user imports or activates the profile
+    Then the unauthorized settings cannot take effect
+    And authorized profiles still run on the same runtime
+
+  @FR-FULL-021
+  Scenario: A shareable profile excludes private memory and supports rollback
+    Given a personal profile with an authorized local overlay and pinned skill versions
+    When the user exports a shareable copy or restores a prior profile version
+    Then the export contains no private memory
+    And the restored version is validated against current permission and dependency state
+
+  @FR-FULL-022
+  Scenario: Packages are verified before loading offline
+    Given a declarative skill package with pinned dependencies and integrity data
+    When validation runs without network access
+    Then only a compatible package with matching hashes may load
+    And unsupported fields and packages with changed files are rejected
+
+  @FR-FULL-022
+  Scenario: Skill capability increases need renewed authorization
+    Given an approved skill version
+    When a candidate adds a declared capability or includes executable instructions
+    Then capability increases wait for renewed approval
+    And executable behavior cannot load
+
+  @FR-FULL-023
+  Scenario: Forking preserves source revision and isolates edits
+    Given an imported skill with pinned source, version and license
+    When the user forks it and edits the fork
+    Then the imported version remains intact
+    And the fork retains provenance, compatible dependencies and a rollback path
+
+  @FR-FULL-023
+  Scenario: Sharing and updates fail closed on private data or added permission
+    Given a proposed export with private memory or a skill update with broader permissions
+    When the export or update is validated
+    Then no private material is shared
+    And the previously installed version stays active until required approval and validation succeed
+
+  @FR-FULL-024
+  Scenario: A registry entry provides evidence before installation
+    Given a controlled registry with versions and evaluation reports
+    When a user selects a compatible skill by context, capability or publisher
+    Then the listing exposes version, permission, limitation, provenance, license and reproducible evidence
+    And installation still requires valid package integrity
+
+  @FR-FULL-024
+  Scenario: Revocation removes a skill from eligible installation and execution
+    Given an installed skill that a moderated registry withdraws
+    When installation or new execution is requested
+    Then the revoked version is denied
+    And provenance and authorized rollback evidence remain reviewable
+    And unrestricted publishing remains gated on verified moderation and revocation

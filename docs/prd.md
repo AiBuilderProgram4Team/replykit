@@ -3,6 +3,8 @@
 ## 目標與價值
 面向日常聊天者、學生、職場及重視溝通品質的使用者。不是替使用者操控關係，而是降低思考負擔、讓意圖與表達一致、理解不同策略，保留本人決策。差異化假設：語意化脈絡取得 + Intent/Strategy/Style 分離 + 特定關係的事後觀察 + 可測試、可回滾的 skills。競品 ReplySense/SLIDD/Subtext 已各自具備畫面理解、回覆生成、風險分析；Beeper 整合私人通訊但依賴平台限制。以實測而非行銷主張驗證差異。
 
+ReplyKit 的完整產品是以溝通意圖為核心的 Personal Communication Agent。iOS 與 Android 鍵盤、macOS 與 Windows 浮動助理、Main App 和未來第三方介面共用 Agent 行為與評估規格。使用者能比較回覆策略與取捨，在送出前檢查草稿，在確認實際發送及後續反應後回顧溝通目的。經授權的 Evidence 可改善聯絡人層級偏好、Profiles 和 Skills，並讓使用者查來源、修正、拒絕或回滾。
+
 ## User stories 與核心需求
 | ID | 使用者故事及驗收摘要 | 階段 |
 |---|---|---|
@@ -20,15 +22,27 @@
 | FR-SKL-001 | 技能以版本執行；個人偏好與核心 skill 分離；候選 patch 通過凍結測試及審核才啟用 | P2 |
 | FR-MDL-001 | 可替換生成/決策模型；以明確契約、成本、延遲、授權及品質比較 | P1/P2 |
 | FR-APP-001 | 管理 Agent、People、Skills、Settings；展示學習來源、刪除及回滾 | P2/P3 |
+| FR-APP-002 | 在 iOS 工作台貼入對話、比較建議、選擇並複製，也能找到使用指南 | iOS 增量 |
 | FR-SKL-002 | 社群 declarative skill 匯入、fork、版本/權限檢查；不分享私人資料 | P3 |
 
 ## UX
-首次啟動：用途與隱私 → 基本鍵盤設定 → 選用 Full Access/擷取 → 合成對話教學。預設 Assistive：按需分析，不默認記憶。鍵盤 Quick actions：回覆、解析、評估；進階 Agent 自訂意圖/技能；回覆候選顯示策略標籤及一句解釋、點擊回填（需驗證）。長按詳情可展開多維評估。無權限、離線、過期、模型錯誤均提供清楚的安全降級。Main App 四頁：Agent（偏好與候選學習）、People（事實/觀察/假設/證據）、Skills（版本、權限、回滾）、Settings（capture、provider、retention、consent、export/delete）。不做關係健康分數或回覆率排行榜。
+首次啟動：用途與隱私 → 基本鍵盤設定 → 選用 Full Access/擷取 → 合成對話教學。預設 Assistive：按需分析，記憶需明確開啟。鍵盤 Quick actions 包含回覆、解析及評估。進階 Agent 可自訂意圖和技能；回覆候選附策略與解釋，只有已驗證收件與草稿時才可確認回填，其他情況使用明確複製。長按詳情可展開多維評估。權限不足、離線、過期或模型錯誤時提供清楚的安全降級。關係觀察以情境、範圍和來源呈現。
 
-Context 模式：Snapshot=單次；Session=短期授權滑動；Memory=獨立的保存/檢索 opt-in；Live=未來，需重新驗證 OS 與審核。Assistance 模式：Quick Reply、Understand、Firewall、Coach、Custom。Agent profile：Authentic/Balanced/Growth 及情境技能組合（預設 Balanced）。權限不隨 profile 自動擴張。
+Context 可透過 Manual Import、Snapshot、短期 Session 或平台允許的 Live 取得。Memory 和 Learning 各自獨立授權。Assistance 包含 Quick Reply、Understand、Firewall、Coach 與 Custom；使用者保留原稿、不回覆及暫時結束對話的選擇。Agent Profile 共用同一套 Runtime，組合 Authentic、Balanced、Growth 策略和情境技能；權限不隨 Profile 擴張。Main App 將個人化、People、Skills、Evolution 和 Privacy 放在各自任務的入口，讓候選學習、分享與撤銷可查閱。
 
 ## 範圍
 P0 spike/開發環境；P1 合成資料 + 真機最小流程；P2 差異化 MVP：Session、偏好、關係事後學習、受控技能更新與模型比較；P3 公開 beta 需合規/安全審核，第三方技能、profiles、BYOK/self-host；P4 Android/desktop、Live、marketplace、on-device decision。無自動發送、無非官方聊天協議、無持續隱性監聽、無心理診斷、無付費系統在 MVP。
+
+U00–U13 保留 MVP 交付基準。完整產品依下列能力階段驗收。單元依賴和準備狀態由 [工作單元索引](../units/index.json) 與 `./dev status` 提供，需求對應契約與 BDD 的入口是 [追蹤表](../specs/traceability.json)。
+
+| 階段 | 單元 | 可驗收的產品能力 |
+|---|---|---|
+| 核心助理 | U14–U21 | 有範圍和來源的脈絡、可撤銷本機記憶、關係與事後評估、Decision Model、分層 Runtime、受控演化及可組合 Profile |
+| 技能生態 | U22–U24 | 宣告式封裝、權限比較、匯入與 Fork、版本與來源、檢索、審核及撤銷 |
+| 完整 App | U25–U27 | 日常鍵盤、My Agent／People／Skills／Evolution／Privacy、雙語引導與輔助使用 |
+| 原生平台 | U28–U31 | Android、macOS、Windows 及各自可支援的顯式 Live；不支援時保留 Manual Import、Snapshot 或 Session |
+| 模型與部署 | U32–U36 | Managed、BYOK、自架、裝置端模型及選用式同步，沿用同一安全契約 |
+| 正式交付 | U37–U43 | 安全、全面 AI 評估、效能、監控與復原、商業流程、合規及整體發布驗收 |
 
 ## 成效衡量
 任務完成時間、修改距離（只限觀察得到且授權）、使用者主觀意圖符合度、解釋有用程度、盲測偏好、保留/刪除理解、模型成本及延遲。對方回覆速度/長度/回覆率不是 reward；實際反應是有偏的觀察，不是因果效果。基準比較：一般 LLM 手動貼上、LLM+skills、決策模型、adaptive。採集真人資料前明確授權與合法依據；優先合成資料。

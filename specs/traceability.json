@@ -55,6 +55,10 @@
     "unit": "U09",
     "feature": "specs/features/learning.feature"
   },
+  "FR-APP-002": {
+    "unit": "I02",
+    "feature": "specs/features/workspace.feature"
+  },
   "FR-SKL-002": {
     "unit": "P3",
     "feature": "specs/features/security.feature"
@@ -110,5 +114,125 @@
   "SEC-013": {
     "unit": "U04",
     "feature": "specs/features/keyboard.feature"
+  },
+  "FR-FULL-014": {
+    "unit": "U14",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-015": {
+    "unit": "U15",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-016": {
+    "unit": "U16",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-017": {
+    "unit": "U17",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-018": {
+    "unit": "U18",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-019": {
+    "unit": "U19",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-020": {
+    "unit": "U20",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-021": {
+    "unit": "U21",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-022": {
+    "unit": "U22",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-023": {
+    "unit": "U23",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-024": {
+    "unit": "U24",
+    "feature": "specs/features/full_context_learning.feature"
+  },
+  "FR-FULL-025": {
+    "unit": "U25",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-026": {
+    "unit": "U26",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-027": {
+    "unit": "U27",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-028": {
+    "unit": "U28",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-029": {
+    "unit": "U29",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-030": {
+    "unit": "U30",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-031": {
+    "unit": "U31",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-032": {
+    "unit": "U32",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-033": {
+    "unit": "U33",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-034": {
+    "unit": "U34",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-035": {
+    "unit": "U35",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-036": {
+    "unit": "U36",
+    "feature": "specs/features/full_interfaces_runtime.feature"
+  },
+  "FR-FULL-037": {
+    "unit": "U37",
+    "feature": "specs/features/full_production.feature"
+  },
+  "FR-FULL-038": {
+    "unit": "U38",
+    "feature": "specs/features/full_production.feature"
+  },
+  "FR-FULL-039": {
+    "unit": "U39",
+    "feature": "specs/features/full_production.feature"
+  },
+  "FR-FULL-040": {
+    "unit": "U40",
+    "feature": "specs/features/full_production.feature"
+  },
+  "FR-FULL-041": {
+    "unit": "U41",
+    "feature": "specs/features/full_production.feature"
+  },
+  "FR-FULL-042": {
+    "unit": "U42",
+    "feature": "specs/features/full_production.feature"
+  },
+  "FR-FULL-043": {
+    "unit": "U43",
+    "feature": "specs/features/full_production.feature"
   }
 }

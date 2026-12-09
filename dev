@@ -14,6 +14,7 @@ CLONE = ROOT / '.bootstrap/pstack'
 SKILLS = ROOT / '.agents/skills'
 LOCK = ROOT / 'engineering/dependency-lock/pstack.json'
 LICENSE = ROOT / 'engineering/dependency-lock/pstack.LICENSE'
+UNIT_STATES = {'NOT_STARTED', 'IN_PROGRESS', 'IN_REVIEW', 'BLOCKED', 'VERIFIED', 'DONE'}
 
 
 def run(*args, cwd=ROOT):
@@ -73,7 +74,7 @@ def install(sha):
     print('Restart Codex; run actual skill invocation smoke test and record U00 evidence.')
 
 
-def verify():
+def verify(*, quiet=False):
     if not LOCK.is_file():
         raise ValueError('pstack not installed and locked; U00 blocked')
     lock = json.loads(LOCK.read_text())
@@ -84,19 +85,83 @@ def verify():
     for name, expected in lock['skills'].items():
         if not (SKILLS / name).is_dir() or tree(SKILLS / name) != expected:
             raise ValueError(f'Skill integrity mismatch: {name}')
-    print(f"pstack integrity verified: {lock['commit']} ({len(lock['skills'])} skills). Runtime smoke still required.")
+    if not quiet:
+        print(f"pstack integrity verified: {lock['commit']} ({len(lock['skills'])} skills).")
 
 
-def next_unit():
+def plan_units(units, state):
+    indexed = {unit['id'] for unit in units}
+    if len(indexed) != len(units) or set(state) != indexed:
+        raise ValueError('State must contain exactly the indexed units, with unique IDs')
+    inventory = []
+    completed = set()
+    seen = set()
+    for unit in units:
+        unit_id = unit['id']
+        dependencies = unit['depends_on']
+        if not set(dependencies) <= seen:
+            raise ValueError(f'{unit_id} has an unknown or out-of-order dependency')
+        entry = state[unit_id]
+        progress = entry.get('state') if isinstance(entry, dict) else None
+        if progress not in UNIT_STATES:
+            raise ValueError(f'{unit_id} has an invalid state')
+        reason = entry.get('reason')
+        if progress == 'BLOCKED' and (not isinstance(reason, str) or not reason.strip()):
+            raise ValueError(f'{unit_id} needs a blocker reason')
+        waiting = [dependency for dependency in dependencies if dependency not in completed]
+        if progress == 'DONE' and waiting:
+            raise ValueError(f'{unit_id} is done with incomplete dependencies: {", ".join(waiting)}')
+        if progress == 'NOT_STARTED' and not waiting:
+            progress = 'READY'
+        if progress == 'DONE':
+            completed.add(unit_id)
+        inventory.append({**unit, 'state': progress, 'reason': reason, 'waiting_for': waiting})
+        seen.add(unit_id)
+    return inventory
+
+
+def load_units():
     units = json.loads((ROOT / 'units/index.json').read_text())
     state = json.loads((ROOT / 'units/state.json').read_text())
-    if state['U00'] == 'done':
-        verify()
-    for unit in units:
-        if state[unit['id']] == 'pending' and all(state[d] == 'done' for d in unit['depends_on']):
+    return plan_units(units, state)
+
+
+def next_unit(args):
+    if len(args) != len(set(args)) or not set(args) <= {'--all', '--json'}:
+        raise ValueError('Usage: ./dev next [--all] [--json]')
+    inventory = load_units()
+    json_output = '--json' in args
+    if inventory[0]['id'] == 'U00' and inventory[0]['state'] == 'DONE':
+        verify(quiet=json_output)
+    ready = [unit for unit in inventory if unit['state'] == 'READY']
+    if '--all' not in args:
+        ready = ready[:1]
+    if json_output:
+        print(json.dumps(ready, indent=2))
+    elif ready:
+        for unit in ready:
             print(unit['id'], unit['title'], unit['file'])
-            return
-    print('No ready unit; review blocked or completed states.')
+    else:
+        print('No ready unit; review blocked or completed states.')
+
+
+def unit_status(json_output):
+    units = load_units()
+    if json_output:
+        print(json.dumps(units, indent=2))
+        return
+    for unit in units:
+        print(f"{unit['id']:4} {unit['state']:12} {unit['title']}")
+        if unit['reason']:
+            print(f"     {unit['reason']}")
+        if unit['waiting_for']:
+            print(f"     Waiting for {', '.join(unit['waiting_for'])}")
+
+
+def offline_tests():
+    if any(find_spec(name) is None for name in ('jsonschema', 'referencing', 'yaml', 'rfc3339_validator', 'fastapi', 'uvicorn')):
+        raise ValueError('Install the locked test dependencies in a virtual environment as described in README.md')
+    run(sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v')
 
 
 def doctor():
@@ -113,11 +178,16 @@ def main():
     if args == ['doctor']:
         doctor()
     elif args == ['test']:
-        if any(find_spec(name) is None for name in ('jsonschema', 'referencing', 'yaml', 'rfc3339_validator', 'fastapi', 'uvicorn')):
-            raise ValueError('Install the locked test dependencies in a virtual environment as described in README.md')
-        run(sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v')
-    elif args == ['next']:
-        next_unit()
+        offline_tests()
+    elif args[:1] == ['next']:
+        next_unit(args[1:])
+    elif args in (['status'], ['status', '--json']):
+        unit_status('--json' in args)
+    elif args == ['verify', 'offline']:
+        verify()
+        offline_tests()
+    elif args == ['verify', 'ios']:
+        run('swift', 'test', '--package-path', 'apps/ios')
     elif args == ['pstack', 'prepare']:
         prepare()
     elif len(args) == 3 and args[:2] == ['pstack', 'install']:
@@ -125,7 +195,7 @@ def main():
     elif args == ['pstack', 'verify']:
         verify()
     else:
-        raise ValueError('Usage: ./dev doctor | test | next | pstack prepare | pstack install SHA | pstack verify')
+        raise ValueError('Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | verify offline|ios | pstack prepare | pstack install SHA | pstack verify')
 
 
 if __name__ == '__main__':

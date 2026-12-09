@@ -1,0 +1,63 @@
+import runpy
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEV = runpy.run_path(str(ROOT / "dev"))
+
+
+def unit(unit_id, *depends_on):
+    return {
+        "id": unit_id,
+        "title": unit_id,
+        "file": f"units/{unit_id}.md",
+        "depends_on": list(depends_on),
+    }
+
+
+class UnitPlanningTests(unittest.TestCase):
+    def test_ready_is_derived_only_from_completed_dependencies(self):
+        units = [unit("base"), unit("open", "base"), unit("measured", "base"), unit("waiting", "measured")]
+        state = {
+            "base": {"state": "DONE"},
+            "open": {"state": "NOT_STARTED"},
+            "measured": {"state": "VERIFIED"},
+            "waiting": {"state": "NOT_STARTED"},
+        }
+        inventory = DEV["plan_units"](units, state)
+        self.assertEqual([item["state"] for item in inventory], ["DONE", "READY", "VERIFIED", "NOT_STARTED"])
+        self.assertEqual(inventory[-1]["waiting_for"], ["measured"])
+
+    def test_external_blocker_does_not_hide_an_independent_ready_unit(self):
+        units = [unit("blocked"), unit("dependent", "blocked"), unit("independent")]
+        state = {
+            "blocked": {"state": "BLOCKED", "reason": "Device unavailable"},
+            "dependent": {"state": "NOT_STARTED"},
+            "independent": {"state": "NOT_STARTED"},
+        }
+        inventory = DEV["plan_units"](units, state)
+        self.assertEqual(inventory[0]["reason"], "Device unavailable")
+        self.assertEqual(inventory[1]["waiting_for"], ["blocked"])
+        self.assertEqual([item["id"] for item in inventory if item["state"] == "READY"], ["independent"])
+
+    def test_rejects_invalid_graph_state_and_unexplained_blockers(self):
+        with self.assertRaisesRegex(ValueError, "unknown or out-of-order dependency"):
+            DEV["plan_units"]([unit("a", "unknown")], {"a": {"state": "NOT_STARTED"}})
+        with self.assertRaisesRegex(ValueError, "unknown or out-of-order dependency"):
+            DEV["plan_units"]([unit("a", "b"), unit("b", "a")], {
+                "a": {"state": "NOT_STARTED"},
+                "b": {"state": "NOT_STARTED"},
+            })
+        with self.assertRaisesRegex(ValueError, "blocker reason"):
+            DEV["plan_units"]([unit("a")], {"a": {"state": "BLOCKED"}})
+        with self.assertRaisesRegex(ValueError, "exactly the indexed units"):
+            DEV["plan_units"]([unit("a")], {})
+
+    def test_repository_inventory_has_each_full_product_unit(self):
+        inventory = DEV["load_units"]()
+        by_id = {item["id"]: item for item in inventory}
+        for index in range(14, 44):
+            self.assertIn(f"U{index:02}", by_id)
+        self.assertEqual(by_id["I01"]["state"], "DONE")
+        self.assertIn("U13", by_id["U43"]["depends_on"])

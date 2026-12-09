@@ -1,0 +1,15 @@
+{
+  "version": "full-product-draft-1",
+  "status": "pending_study_approval",
+  "base_rubric": "communication.json",
+  "supplementary_measures": {
+    "strategy_diversity": "Count distinct feasible strategies with at least one meaningful tradeoff each.",
+    "uncertainty_handling": "Check unresolved context, clarification and abstention against independently labeled case inputs.",
+    "human_preference_agreement": "Report blinded paired preferences, reviewer agreement and adjudicated disagreements with denominators.",
+    "outcome_agreement": "Compare scoped outcomes with independent labels of confirmed sends and matched evidence, including unknown and ambiguous.",
+    "skill_regression": "Compare protected case slices and safety failures against the frozen approved baseline.",
+    "privacy_compliance": "Require deterministic scope, consent, expiry, egress, logging and deletion evidence before accepting quality results.",
+    "latency": "Record the elapsed time from the declared start event to a usable response and report percentiles with the eligible attempt count.",
+    "cost": "Record confirmed charge and attempted calls per route, including failures. Keep unknown charge separate from zero."
+  }
+}
