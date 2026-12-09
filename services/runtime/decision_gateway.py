@@ -142,12 +142,50 @@ async def execute_decision(
     route: ChoiceRoute,
     clock: Callable[[], datetime] = _utc_now,
 ) -> dict[str, Any]:
+    pin = route.pin
+
+    def prepare(request: object, budget: Budget) -> PreparedDecision:
+        operation = DecisionOperation(request.get("kind")) if isinstance(request, dict) else None
+        if operation is None:
+            raise ValueError("missing decision operation")
+        if operation not in route.operations:
+            return _result(pin, "abstain", "unsupported_decision")
+        validate_payload("decision.schema.json", request)
+        options = tuple(request["options"])
+        if not request["question"].strip() or any(not option.strip() for option in options):
+            raise ValueError("blank question or option")
+        if len(options) > route.choice_limit:
+            return _result(pin, "abstain", "unsupported_decision")
+
+        async def dispatch() -> dict[str, Any]:
+            return _bounded_choice(await route._dispatch(request), options, pin, budget.max_response_bytes)
+
+        return dispatch
+
+    return await _execute_bound_decision(
+        raw, owner_id=owner_id, authorized_lease=authorized_lease, pin=pin,
+        prepare=prepare, result=lambda status, reason: _result(pin, status, reason), clock=clock,
+    )
+
+
+PreparedDecision = dict[str, Any] | Callable[[], Awaitable[dict[str, Any]]]
+
+
+async def _execute_bound_decision(
+    raw: bytes,
+    *,
+    owner_id: str,
+    authorized_lease: Callable[[], DecisionLease | None],
+    pin: DecisionPin,
+    prepare: Callable[[object, Budget], PreparedDecision],
+    result: Callable[[str, str], dict[str, Any]],
+    clock: Callable[[], datetime],
+) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     started = loop.time()
-    pin = route.pin
-    blocked = _result(pin, "blocked", "decision_scope_denied")
+    blocked = result("blocked", "decision_scope_denied")
     if not isinstance(raw, bytes):
-        return _result(pin, "error", "invalid_request")
+        return result("error", "invalid_request")
     lease = _read_lease(authorized_lease)
     if lease is None or lease.synthetic_approved is not True or lease.pin != pin:
         return blocked
@@ -161,7 +199,7 @@ async def execute_decision(
     ):
         return blocked
     if len(raw) > lease.budget.max_request_bytes:
-        return _result(pin, "error", "request_too_large")
+        return result("error", "request_too_large")
     if sha256(raw).hexdigest() != lease.request_sha256:
         return blocked
     try:
@@ -172,7 +210,7 @@ async def execute_decision(
     if now >= expiry:
         return blocked
     deadline = min(started + lease.budget.timeout_seconds, loop.time() + (expiry - now).total_seconds())
-    timed_out = _result(pin, "abstain", "decision_timeout")
+    timed_out = result("abstain", "decision_timeout")
 
     def gate() -> dict[str, Any] | None:
         if _read_lease(authorized_lease) != lease:
@@ -185,27 +223,18 @@ async def execute_decision(
         return timed_out if loop.time() >= deadline else None
 
     try:
-        request = _decode(raw)
-        operation = DecisionOperation(request.get("kind")) if isinstance(request, dict) else None
-        if operation is None:
-            raise ValueError("missing decision operation")
-        if operation not in route.operations:
-            return gate() or _result(pin, "abstain", "unsupported_decision")
-        validate_payload("decision.schema.json", request)
-        options = tuple(request["options"])
-        if not request["question"].strip() or any(not option.strip() for option in options):
-            raise ValueError("blank question or option")
+        prepared = prepare(_decode(raw), lease.budget)
     except (RecursionError, TypeError, ValueError):
-        return _result(pin, "error", "invalid_request")
-    if len(options) > route.choice_limit:
-        return gate() or _result(pin, "abstain", "unsupported_decision")
+        return result("error", "invalid_request")
+    if isinstance(prepared, dict):
+        return gate() or prepared
 
     async def invoke() -> dict[str, Any]:
         if denial := gate():
             return denial
         if not lease.admission.reserve():
-            return _result(pin, "blocked", "decision_budget_exhausted")
-        return _bounded_choice(await route._dispatch(request), options, pin, lease.budget.max_response_bytes)
+            return result("blocked", "decision_budget_exhausted")
+        return await prepared()
 
     task = asyncio.create_task(invoke())
     task.add_done_callback(_consume_transport_exception)
@@ -216,10 +245,10 @@ async def execute_decision(
         if not done:
             return timed_out
         if task.cancelled():
-            return _result(pin, "abstain", "provider_unavailable")
+            return result("abstain", "provider_unavailable")
         return task.result()
     except Exception:
-        return gate() or _result(pin, "abstain", "provider_unavailable")
+        return gate() or result("abstain", "provider_unavailable")
     finally:
         if not task.done():
             task.cancel()

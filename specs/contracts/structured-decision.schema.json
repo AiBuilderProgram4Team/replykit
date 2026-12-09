@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kind": {"enum": ["score", "noul"]},
+    "question": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "state": {"type": "string"},
+    "levels": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
+      "minItems": 2,
+      "maxItems": 26,
+      "uniqueItems": true
+    },
+    "criteria": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "true": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "false": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "required": ["true", "false"]
+    }
+  },
+  "required": ["kind", "question", "state"],
+  "if": {"properties": {"kind": {"const": "score"}}},
+  "then": {"required": ["levels"], "not": {"required": ["criteria"]}},
+  "else": {"not": {"required": ["levels"]}}
+}
