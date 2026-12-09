@@ -114,6 +114,16 @@ Feature: Product interfaces and runtime deployment
     And the rejected request consumes no model budget
 
   @FR-FULL-032
+  Scenario: Dispatch reservations survive workers, restarts and credential rotation
+    Given a quota database is provisioned for an authenticated account
+    And its remaining limits cover one dispatch
+    When one worker reserves that dispatch and a replacement worker receives another eligible request
+    Then the second request reaches no provider and consumes no additional reservation
+    And rotating the bearer preserves the account reservation
+    And a missing or busy database prevents provider invocation
+    And a database with a different provisioned identity cannot reset that reservation
+
+  @FR-FULL-032
   Scenario: Closed runtime policy reaches no provider
     Given the request payload is valid but the caller or intended provider is unauthorized
     When the request reaches the managed service

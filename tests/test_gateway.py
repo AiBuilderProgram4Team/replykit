@@ -1,10 +1,15 @@
 import asyncio
 import json
 import secrets
+import sqlite3
+import sys
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from services.runtime.gateway import create_app
 from services.runtime.harness import Authority, Budget, Provider
@@ -257,6 +262,149 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.send(app))[0], 200)
         self.assertEqual((await self.send(app))[:2], (429, {"error": "quota_exceeded"}))
         self.assertEqual(self.calls, 1)
+
+    def quota_path(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        return Path(temporary.name).resolve() / "quota.sqlite3"
+
+    async def test_durable_quota_bounds_concurrent_workers_and_survives_replacement(self):
+        from services.runtime.gateway_quota import SQLiteDispatchQuota
+
+        path = self.quota_path()
+        store_id = uuid4()
+        initial = SQLiteDispatchQuota.initialize(path, store_id=store_id)
+        account = self.account(quota_id=uuid4())
+        first = self.account_app(account, quota_store=initial)
+        second = self.account_app(account, quota_store=SQLiteDispatchQuota(path, store_id=store_id))
+        responses = await asyncio.gather(self.send(first), self.send(second))
+        self.assertEqual(sorted(response[0] for response in responses), [200, 429])
+        self.assertEqual(next(response[1] for response in responses if response[0] == 429),
+                         {"error": "quota_exceeded"})
+        self.assertEqual(self.calls, 1)
+
+        rotated = replace(account, bearer_token=secrets.token_urlsafe())
+        replacement_app = self.account_app(rotated, quota_store=SQLiteDispatchQuota(path, store_id=store_id))
+        new_headers = [(b"authorization", f"Bearer {rotated.bearer_token}".encode()), self.headers[1]]
+        self.assertEqual((await self.send(replacement_app))[:2], (401, {"error": "unauthorized"}))
+        self.assertEqual((await self.send(replacement_app, headers=new_headers))[:2],
+                         (429, {"error": "quota_exceeded"}))
+        self.assertEqual(self.calls, 1)
+
+    async def test_rate_window_reset_preserves_dispatch_budget_and_accounts_remain_isolated(self):
+        from services.runtime.gateway_quota import SQLiteDispatchQuota
+
+        first = self.account(quota_id=uuid4())
+        first = replace(first, limits=replace(first.limits, requests_per_window=1, max_cost_nano_usd=6))
+        other_owner = replace(self.authority, owner_id="other-quota-owner")
+        second = self.account(quota_id=uuid4(), bearer_token=secrets.token_urlsafe(),
+                              owner_id=other_owner.owner_id, authorized_scope=lambda: other_owner)
+        now = 50.0
+        path = self.quota_path()
+        store = SQLiteDispatchQuota.initialize(path, store_id=uuid4())
+        app = self.account_app(first, second, quota_store=store, monotonic=lambda: now)
+        self.assertEqual((await self.send(app))[0], 200)
+        self.assertEqual((await self.send(app))[:2], (429, {"error": "rate_limited"}))
+        now = 80.0
+        self.assertEqual((await self.send(app))[0], 200)
+        now = 110.0
+        self.assertEqual((await self.send(app))[:2], (429, {"error": "quota_exceeded"}))
+        second_headers = [(b"authorization", f"Bearer {second.bearer_token}".encode()), self.headers[1]]
+        self.assertEqual((await self.send(app, headers=second_headers))[0], 200)
+        self.assertEqual(self.calls, 3)
+        stored = path.read_bytes()
+        for private in (first.bearer_token.encode(), first.owner_id.encode(), b"synthetic-conversation-1", b"synthetic-session-1"):
+            self.assertNotIn(private, stored)
+
+    async def test_durable_quota_fails_closed_when_database_busy_or_missing(self):
+        from services.runtime.gateway_quota import SQLiteDispatchQuota
+
+        path = self.quota_path()
+        store = SQLiteDispatchQuota.initialize(path, store_id=uuid4())
+        app = self.account_app(self.account(quota_id=uuid4()), quota_store=store)
+        with closing(sqlite3.connect(path)) as locker, locker:
+            locker.execute("BEGIN IMMEDIATE")
+            self.assertEqual((await asyncio.wait_for(self.send(app), 0.5))[:2],
+                             (503, {"error": "quota_unavailable"}))
+        self.assertEqual(self.calls, 0)
+        self.assertEqual((await self.send(app))[0], 200)
+        path.rename(path.with_suffix(".saved"))
+        self.assertEqual((await self.send(app))[:2], (503, {"error": "quota_unavailable"}))
+        self.assertFalse(path.exists())
+        self.assertEqual(self.calls, 1)
+
+    async def test_distinct_initialized_quota_database_cannot_reset_dispatched_budget(self):
+        from services.runtime.gateway_quota import SQLiteDispatchQuota
+
+        path = self.quota_path()
+        account = self.account(quota_id=uuid4())
+        store_id = uuid4()
+        store = SQLiteDispatchQuota.initialize(path, store_id=store_id)
+        app = self.account_app(account, quota_store=store)
+        self.assertEqual((await self.send(app))[0], 200)
+        original = path.with_suffix(".original")
+        path.rename(original)
+        SQLiteDispatchQuota.initialize(path, store_id=uuid4())
+        self.assertEqual((await self.send(app))[:2], (503, {"error": "quota_unavailable"}))
+        replacement = self.account_app(account, quota_store=SQLiteDispatchQuota(path, store_id=store_id))
+        self.assertEqual((await self.send(replacement))[:2], (503, {"error": "quota_unavailable"}))
+        self.assertEqual(self.calls, 1)
+        path.rename(path.with_suffix(".other"))
+        original.rename(path)
+        self.assertEqual((await self.send(replacement))[:2], (429, {"error": "quota_exceeded"}))
+        self.assertEqual(self.calls, 1)
+
+    async def test_quota_shared_by_separate_processes(self):
+        from services.runtime.gateway_quota import SQLiteDispatchQuota
+
+        path = self.quota_path()
+        store_id = uuid4()
+        SQLiteDispatchQuota.initialize(path, store_id=store_id)
+        quota_id = uuid4()
+        command = """
+import asyncio
+import sys
+from pathlib import Path
+from uuid import UUID
+from services.runtime.gateway_quota import SQLiteDispatchQuota
+store = SQLiteDispatchQuota(Path(sys.argv[1]), store_id=UUID(sys.argv[2]))
+print(int(asyncio.run(store.reserve(UUID(sys.argv[3]), 1, 3, 3))))
+"""
+
+        async def worker():
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-c", command, str(path), str(store_id), str(quota_id),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            output, errors = await asyncio.wait_for(process.communicate(), 5)
+            self.assertEqual((process.returncode, errors), (0, b""))
+            return output.strip()
+
+        self.assertEqual(sorted(await asyncio.gather(worker(), worker())), [b"0", b"1"])
+        self.assertEqual(await worker(), b"0")
+
+    async def test_revoked_authority_is_rechecked_after_quota_wait(self):
+        from services.runtime.gateway_quota import SQLiteDispatchQuota
+
+        waiting = asyncio.Event()
+        release = asyncio.Event()
+
+        class DelayedQuota(SQLiteDispatchQuota):
+            async def reserve(self, *args):
+                waiting.set()
+                await release.wait()
+                return await super().reserve(*args)
+
+        store = DelayedQuota.initialize(self.quota_path(), store_id=uuid4())
+        app = self.account_app(self.account(quota_id=uuid4()), quota_store=store)
+        response = asyncio.create_task(self.send(app))
+        try:
+            await asyncio.wait_for(waiting.wait(), 1)
+            self.authority = None
+        finally:
+            release.set()
+        self.assertEqual((await response)[:2], (403, {"error": "policy_blocked"}))
+        self.assertEqual(self.calls, 0)
 
     async def test_health_is_content_free_and_does_not_dispatch(self):
         app = self.account_app(self.account())

@@ -4,15 +4,18 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 from hmac import compare_digest
 from time import monotonic as _monotonic
 from typing import Any
+from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
+from services.runtime.gateway_quota import QuotaUnavailable, SQLiteDispatchQuota
 from services.runtime.harness import Authority, Budget, Failure, GenerationInput, Provider, execute
 
 
@@ -25,6 +28,7 @@ _HTTP_FAILURES = {
     Failure.RESPONSE_TOO_LARGE: 429,
     Failure.INVALID_OUTPUT: 503,
     Failure.QUOTA_EXCEEDED: 429,
+    Failure.QUOTA_UNAVAILABLE: 503,
 }
 
 
@@ -52,11 +56,13 @@ class GatewayAccount:
     authorized_scope: Callable[[], Authority | None]
     provider: Provider
     limits: AccountLimits | None
+    quota_id: UUID | None = None
 
 
 @dataclass
 class _AccountUsage:
     limits: AccountLimits
+    durable_reservation: Callable[[], Awaitable[bool]] | None = None
     resets_at: float = 0
     attempts: int = 0
     dispatches: int = 0
@@ -71,13 +77,20 @@ class _AccountUsage:
         self.attempts += 1
         return True
 
-    def reserve_dispatch(self) -> bool:
+    async def reserve_dispatch(self) -> Failure | None:
+        if self.durable_reservation is not None:
+            try:
+                allowed = await self.durable_reservation()
+            except QuotaUnavailable:
+                return Failure.QUOTA_UNAVAILABLE
+            return None if allowed else Failure.QUOTA_EXCEEDED
+
         cost = self.spent + self.limits.dispatch_cost_nano_usd
         if self.dispatches >= self.limits.max_dispatches or cost > self.limits.max_cost_nano_usd:
-            return False
+            return Failure.QUOTA_EXCEEDED
         self.dispatches += 1
         self.spent = cost
-        return True
+        return None
 
 
 @dataclass(frozen=True)
@@ -90,7 +103,7 @@ class _Route:
     usage: _AccountUsage | None
 
     @classmethod
-    def for_account(cls, account: GatewayAccount) -> "_Route":
+    def for_account(cls, account: GatewayAccount, usage: _AccountUsage | None) -> "_Route":
         transport_capacity = asyncio.Lock()
         provider = account.provider
 
@@ -100,7 +113,7 @@ class _Route:
 
         return cls(
             account.owner_id, account.authorized_scope, replace(provider, generate=generate),
-            asyncio.Lock(), transport_capacity, _AccountUsage(account.limits) if account.limits else None,
+            asyncio.Lock(), transport_capacity, usage,
         )
 
 
@@ -202,11 +215,13 @@ def create_account_app(
     clock: Callable[[], datetime] = _utc_now,
     monotonic: Callable[[], float] = _monotonic,
     synthetic_request: dict[str, Any] | None = None,
+    quota_store: SQLiteDispatchQuota | None = None,
 ) -> FastAPI:
     if not accounts or any(account.limits is None for account in accounts):
         raise ValueError("each gateway account requires finite limits")
     return _build_app(
         accounts, budget=budget, clock=clock, monotonic=monotonic, synthetic_request=synthetic_request,
+        quota_store=quota_store,
     )
 
 
@@ -217,16 +232,31 @@ def _build_app(
     clock: Callable[[], datetime],
     monotonic: Callable[[], float],
     synthetic_request: dict[str, Any] | None,
+    quota_store: SQLiteDispatchQuota | None = None,
 ) -> FastAPI:
     routes = {}
     owners = set()
+    quota_ids = set()
     for account in accounts:
         if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", account.bearer_token):
             raise ValueError("configure a random URL-safe gateway bearer token")
         digest = sha256(account.bearer_token.encode("ascii")).digest()
         if digest in routes or not account.owner_id.strip() or account.owner_id in owners:
             raise ValueError("gateway account credentials and owners must be unique")
-        routes[digest] = _Route.for_account(account)
+        usage = None
+        if (limits := account.limits) is not None:
+            reservation = None
+            if quota_store is not None:
+                quota_id = account.quota_id
+                if not isinstance(quota_id, UUID) or quota_id.version != 4 or quota_id in quota_ids:
+                    raise ValueError("durable gateway accounts require unique random quota IDs")
+                quota_ids.add(quota_id)
+                reservation = partial(
+                    quota_store.reserve, quota_id, limits.max_dispatches,
+                    limits.max_cost_nano_usd, limits.dispatch_cost_nano_usd,
+                )
+            usage = _AccountUsage(limits, reservation)
+        routes[digest] = _Route.for_account(account, usage)
         owners.add(account.owner_id)
 
     fixture = json.dumps(synthetic_request, sort_keys=True) if synthetic_request is not None else None
