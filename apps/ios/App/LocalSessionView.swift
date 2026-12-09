@@ -11,10 +11,37 @@ struct LocalSessionView: View {
     }
 
     private struct Correction: Identifiable {
+        enum Author: Hashable {
+            case direct(ContextSpeaker)
+            case groupMember
+
+            var speaker: ContextSpeaker {
+                if case let .direct(speaker) = self { return speaker }
+                return .unknown
+            }
+        }
+
         let id: UUID
+        let sessionID: UUID
         let version: Int
+        let earlierLines: [CaptureSession.Line]
         var text: String
-        var speaker: ContextSpeaker
+        var author: Author
+        var groupSender: String
+
+        var groupLabel: String { groupSender.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var quotedLineID: UUID?
+
+        init(line: CaptureSession.Line, earlierLines: [CaptureSession.Line], sessionID: UUID, version: Int) {
+            id = line.id
+            self.sessionID = sessionID
+            self.version = version
+            self.earlierLines = earlierLines
+            text = line.text
+            author = line.attribution.groupSender == nil ? .direct(line.speaker) : .groupMember
+            groupSender = line.attribution.groupSender ?? ""
+            quotedLineID = line.attribution.quotedLineID
+        }
     }
 
     private struct ImageTicket {
@@ -104,20 +131,9 @@ struct LocalSessionView: View {
 
                 ForEach(Array(current.segments.enumerated()), id: \.element.id) { index, segment in
                     Section {
-                        ForEach(segment.lines) { line in
-                            Button {
-                                if refresh(at: Date()) {
-                                    correction = Correction(id: line.id, version: current.version, text: line.text, speaker: line.speaker)
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(Self.speakerLabel(line.speaker)) · \(Self.certaintyLabel(line.certainty))")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Text(line.text).foregroundStyle(.primary)
-                                }
-                            }
-                            .privacySensitive()
+                        ForEach(Array(segment.lines.enumerated()), id: \.element.id) { position, line in
+                            lineRow(line, earlierLines: segment.lines.prefix(position), sessionID: session.id,
+                                    version: current.version)
                         }
                         if let sessionScope {
                             Button("回顧溝通結果") {
@@ -157,7 +173,10 @@ struct LocalSessionView: View {
             if scenePhase == .active { _ = refresh(at: Date()) }
             else {
                 outcomeReview = nil
-                if scenePhase == .background { clearImageImport() }
+                if scenePhase == .background {
+                    correction = nil
+                    clearImageImport()
+                }
             }
         }
         .onChange(of: selectedScope) {
@@ -187,6 +206,31 @@ struct LocalSessionView: View {
             }
             .id(preview.id)
         }
+    }
+
+    private func lineRow(
+        _ line: CaptureSession.Line, earlierLines: ArraySlice<CaptureSession.Line>, sessionID: UUID, version: Int
+    ) -> some View {
+        Button {
+            guard refresh(at: Date()), session?.id == sessionID, current?.version == version else { return }
+            correction = Correction(line: line, earlierLines: Array(earlierLines), sessionID: sessionID, version: version)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                let name = line.attribution.groupSender == nil ? Self.speakerLabel(line.speaker) : "群組成員"
+                Text("\(name) · \(Self.certaintyLabel(line.certainty))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                if let groupSender = line.attribution.groupSender {
+                    Text(verbatim: groupSender).font(.caption)
+                }
+                if let quote = line.attribution.quotedLineID,
+                   let position = earlierLines.firstIndex(where: { $0.id == quote }) {
+                    Text("引用第 \(position + 1) 則").font(.caption)
+                }
+                Text(line.text).foregroundStyle(.primary)
+            }
+        }
+        .privacySensitive()
     }
 
     private static func speakerLabel(_ speaker: ContextSpeaker) -> String {
@@ -369,9 +413,15 @@ struct LocalSessionView: View {
 
     private func applyCorrection(_ change: Correction) {
         let now = Date()
-        guard refresh(at: now), var active = session else { return }
+        guard sessionScope == nil || sessionScope == selectedScope,
+              refresh(at: now), var active = session, active.id == change.sessionID
+        else { return }
+        let attribution = CaptureSession.Attribution(
+            groupSender: change.author == .groupMember ? change.groupLabel : nil, quotedLineID: change.quotedLineID
+        )
         do {
-            try active.correct(message: change.id, text: change.text, speaker: change.speaker, expectedVersion: change.version, at: now)
+            try active.correct(message: change.id, text: change.text, speaker: change.author.speaker, attribution: attribution,
+                               expectedVersion: change.version, at: now)
             session = active
             _ = refresh(at: now)
             status = ""
@@ -494,10 +544,30 @@ struct LocalSessionView: View {
             NavigationStack {
                 Form {
                     TextField("訊息", text: $correction.text, axis: .vertical)
-                    Picker("說話者", selection: $correction.speaker) {
-                        Text(LocalSessionView.speakerLabel(.unknown)).tag(ContextSpeaker.unknown)
-                        Text(LocalSessionView.speakerLabel(.me)).tag(ContextSpeaker.me)
-                        Text(LocalSessionView.speakerLabel(.other)).tag(ContextSpeaker.other)
+                    Picker("說話者", selection: $correction.author) {
+                        Text(LocalSessionView.speakerLabel(.unknown)).tag(Correction.Author.direct(.unknown))
+                        Text(LocalSessionView.speakerLabel(.me)).tag(Correction.Author.direct(.me))
+                        Text(LocalSessionView.speakerLabel(.other)).tag(Correction.Author.direct(.other))
+                        Text("群組成員").tag(Correction.Author.groupMember)
+                    }
+                    .accessibilityIdentifier("sessionCorrectionSpeaker")
+                    if correction.author == .groupMember {
+                        TextField("群組成員暱稱", text: $correction.groupSender)
+                            .privacySensitive()
+                            .accessibilityIdentifier("sessionGroupSender")
+                    }
+                    if !correction.earlierLines.isEmpty {
+                        Picker("引用先前訊息", selection: $correction.quotedLineID) {
+                            Text("不引用").tag(nil as UUID?)
+                            ForEach(Array(correction.earlierLines.enumerated()), id: \.element.id) { position, line in
+                                Text("第 \(position + 1) 則｜\(line.text)")
+                                    .lineLimit(2)
+                                    .privacySensitive()
+                                    .tag(line.id as UUID?)
+                            }
+                        }
+                        .pickerStyle(.navigationLink)
+                        .accessibilityIdentifier("sessionQuoteTarget")
                     }
                 }
                 .navigationTitle("編輯訊息")
@@ -509,6 +579,8 @@ struct LocalSessionView: View {
                             save(correction)
                             dismiss()
                         }
+                        .disabled(correction.author == .groupMember && correction.groupLabel.isEmpty)
+                        .accessibilityIdentifier("saveSessionCorrection")
                     }
                 }
             }

@@ -429,6 +429,48 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
     }
 
+    func testSessionCorrectionSavesExplicitSenderAndExactQuote() {
+        let app = XCUIApplication()
+        app.launch()
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        app.buttons["startLocalSession"].tap()
+
+        let input = app.descendants(matching: .any)["sessionInput"].firstMatch
+        input.tap()
+        input.typeText("SYNTHETIC repeat\nSYNTHETIC repeat\nSYNTHETIC follow-up")
+        app.buttons["addSessionSegment"].tap()
+        let reply = app.buttons.containing(.staticText, identifier: "SYNTHETIC follow-up").firstMatch
+        scrollTo(reply, in: app, upwards: true)
+        reply.tap()
+
+        let speaker = app.descendants(matching: .any)["sessionCorrectionSpeaker"].firstMatch
+        XCTAssertTrue(speaker.waitForExistence(timeout: 5))
+        speaker.tap()
+        app.buttons["群組成員"].tap()
+
+        let quote = app.descendants(matching: .any)["sessionQuoteTarget"].firstMatch
+        quote.tap()
+        let second = app.buttons["第 2 則｜SYNTHETIC repeat"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.tap()
+
+        let sender = app.textFields["sessionGroupSender"]
+        sender.tap()
+        sender.typeText("Synthetic member")
+        app.buttons["saveSessionCorrection"].tap()
+
+        let senderLabel = app.staticTexts["Synthetic member"]
+        scrollTo(senderLabel, in: app, upwards: true)
+        XCTAssertTrue(senderLabel.exists)
+        XCTAssertTrue(app.staticTexts["引用第 2 則"].exists)
+        let stop = app.buttons["stopLocalSession"]
+        scrollTo(stop, in: app, upwards: false)
+        stop.tap()
+        XCTAssertFalse(senderLabel.exists)
+    }
+
     func testSessionImageImportRequiresExplicitAppend() {
         let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
         host.launchArguments = ["--prepare-import-fixture"]

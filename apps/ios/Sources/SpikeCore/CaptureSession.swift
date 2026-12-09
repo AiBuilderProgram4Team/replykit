@@ -32,12 +32,23 @@ struct CaptureSession: Sendable {
         let observedAt: Date
     }
 
+    struct Attribution: Equatable, Sendable {
+        let groupSender: String?
+        let quotedLineID: UUID?
+
+        init(groupSender: String? = nil, quotedLineID: UUID? = nil) {
+            self.groupSender = groupSender
+            self.quotedLineID = quotedLineID
+        }
+    }
+
     struct Line: Equatable, Identifiable, Sendable {
         let id: UUID
         fileprivate(set) var text: String
         fileprivate(set) var speaker: ContextSpeaker
         fileprivate(set) var certainty: ContextCoverage.Certainty
         fileprivate(set) var sources: [Source]
+        fileprivate(set) var attribution = Attribution()
 
         fileprivate init(_ message: ContextMessage, observedAt: Date, certainty: ContextCoverage.Certainty) {
             id = message.id
@@ -180,13 +191,26 @@ struct CaptureSession: Sendable {
     }
 
     mutating func correct(
-        message id: UUID, text: String, speaker: ContextSpeaker, expectedVersion: Int, at now: Date
+        message id: UUID, text: String, speaker: ContextSpeaker, attribution: Attribution = Attribution(),
+        expectedVersion: Int, at now: Date
     ) throws {
         guard var updated = activeSegments(at: now) else { throw Failure.inactive }
         guard expectedVersion == version else { throw Failure.staleVersion }
         guard Self.validText(text), let segment = updated.firstIndex(where: { $0.lines.contains { $0.id == id } }),
               let line = updated[segment].lines.firstIndex(where: { $0.id == id })
         else { throw Failure.invalidCorrection }
+        if let groupSender = attribution.groupSender {
+            guard speaker == .unknown, (1...80).contains(groupSender.utf8.count),
+                  groupSender == groupSender.trimmingCharacters(in: .whitespacesAndNewlines),
+                  groupSender.rangeOfCharacter(from: .controlCharacters) == nil,
+                  groupSender.rangeOfCharacter(from: .newlines) == nil
+            else { throw Failure.invalidCorrection }
+        }
+        if let quotedID = attribution.quotedLineID {
+            guard updated[segment].lines[..<line].contains(where: { $0.id == quotedID })
+            else { throw Failure.invalidCorrection }
+        }
+        updated[segment].lines[line].attribution = attribution
         updated[segment].lines[line].text = text
         updated[segment].lines[line].speaker = speaker
         updated[segment].lines[line].certainty = .confirmed
@@ -236,6 +260,8 @@ struct CaptureSession: Sendable {
     }
 
     private static func fitsTextBudget(_ segments: [Segment]) -> Bool {
-        segments.flatMap(\.lines).reduce(0) { $0 + $1.text.utf8.count } <= maxTextBytes
+        segments.flatMap(\.lines).reduce(0) { total, line in
+            total + line.text.utf8.count + (line.attribution.groupSender?.utf8.count ?? 0)
+        } <= maxTextBytes
     }
 }

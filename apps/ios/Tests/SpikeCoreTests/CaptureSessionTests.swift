@@ -135,6 +135,83 @@ final class CaptureSessionTests: XCTestCase {
         XCTAssertNil(revoked.view(at: start))
     }
 
+    func testExplicitAttributionLinksOneExactOccurrenceAndStaysLocal() throws {
+        var session = try makeSession()
+        try session.append(try frame(["收到", "收到", "我來跟進"], in: session), at: start)
+        let before = try XCTUnwrap(session.view(at: start))
+        let lines = before.segments[0].lines
+        XCTAssertTrue(lines.allSatisfy { $0.speaker == .unknown })
+        XCTAssertTrue(lines.allSatisfy { $0.attribution == .init() })
+
+        try session.correct(message: lines[2].id, text: lines[2].text, speaker: .unknown,
+                            attribution: .init(groupSender: "合成成員", quotedLineID: lines[1].id),
+                            expectedVersion: before.version, at: start)
+        let after = try XCTUnwrap(session.view(at: start))
+        let reply = after.segments[0].lines[2]
+        XCTAssertEqual(after.version, before.version + 1)
+        XCTAssertEqual(reply.attribution.groupSender, "合成成員")
+        XCTAssertEqual(reply.speaker, .unknown)
+        XCTAssertEqual(reply.attribution.quotedLineID, lines[1].id)
+        XCTAssertNotEqual(reply.attribution.quotedLineID, lines[0].id)
+        XCTAssertEqual(reply.sources, lines[2].sources)
+        XCTAssertTrue(after.segments[0].lines.prefix(2).allSatisfy { $0.speaker == .unknown })
+
+        try session.append(
+            try frame(["早安", "收到"], in: session),
+            confirming: .init(expectedVersion: after.version, count: 1, direction: .older), at: start
+        )
+        let stitched = try XCTUnwrap(session.view(at: start))
+        XCTAssertEqual(stitched.segments[0].lines.map(\.id).dropFirst(), lines.map(\.id)[...])
+        XCTAssertEqual(stitched.segments[0].lines[3].attribution.quotedLineID, lines[1].id)
+
+        let snapshot = try XCTUnwrap(session.snapshot(for: before.segments[0].id, draft: "", draftVersion: 0, at: start))
+        XCTAssertFalse(snapshot.recipientVerified)
+        XCTAssertFalse(snapshot.historyComplete)
+        XCTAssertEqual(snapshot.messages[3].speaker, .unknown)
+        let wire = try JSONEncoder().encode(snapshot)
+        XCTAssertFalse(String(decoding: wire, as: UTF8.self).contains("合成成員"))
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: wire) as? [String: Any])
+        let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+        XCTAssertEqual(Set(messages[3].keys), ["id", "speaker", "text", "order", "source_ref"])
+
+        try session.correct(message: reply.id, text: reply.text, speaker: .unknown,
+                            attribution: .init(), expectedVersion: stitched.version, at: start)
+        XCTAssertEqual(session.view(at: start)?.segments[0].lines[3].attribution, .init())
+        session.revoke()
+        XCTAssertNil(session.view(at: start))
+    }
+
+    func testAttributionRejectsCrossSegmentForwardDirectSenderAndStaleEditsAtomically() throws {
+        var session = try makeSession()
+        try session.append(try frame(["Different segment"], in: session), at: start)
+        try session.append(try frame(["Earlier", "Reply", "Later"], in: session), at: start)
+        let before = try XCTUnwrap(session.view(at: start))
+        let lines = before.segments[1].lines
+        for target in [before.segments[0].lines[0].id, lines[1].id, lines[2].id, UUID()] {
+            XCTAssertThrowsError(try session.correct(
+                message: lines[1].id, text: "Edited", speaker: .other, attribution: .init(quotedLineID: target),
+                expectedVersion: before.version, at: start
+            )) { XCTAssertEqual($0 as? CaptureSession.Failure, .invalidCorrection) }
+        }
+        for label in [" ", "Synthetic\nlabel", String(repeating: "測", count: 30)] {
+            XCTAssertThrowsError(try session.correct(
+                message: lines[1].id, text: "Edited", speaker: .unknown, attribution: .init(groupSender: label),
+                expectedVersion: before.version, at: start
+            )) { XCTAssertEqual($0 as? CaptureSession.Failure, .invalidCorrection) }
+        }
+        for directSender: ContextSpeaker in [.me, .other] {
+            XCTAssertThrowsError(try session.correct(
+                message: lines[1].id, text: "Edited", speaker: directSender,
+                attribution: .init(groupSender: "Synthetic label"), expectedVersion: before.version, at: start
+            )) { XCTAssertEqual($0 as? CaptureSession.Failure, .invalidCorrection) }
+        }
+        XCTAssertThrowsError(try session.correct(
+            message: lines[1].id, text: "Edited", speaker: .other, attribution: .init(quotedLineID: lines[0].id),
+            expectedVersion: before.version - 1, at: start
+        )) { XCTAssertEqual($0 as? CaptureSession.Failure, .staleVersion) }
+        XCTAssertEqual(session.view(at: start), before)
+    }
+
     func testSessionCoverageUsesCurrentScopedRevisionAndExpiresWithSession() throws {
         var session = try makeSession()
         let frame = try frame(["合成片段", "合成片段"], in: session)
