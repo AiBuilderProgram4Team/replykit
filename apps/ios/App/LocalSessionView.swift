@@ -23,11 +23,7 @@ struct LocalSessionView: View {
     @State private var overlapCount = 1
     @State private var correction: Correction?
     @State private var status = ""
-
-    private var current: CaptureSession.View? {
-        var active = session
-        return active?.view(at: Date())
-    }
+    @State private var current: CaptureSession.View?
 
     var body: some View {
         Form {
@@ -53,7 +49,9 @@ struct LocalSessionView: View {
                     Section {
                         ForEach(segment.lines) { line in
                             Button {
-                                correction = Correction(id: line.id, version: current.version, text: line.text, speaker: line.speaker)
+                                if refresh(at: Date()) {
+                                    correction = Correction(id: line.id, version: current.version, text: line.text, speaker: line.speaker)
+                                }
                             } label: {
                                 LabeledContent(line.speaker.rawValue, value: line.text)
                             }
@@ -72,18 +70,14 @@ struct LocalSessionView: View {
             if !status.isEmpty { Text(status) }
         }
         .navigationTitle("Local session")
-        .task(id: session?.expiresAt) {
-            guard let expiry = session?.expiresAt else { return }
-            do { try await Task.sleep(for: .seconds(max(expiry.timeIntervalSinceNow, 0))) }
-            catch { return }
-            stop()
-            status = "Session expired."
+        .task(id: session?.id) {
+            while !Task.isCancelled, refresh(at: Date()) {
+                do { try await Task.sleep(for: .seconds(1)) }
+                catch { return }
+            }
         }
         .onChange(of: scenePhase) {
-            if scenePhase == .active, let session, Date() >= session.expiresAt {
-                stop()
-                status = "Session expired."
-            }
+            if scenePhase == .active { _ = refresh(at: Date()) }
         }
         .sheet(item: $correction) { current in
             CorrectionForm(correction: current, save: applyCorrection)
@@ -95,13 +89,16 @@ struct LocalSessionView: View {
         do {
             session = try CaptureSession(conversationID: UUID(), startedAt: now, expiresAt: now.addingTimeInterval(CaptureSession.maximumLeaseSeconds))
             status = ""
+            _ = refresh(at: now)
         } catch {
             status = "Could not start session."
         }
     }
 
     private func append() {
-        guard var active = session, input.utf8.count <= 32_768 else {
+        let now = Date()
+        guard refresh(at: now), var active = session else { return }
+        guard input.utf8.count <= 32_768 else {
             status = "Use at most 32,768 bytes per segment."
             return
         }
@@ -110,7 +107,6 @@ struct LocalSessionView: View {
         let messages = lines.enumerated().map { order, text in
             ContextMessage(id: UUID(), speaker: .unknown, text: text, order: order, sourceRef: "manual:\(source.uuidString):\(order)", bounds: .null)
         }
-        let now = Date()
         guard let observation = ContextSnapshot(
             conversationID: active.conversationID, sessionID: active.id, version: active.version, draftVersion: 0,
             observedAt: now, messages: messages, draft: ""
@@ -124,6 +120,7 @@ struct LocalSessionView: View {
         do {
             try active.append(observation, confirming: alignment, at: now)
             session = active
+            _ = refresh(at: now)
             input = ""
             overlap = .separate
             overlapCount = 1
@@ -136,18 +133,32 @@ struct LocalSessionView: View {
     }
 
     private func applyCorrection(_ change: Correction) {
-        guard var active = session else { return }
+        let now = Date()
+        guard refresh(at: now), var active = session else { return }
         do {
-            try active.correct(message: change.id, text: change.text, speaker: change.speaker, expectedVersion: change.version, at: Date())
+            try active.correct(message: change.id, text: change.text, speaker: change.speaker, expectedVersion: change.version, at: now)
             session = active
+            _ = refresh(at: now)
             status = ""
         } catch {
             status = "Could not apply that correction. Reopen the line to edit it."
         }
     }
 
+    private func refresh(at now: Date) -> Bool {
+        guard var active = session else { return false }
+        guard let next = active.view(at: now) else {
+            stop()
+            status = "Session ended."
+            return false
+        }
+        if current != next { current = next }
+        return true
+    }
+
     private func stop() {
         session = nil
+        current = nil
         input = ""
         correction = nil
         overlap = .separate

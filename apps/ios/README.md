@@ -25,7 +25,7 @@ xcrun simctl launch "$simulator" local.communication.spike
 
 ## Automated Simulator UI replay
 
-From the repository root, run the two XCUITests on a fresh iPhone 17 simulator with iOS 26.5 installed:
+From the repository root, run the XCUITests on a fresh iPhone 17 simulator with iOS 26.5 installed:
 
 ```sh
 apps/ios/Tests/SimulatorUITests/run.sh
@@ -68,3 +68,9 @@ Stage a synthetic phrase with a question mark in the app, then open **Synthetic 
 The app's **Reply** result shows two strategies with their tradeoffs. **Copy suggestion** copies the first reply, and **Copy alternative** copies the second. The local request uses the staged text as one message with an unknown speaker and recipient.
 
 On a Debug iPhone build, stage a synthetic question and tap **Reply** in **Offline suggestions**. Record the **Local reply** duration shown below the result for each successful replay. The sample measures the App Group read, context validation and mock result preparation. It excludes switching apps, drawing the result and using the clipboard.
+
+## Local memory and Session
+
+**Local memory** lets you create or open a local conversation by its ID. Explicitly enable memory for that conversation before entering a preference and its evidence. You can edit a preference, delete its evidence and dependent preference, or turn memory off and delete it for the active conversation. Memory expires after seven days and is stored only in the app's private encrypted database. The keyboard continues to use the separate transient staging area.
+
+**Local session** keeps manually selected lines in memory for up to five minutes. New segments stay separate until you confirm and match an older or newer overlap. Tap a line to correct its text or speaker. Stopping the session discards it.

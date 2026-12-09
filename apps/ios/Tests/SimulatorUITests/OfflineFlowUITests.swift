@@ -28,16 +28,19 @@ final class OfflineFlowUITests: XCTestCase {
         let save = app.buttons["Save preference"]
         scrollTo(save, in: app, upwards: true)
         save.tap()
-        XCTAssertTrue(app.staticTexts["SYNTHETIC brief replies"].exists)
+        let saved = app.staticTexts["SYNTHETIC brief replies"]
+        scrollTo(saved, in: app, upwards: true)
+        XCTAssertTrue(saved.exists)
 
         app.terminate()
         app.launch()
         scrollTo(memory, in: app, upwards: true)
         memory.tap()
-        let saved = app.staticTexts["SYNTHETIC brief replies"]
         scrollTo(saved, in: app, upwards: true)
         XCTAssertTrue(saved.exists)
-        XCTAssertTrue(app.staticTexts["SYNTHETIC manual choice"].exists)
+        let savedEvidence = app.staticTexts["SYNTHETIC manual choice"]
+        scrollTo(savedEvidence, in: app, upwards: true)
+        XCTAssertTrue(savedEvidence.exists)
 
         let revoke = app.buttons["Turn off and delete memory"]
         scrollTo(revoke, in: app, upwards: false)
