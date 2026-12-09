@@ -5,7 +5,7 @@
 - U01: done. The offline contract and scope/expiry checks passed independent review and verification. See [U01 evidence](evidence/U01.md).
 - U02: done on the manual import and copy-only fallback. The iPhone passed staging, cross-app keyboard use, explicit copy/paste and revoke checks. See [U02 evidence](evidence/U02.md).
 - U03: done. Local parser and correction checks passed, with independent Vision replay on fresh synthetic images. See [U03 evidence](evidence/U03.md).
-- U04: blocked on physical UI verification. Offline previews, cancellation, explicit copy and revoke passed on Simulator. The signed candidate installed and launched on the iPhone. The Mac Computer Use bridge could not start for iPhone Mirroring. See [U04 evidence](evidence/U04.md).
+- U04: done. Offline previews, cancellation, explicit copy, revocation and ordinary typing passed on Simulator and were confirmed by the user on the signed iPhone build. See [U04 evidence](evidence/U04.md).
 - U05: done. The scoped offline runtime passed independent review and verification. See [U05 evidence](evidence/U05.md).
 - U06: done. The authenticated loopback gateway and synthetic AnyJev mapping passed independent verification. See [U06 evidence](evidence/U06.md).
 - U07: done. The declarative built-in registry passed independent synthetic verification. All shipped candidates remain unapproved. See [U07 evidence](evidence/U07.md).
