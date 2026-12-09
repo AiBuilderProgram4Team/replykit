@@ -4,6 +4,7 @@ import json
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import localcontext
 from unittest.mock import AsyncMock
 
 from evaluations.structured_decision import (
@@ -134,6 +135,15 @@ class StructuredDecisionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["status"], "abstain")
                 self.assertIsNone(result["answer"])
         self.assertEqual(self.transport.await_count, len(failures))
+
+    async def test_rate_limit_is_independent_of_ambient_decimal_precision(self):
+        self.lease = self.grant(NOUL)
+        answer = {"type": "noul", "noul": 0.25}
+        self.transport.return_value = self.provider(answer, usage={**USAGE, "cost": 0.00002})
+        with localcontext() as ambient:
+            ambient.prec = 1
+            result = await self.decide(NOUL)
+        self.assertEqual((result["status"], result["limitations"]), ("abstain", ["usage_limit_exceeded"]))
 
     async def test_existing_lease_rejects_wrong_scope_missing_approval_and_replays(self):
         self.transport.return_value = self.provider(SCORE_ANSWER)

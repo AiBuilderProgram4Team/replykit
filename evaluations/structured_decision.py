@@ -1,11 +1,12 @@
 import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
+from evaluations.jev_numeric import JEV_DECIMAL_CONTEXT, numeric_question, read_numeric_answer
 from evaluations.openrouter_decision import (
-    DECISIONS_PATH, _ENDPOINT, _INPUT_RATE, _PROVIDER_ID, _QUESTION, _answer, _number, _read_response, _usage,
+    DECISIONS_PATH, _ENDPOINT, _INPUT_RATE, _PROVIDER_ID, _QUESTION, _answer, _read_response, _usage,
 )
 from services.runtime.decision_gateway import (
     DecisionLease, DecisionOperation, DecisionPin, PreparedDecision, _execute_bound_decision,
@@ -37,14 +38,9 @@ def _choice_criteria(request: dict[str, Any]) -> dict[str, str]:
 
 
 def _wire_question(request: dict[str, Any]) -> dict[str, Any]:
-    question: dict[str, Any] = {"type": request["kind"], "instructions": request["question"]}
-    if request["kind"] == DecisionOperation.SCORE:
-        question["criteria"] = request["levels"]
-    elif request["kind"] == DecisionOperation.CHOICE:
-        question["criteria"] = _choice_criteria(request)
-    elif "criteria" in request:
-        question["criteria"] = request["criteria"]
-    return question
+    if request["kind"] == DecisionOperation.CHOICE:
+        return {"type": "choice", "instructions": request["question"], "criteria": _choice_criteria(request)}
+    return numeric_question(request)
 
 
 def _wire(state: str, questions: dict[str, dict[str, Any]]) -> bytes:
@@ -63,40 +59,6 @@ def _wire(state: str, questions: dict[str, dict[str, Any]]) -> bytes:
     }, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
-def _read_answer(answer: object, request: dict[str, Any]) -> dict[str, Any] | None:
-    if answer == {"type": "refusal"}:
-        return None
-    if not isinstance(answer, dict) or answer.get("type") != request["kind"]:
-        raise ValueError("unexpected structured answer")
-    if "confidence" in answer and not 0 <= _number(answer["confidence"]) <= 1:
-        raise ValueError("invalid confidence")
-
-    if request["kind"] == DecisionOperation.NOUL:
-        probability = _number(answer.get("noul"))
-        if answer.keys() - {"type", "noul", "confidence"} or not 0 <= probability <= 1:
-            raise ValueError("invalid binary probability")
-        return {"kind": "noul", "probability_true": float(probability)}
-
-    levels = {str(index): level for index, level in enumerate(request["levels"])}
-    buckets = answer.get("probabilities")
-    score = _number(answer.get("score"))
-    if (
-        answer.keys() - {"type", "score", "legend", "probabilities", "confidence"}
-        or not 0 <= score <= len(levels) - 1
-        or not isinstance(buckets, dict) or buckets.keys() != levels.keys()
-        or ("legend" in answer and answer["legend"] != levels)
-    ):
-        raise ValueError("invalid score scale")
-    probabilities = [_number(buckets[index]) for index in levels]
-    if (any(not 0 <= p <= 1 for p in probabilities)
-            or abs(sum(probabilities) - 1) > Decimal("0.000001")):
-        raise ValueError("invalid bucket probabilities")
-    expected_score = sum(index * p for index, p in enumerate(probabilities))
-    if abs(score - expected_score) > Decimal("0.005"):
-        raise ValueError("score disagrees with its bucket probabilities")
-    return {"kind": "score", "score": float(score), "probabilities": list(map(float, probabilities))}
-
-
 def _batch_result(answers: dict[str, Any], questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
     results = []
     for key, question in questions.items():
@@ -110,7 +72,7 @@ def _batch_result(answers: dict[str, Any], questions: dict[str, dict[str, Any]])
                 return _result("abstain", "decision_ambiguous")
             answer = {"kind": "choice", "choice": choice["answer"], "distribution": distribution}
         else:
-            answer = _read_answer(raw_answer, question)
+            answer = read_numeric_answer(raw_answer, question)
             if answer is None:
                 return _result("abstain", "provider_refused")
         results.append({"id": key, "answer": answer})
@@ -135,10 +97,12 @@ def _verified_result(
         usage = _usage(response)
         if response["usage"].get("is_byok") is not False:
             raise ValueError("unverified managed billing")
+        with localcontext(JEV_DECIMAL_CONTEXT):
+            maximum_input_cost = _INPUT_RATE * usage.input_tokens / 1_000_000
     except (ArithmeticError, TypeError, ValueError):
         return _result("abstain", "invalid_provider_usage")
     if (usage.input_tokens > max_input_tokens or usage.output_tokens > max_output_tokens
-            or usage.cost_credits > _INPUT_RATE * usage.input_tokens / 1_000_000
+            or usage.cost_credits > maximum_input_cost
             or (maximum_batch_usd is not None and usage.cost_credits > maximum_batch_usd)):
         return _result("abstain", "usage_limit_exceeded")
     try:
@@ -149,7 +113,7 @@ def _verified_result(
             result = _batch_result(answers, questions)
             validate_payload("batch-decision-result.schema.json", result)
             return result
-        answer = _read_answer(answers[_QUESTION], questions[_QUESTION])
+        answer = read_numeric_answer(answers[_QUESTION], questions[_QUESTION])
         result = _result("abstain", "provider_refused") if answer is None else _result("ok", answer=answer)
         validate_payload("structured-decision-result.schema.json", result)
     except (ArithmeticError, RecursionError, ValueError):

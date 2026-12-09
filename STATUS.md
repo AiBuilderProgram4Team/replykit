@@ -27,8 +27,8 @@ U13 remains the MVP release milestone. [U14–U43](units/index.json) include cor
 
 | Surface | Verified today | Release dependency |
 |---|---|---|
-| iOS | Manual context, local assistance, preferences and Session. Debug Simulator synthetic OpenRouter Reply. | U13 signed candidate, approved privacy policy and release review. Advanced capture and keyboard in U14, U25 and U31. |
+| iOS | Traditional Chinese workspace and offline keyboard. Manual context, area-selected screenshot OCR, scoped encrypted goals and preferences, and user-confirmed preference export. Debug Simulator synthetic OpenRouter Reply. | U13 signed candidate, approved privacy policy and release review. Advanced capture and keyboard in U14, U25 and U31. |
 | Android, macOS and Windows | Native adapters in scope in U28–U30. | Native build, lifecycle, privacy and platform review evidence for the claimed capabilities. |
-| Models and deployment | Local loopback gateway, synthetic OpenRouter generation and one synthetic Jev decision. | U12 live study and reviews, U32–U36 provider/deployment/sync checks, U43 release evidence. |
+| Models and deployment | Local loopback gateway. Prior authorized OpenRouter calls with synthetic Reply and Jev inputs. Offline OpenRouter batch and direct TypeSafe adapter contracts. | U12 live study and reviews, U32–U36 provider/deployment/sync checks, U43 release evidence. |
 
 Owner decisions still include the licensed distribution scope, pricing, public privacy policy, supported OS versions and authorized release channels. Paid runs, private-data access and public deployment require their own approvals.
