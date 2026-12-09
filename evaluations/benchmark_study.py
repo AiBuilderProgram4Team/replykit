@@ -56,6 +56,7 @@ async def collect_study(
     run_config_digest: str, origin: str = "synthetic_rehearsal",
     authorize: Callable[[str], bool] | None = None, candidate_skills_approved: bool = False,
     may_dispatch: Callable[[], bool] | None = None, holdout_approved: bool = False, budget: Budget = Budget(),
+    on_stage_started: Callable[[str, str], None] | None = None,
 ) -> StudyCapture:
     if benchmark != load_frozen_benchmark() or split not in ("smoke", "dev", "holdout"):
         raise BenchmarkError("study collection requires one installed frozen partition")
@@ -92,6 +93,8 @@ async def collect_study(
         primary_request = None
         primary_result = None
         for variant in "ABCD":
+            if on_stage_started is not None:
+                on_stage_started(case.case_id, variant)
             started = perf_counter()
             counts = _Dispatch()
             decision_scoped = variant in "CD"
@@ -138,6 +141,8 @@ async def collect_study(
         observations.append({"case_id": case.case_id, "rotation": 0, "options": _DECISION_OPTIONS,
                              "result": primary_result})
         reverse_options = _DECISION_OPTIONS[::-1]
+        if on_stage_started is not None:
+            on_stage_started(case.case_id, "decision-reversed")
         reverse = None
         counts = _Dispatch()
         started = perf_counter()

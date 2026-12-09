@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -76,37 +77,48 @@ class SpendLedger:
     limits: dict[str, int]
     attempts: Counter[str] = field(default_factory=Counter, init=False)
     confirmed: Decimal = field(default=Decimal(0), init=False)
-    pending: str | None = field(default=None, init=False)
+    pending: dict[str, str] | None = field(default=None, init=False)
     halt: str | None = field(default=None, init=False)
     receipts: list[dict] = field(default_factory=list, init=False)
+    _stage: ContextVar[tuple[str, str] | None] = field(
+        default_factory=lambda: ContextVar("study_stage", default=None), init=False, repr=False,
+    )
 
     def available(self) -> bool:
         return self.pending is None and self.halt is None
 
+    def start_stage(self, case_id: str, stage: str) -> None:
+        self._stage.set((case_id, stage))
+
     def begin(self, kind: str) -> None:
+        scope = self._stage.get()
+        if scope is None:
+            raise ValueError("study dispatch requires a recorded stage")
         if not self.available():
             raise ValueError("study dispatch budget unavailable")
         if self.attempts[kind] >= self.limits[kind] or self.confirmed + _ESTIMATES[kind] > self.ceiling:
             self.halt = "dispatch_budget_unavailable"
             raise ValueError("study dispatch budget unavailable")
         self.attempts[kind] += 1
-        self.pending = kind
+        case_id, stage = scope
+        self.pending = {"kind": kind, "case_id": case_id, "stage": stage}
 
     def finish(self, kind: str, charge: Decimal, *, model: str, input_tokens: int, output_tokens: int) -> None:
-        if self.pending != kind or not charge.is_finite() or charge < 0:
+        if self.pending is None or self.pending["kind"] != kind or not charge.is_finite() or charge < 0:
             raise ValueError("study charge could not be reconciled")
         self.confirmed += charge
-        self.pending = None
-        self.receipts.append({"kind": kind, "served_model": model, "input_tokens": input_tokens,
+        self.receipts.append({**self.pending, "served_model": model, "input_tokens": input_tokens,
                               "output_tokens": output_tokens, "cost_usd": str(charge)})
+        self.pending = None
         if self.confirmed > self.ceiling or charge > _ESTIMATES[kind]:
             self.halt = "pricing_above_estimate"
 
     def report(self) -> dict:
         return {
-            "attempts": dict(self.attempts), "receipts": self.receipts,
+            "attempts": dict(self.attempts), "receipts": self.receipts.copy(),
             "confirmed_total_usd": str(self.confirmed) if self.pending is None else None,
             "stop_reason": "usage_unconfirmed" if self.pending is not None else self.halt,
+            "unconfirmed_attempt": self.pending,
         }
 
 
@@ -186,7 +198,7 @@ async def _capture(benchmark: FrozenBenchmark, plan: dict, key: str, ledger: Spe
         benchmark, split=plan["split"], generation=generation, decision=decision, run_config_digest=plan["digest"],
         origin="measured", authorize=lambda provider: provider in (generation.provider_id, decision.provider_id),
         candidate_skills_approved=True, may_dispatch=ledger.available, holdout_approved=plan["split"] == "holdout",
-        budget=Budget(timeout_seconds=_TIMEOUT_SECONDS),
+        budget=Budget(timeout_seconds=_TIMEOUT_SECONDS), on_stage_started=ledger.start_stage,
     )
     _write_private(output / "responses.json", capture.responses)
     _write_private(output / "decisions.json", capture.calibration)
@@ -238,7 +250,9 @@ def main() -> int:
         report = asyncio.run(_capture(benchmark, plan, key, SpendLedger(ceiling, plan["max_attempts"]), output))
     except (ArithmeticError, AttributeError, KeyError, OSError, http.client.HTTPException, ValueError):
         parser.exit(1, "Study stopped. Check the frozen plan, verified key limit and private output path. Do not reuse an attempted approval.\n")
-    print(json.dumps({key: value for key, value in report.items() if key != "operations"}, sort_keys=True))
+    summary_fields = ("attempts", "confirmed_total_usd", "stop_reason", "plan_digest",
+                      "response_artifact_digest", "decision_artifact_digest", "release_evidence")
+    print(json.dumps({name: report[name] for name in summary_fields}, sort_keys=True))
     return int(report["stop_reason"] is not None)
 
 

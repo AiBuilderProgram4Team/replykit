@@ -1,14 +1,20 @@
+import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from evaluations.benchmark_protocol import load_frozen_benchmark
 from evaluations.benchmark_calibration import prepare_calibration
+from evaluations.benchmark_report import build_report
 from evaluations.benchmark_review import prepare_review
-from evaluations.openrouter_study import SpendLedger, _capture, _key_limit, study_plan
+from evaluations.openrouter_study import SpendLedger, _capture, _key_limit, main, study_plan
 
 
 class OpenRouterStudyTests(unittest.TestCase):
@@ -42,6 +48,9 @@ class OpenRouterStudyTests(unittest.TestCase):
 
     def test_unconfirmed_or_excessive_charge_disables_follow_up(self):
         ledger = SpendLedger(Decimal("0.02"), {"generation": 3, "decision": 2})
+        with self.assertRaises(ValueError):
+            ledger.begin("decision")
+        ledger.start_stage("S01", "C")
         ledger.begin("decision")
         self.assertFalse(ledger.available())
         self.assertIsNone(ledger.report()["confirmed_total_usd"])
@@ -54,8 +63,64 @@ class OpenRouterStudyTests(unittest.TestCase):
         self.assertFalse(ledger.available())
         self.assertEqual(ledger.report()["confirmed_total_usd"], "0.00901")
 
+    def test_cli_keeps_unknown_attempt_private_and_does_not_continue_dispatch(self):
+        benchmark = load_frozen_benchmark()
+        plan = study_plan(benchmark, "dev")
+        limit = {"limit": Decimal("0.04"), "limit_remaining": Decimal("0.04"), "limit_reset": None,
+                 "is_free_tier": False, "is_management_key": False, "include_byok_in_limit": True}
+        module = "evaluations.openrouter_study"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "output"
+            argv = ["run", "dev", str(output), "--approval-id", str(uuid4()), "--approved-plan-digest", plan["digest"],
+                    "--max-usd", "0.04", "--retention-confirmed", "--skill-preview-approved"]
+            stdout = StringIO()
+            with (patch(f"{module}._ROOT", root), patch(f"{module}.study_plan", return_value=plan),
+                  patch("sys.argv", ["openrouter_study", *argv]),
+                  patch(f"{module}.configured_study_key", return_value="sk-or-fixture"),
+                  patch(f"{module}._read_key_details", return_value=limit),
+                  patch(f"{module}._post", new_callable=AsyncMock, side_effect=ValueError("fixture unavailable")) as post,
+                  redirect_stdout(stdout)):
+                self.assertEqual(main(), 1)
+            self.assertEqual(post.await_count, 1)
+            public = json.loads(stdout.getvalue())
+            self.assertIsNone(public["confirmed_total_usd"])
+            self.assertEqual(public["stop_reason"], "usage_unconfirmed")
+            self.assertNotIn("S01", stdout.getvalue())
+            self.assertNotIn("unconfirmed_attempt", public)
+            self.assertNotIn("receipts", public)
+
+            names = ("responses", "decisions", "operations")
+            artifacts = {name: (output / f"{name}.json").read_bytes() for name in names}
+        self.assertEqual(json.loads(artifacts["operations"])["unconfirmed_attempt"],
+                         {"case_id": "S01", "stage": "A", "kind": "generation"})
+        combined = build_report(benchmark, *(artifacts[name] for name in names), seed="4" * 64, verified_digests={
+            name: hashlib.sha256(raw).hexdigest() for name, raw in artifacts.items()
+        })
+        self.assertEqual(combined["billing"]["by_stage_and_task"], [
+            {"stage": "A", "task": "reply", "kind": "generation", "attempts": 1, "receipts": 0,
+             "unconfirmed_attempts": 1, "known_cost_usd": "0", "confirmed_cost_usd": None},
+        ])
+
 
 class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_receipt_stays_bound_to_its_task_after_collection_advances(self):
+        ledger = SpendLedger(Decimal("0.02"), {"generation": 1, "decision": 1})
+        may_begin = asyncio.Event()
+
+        async def late_bookkeeping():
+            await may_begin.wait()
+            ledger.begin("decision")
+            ledger.finish("decision", Decimal("0.00001"), model="decision-v1", input_tokens=250, output_tokens=5)
+
+        ledger.start_stage("S01", "C")
+        waiting = asyncio.create_task(late_bookkeeping())
+        ledger.start_stage("S01", "D")
+        may_begin.set()
+        await waiting
+        receipt, = ledger.report()["receipts"]
+        self.assertEqual((receipt["case_id"], receipt["stage"]), ("S01", "C"))
+
     async def test_collects_exact_review_files_and_reconciles_both_slots(self):
         async def transport(_key, body, *, path="/api/v1/chat/completions"):
             wire = json.loads(body)
@@ -94,3 +159,17 @@ class BudgetedCaptureTests(unittest.IsolatedAsyncioTestCase):
                            verified_artifact_digest=report["response_artifact_digest"])
             prepare_calibration(benchmark, (output / "decisions.json").read_bytes(), seed=seed,
                                 verified_artifact_digest=report["decision_artifact_digest"])
+            names = ("responses", "decisions", "operations")
+            artifacts = {name: (output / f"{name}.json").read_bytes() for name in names}
+            combined = build_report(benchmark, *(artifacts[name] for name in names), seed=seed, verified_digests={
+                name: hashlib.sha256(raw).hexdigest() for name, raw in artifacts.items()
+            })
+
+        costs = {(row["stage"], row["task"], row["kind"]): Decimal(row["confirmed_cost_usd"])
+                 for row in combined["billing"]["by_stage_and_task"]}
+        self.assertEqual(costs["C", "reply", "decision"], Decimal("0.0000105"))
+        self.assertEqual(costs["decision-reversed", "reply", "decision"], Decimal("0.0000105"))
+        self.assertEqual(costs["D", "reply", "generation"], Decimal("0.0006"))
+        self.assertNotIn(("D", "reply", "decision"), costs)
+        self.assertEqual(sum(costs.values()), Decimal("0.004842"))
+        self.assertNotIn("S01", json.dumps(combined))

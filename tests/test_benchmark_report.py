@@ -68,6 +68,7 @@ class BenchmarkReportTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(report["coverage"]["decision_cases"], {"expected": 2, "labeled": 1})
         self.assertEqual(report["billing"]["confirmed_total_usd"], "0")
+        self.assertIsNone(report["billing"]["by_stage_and_task"])
         self.assertIn("synthetic_rehearsal", report["operational"]["by_origin"])
         self.assertNotIn("fixture-reviewer", json.dumps(report))
         self.assertNotIn("fixture-generation-v1", json.dumps(report))
@@ -145,8 +146,119 @@ class BenchmarkReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["billing"]["known_total_usd"], "0.01250")
         self.assertEqual(report["billing"]["by_kind"]["generation"]["unconfirmed_attempts"], 1)
         self.assertEqual(report["billing"]["by_kind"]["generation"]["known_input_tokens"], 10)
+        self.assertIsNone(report["billing"]["by_stage_and_task"])
         self.assertNotIn("opaque-provider-metadata", json.dumps(report))
         self.assertFalse(report["release_evidence"])
+
+    def build_measured_billing(self, ledger, *, response_slots=(), decision_slots=(), response_rows=None):
+        response_document = json.loads(self.capture.responses) | {"origin": "measured"}
+        decision_document = json.loads(self.capture.calibration) | {"origin": "measured"}
+        if response_rows is not None:
+            response_document["responses"] = response_rows
+        retained_operations = set()
+        for row in response_document["responses"]:
+            slot = row["case_id"], row["variant"]
+            if slot not in response_slots:
+                row["result"] = None
+            elif row["result"] is not None:
+                retained_operations.add(slot)
+        for row in decision_document["observations"]:
+            if (row["case_id"], row["rotation"]) not in decision_slots:
+                row["result"] = None
+            elif row["rotation"] == 1 and row["result"] is not None:
+                retained_operations.add((row["case_id"], "decision-reversed"))
+        responses = _json(response_document)
+        decisions = _json(decision_document)
+        operation_document = json.loads(self.operations) | ledger | {
+            "response_artifact_digest": _digest(responses), "decision_artifact_digest": _digest(decisions),
+        }
+        for row in operation_document["operations"]:
+            if row["status"] == "ok" and (row["case_id"], row["stage"]) not in retained_operations:
+                row["status"] = "error"
+        operations = _json(operation_document)
+        return self.build(responses=responses, decisions=decisions, operations=operations, verified_digests={
+            "responses": _digest(responses), "decisions": _digest(decisions), "operations": _digest(operations),
+        })
+
+    async def test_scoped_billing_counts_shared_decisions_once_and_marks_partial_cost(self):
+        billing = self.build_measured_billing({
+            "attempts": {"generation": 2, "decision": 4},
+            "receipts": [
+                _receipt("S06", "A", "generation", "0.01250"),
+                _receipt("S03", "C", "decision", "0"),
+                _receipt("S06", "C", "decision", "0.00003"),
+                _receipt("S03", "decision-reversed", "decision", "0.00002"),
+                _receipt("S06", "decision-reversed", "decision", "0"),
+            ],
+            "confirmed_total_usd": None, "stop_reason": "usage_unconfirmed",
+            "unconfirmed_attempt": {"case_id": "S03", "stage": "A", "kind": "generation"},
+        }, response_slots={("S06", "A"), ("S03", "D"), ("S06", "D")},
+            decision_slots={("S03", 0), ("S03", 1), ("S06", 0), ("S06", 1)})["billing"]
+        self.assertEqual(billing["known_total_usd"], "0.01255")
+        self.assertIsNone(billing["confirmed_total_usd"])
+        self.assertEqual(billing["by_stage_and_task"], [
+            {"stage": "A", "task": "understand", "kind": "generation", "attempts": 2, "receipts": 1,
+             "unconfirmed_attempts": 1, "known_cost_usd": "0.01250", "confirmed_cost_usd": None},
+            {"stage": "C", "task": "understand", "kind": "decision", "attempts": 2, "receipts": 2,
+             "unconfirmed_attempts": 0, "known_cost_usd": "0.00003", "confirmed_cost_usd": "0.00003"},
+            {"stage": "decision-reversed", "task": "understand", "kind": "decision", "attempts": 2, "receipts": 2,
+             "unconfirmed_attempts": 0, "known_cost_usd": "0.00002", "confirmed_cost_usd": "0.00002"},
+        ])
+        self.assertNotIn("opaque-provider-metadata", json.dumps(billing))
+        self.assertNotIn("S03", json.dumps(billing))
+
+    async def test_scoped_billing_rejects_invalid_or_duplicate_port_references(self):
+        receipt = _receipt("S03", "C", "decision", "0.00001")
+        pending = {"case_id": "S06", "stage": "C", "kind": "decision"}
+        ledger = {"attempts": {"decision": 2}, "receipts": [receipt], "confirmed_total_usd": None,
+                  "stop_reason": "usage_unconfirmed", "unconfirmed_attempt": pending}
+        self.build_measured_billing(ledger, decision_slots={("S03", 0)})
+        for change in (
+            {"receipts": [receipt | {"case_id": []}]},
+            {"receipts": [receipt | {"case_id": "unknown"}]},
+            {"receipts": [receipt | {"stage": "D"}]},
+            {"receipts": [{key: value for key, value in receipt.items() if key != "stage"}]},
+            {"unconfirmed_attempt": pending | {"case_id": "S03"}},
+            {"unconfirmed_attempt": pending | {"kind": "generation"}},
+            {"unconfirmed_attempt": None},
+            {"attempts": {"decision": 1}, "confirmed_total_usd": "0.00001", "stop_reason": None},
+            {"receipts": [receipt, receipt], "confirmed_total_usd": "0.00002", "stop_reason": None,
+             "unconfirmed_attempt": None},
+        ):
+            with self.subTest(change=change), self.assertRaises(BenchmarkError):
+                self.build_measured_billing(ledger | change, decision_slots={("S03", 0)})
+
+    async def test_scoped_billing_does_not_accept_unaccounted_provider_results(self):
+        empty = {"attempts": {}, "receipts": [], "confirmed_total_usd": "0", "stop_reason": None,
+                 "unconfirmed_attempt": None}
+        for stage, kind, responses, decisions in (
+            ("A", "generation", {("S03", "A")}, ()),
+            ("C", "decision", (), {("S03", 0)}),
+            ("decision-reversed", "decision", (), {("S03", 1)}),
+        ):
+            for ledger in (empty, empty | {"attempts": {kind: 1}, "confirmed_total_usd": None,
+                                           "stop_reason": "usage_unconfirmed", "unconfirmed_attempt": {
+                                               "case_id": "S03", "stage": stage, "kind": kind,
+                                           }}):
+                with self.subTest(stage=stage, stop=ledger["stop_reason"]), self.assertRaises(BenchmarkError):
+                    self.build_measured_billing(ledger, response_slots=responses, decision_slots=decisions)
+
+    async def test_scoped_billing_requires_c_decision_for_local_abstention(self):
+        empty = {"attempts": {}, "receipts": [], "confirmed_total_usd": "0", "stop_reason": None,
+                 "unconfirmed_attempt": None}
+        with self.assertRaises(BenchmarkError):
+            self.build_measured_billing(empty, response_slots={("S03", "D")})
+
+        responses = json.loads(self.capture.responses)["responses"]
+        local_d = next(row["result"] for row in responses if (row["case_id"], row["variant"]) == ("S03", "D"))
+        a = next(row for row in responses if (row["case_id"], row["variant"]) == ("S03", "A"))
+        a["result"] = local_d
+        operations = json.loads(self.operations)["operations"]
+        a = next(row for row in operations if (row["case_id"], row["stage"]) == ("S03", "A"))
+        a.update(status="abstain", generation_calls=0)
+        with self.assertRaises(BenchmarkError):
+            self.build_measured_billing(empty | {"operations": operations}, response_slots={("S03", "A")},
+                                        response_rows=responses)
 
     async def test_cli_reads_existing_private_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -159,3 +271,8 @@ class BenchmarkReportTests(unittest.IsolatedAsyncioTestCase):
             with redirect_stdout(stdout):
                 self.assertEqual(main([str(path) for path in paths]), 0)
             self.assertEqual(json.loads(stdout.getvalue())["coverage"]["pair_assignments"]["rated"], 0)
+
+
+def _receipt(case_id, stage, kind, amount):
+    return {"case_id": case_id, "stage": stage, "kind": kind, "served_model": "opaque-provider-metadata",
+            "input_tokens": 10, "output_tokens": 20, "cost_usd": amount}
