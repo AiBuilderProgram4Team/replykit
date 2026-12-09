@@ -16,6 +16,8 @@ struct LocalSessionView: View {
         var speaker: ContextSpeaker
     }
 
+    @AppStorage("localMemoryOwner") private var ownerID = ""
+    @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
     @State private var session: CaptureSession?
     @State private var input = ""
@@ -24,12 +26,22 @@ struct LocalSessionView: View {
     @State private var correction: Correction?
     @State private var status = ""
     @State private var current: CaptureSession.View?
+    @State private var sessionScope: PreferenceScope?
+    @State private var outcomeReview: OutcomeReviewSource?
+
+    private var selectedScope: PreferenceScope? {
+        guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
+        return PreferenceScope(ownerID: owner, conversationID: conversation)
+    }
 
     var body: some View {
         Form {
             if let current, let session {
                 Section("Manual collection") {
                     LabeledContent("Expires", value: session.expiresAt.formatted(date: .omitted, time: .standard))
+                    if let sessionScope {
+                        LabeledContent("Conversation", value: sessionScope.conversationID.uuidString)
+                    }
                     TextField("One message per line", text: $input, axis: .vertical)
                         .accessibilityIdentifier("sessionInput")
                     if !current.segments.isEmpty {
@@ -57,6 +69,13 @@ struct LocalSessionView: View {
                             }
                             .privacySensitive()
                         }
+                        if let sessionScope {
+                            Button("Review outcome") {
+                                guard refresh(at: Date()), self.current?.version == current.version else { return }
+                                outcomeReview = OutcomeReviewSource(scope: sessionScope, version: current.version,
+                                                                    segment: segment, expiresAt: session.expiresAt)
+                            }
+                        }
                     } header: {
                         Text("Segment \(index + 1)").accessibilityIdentifier("sessionSegment\(index)")
                     }
@@ -64,7 +83,10 @@ struct LocalSessionView: View {
             } else {
                 Section {
                     Text("Add only messages you select. Session text expires in five minutes.")
-                    Button("Start local session", action: start)
+                    Button("Start local session") { start() }
+                    if let selectedScope {
+                        Button("Start session for selected conversation") { start(for: selectedScope) }
+                    }
                 }
             }
             if !status.isEmpty { Text(status) }
@@ -78,16 +100,27 @@ struct LocalSessionView: View {
         }
         .onChange(of: scenePhase) {
             if scenePhase == .active { _ = refresh(at: Date()) }
+            else { outcomeReview = nil }
+        }
+        .onChange(of: selectedScope) {
+            if let sessionScope, sessionScope != selectedScope { stop() }
         }
         .sheet(item: $correction) { current in
             CorrectionForm(correction: current, save: applyCorrection)
         }
+        .sheet(item: $outcomeReview) { source in
+            OutcomeReviewView(source: source) { now in
+                refresh(at: now) && selectedScope == source.scope && current?.version == source.version
+            }
+        }
     }
 
-    private func start() {
+    private func start(for scope: PreferenceScope? = nil) {
         let now = Date()
         do {
-            session = try CaptureSession(conversationID: UUID(), startedAt: now, expiresAt: now.addingTimeInterval(CaptureSession.maximumLeaseSeconds))
+            session = try CaptureSession(conversationID: scope?.conversationID ?? UUID(), startedAt: now,
+                                         expiresAt: now.addingTimeInterval(CaptureSession.maximumLeaseSeconds))
+            sessionScope = scope
             status = ""
             _ = refresh(at: now)
         } catch {
@@ -158,6 +191,8 @@ struct LocalSessionView: View {
 
     private func stop() {
         session = nil
+        sessionScope = nil
+        outcomeReview = nil
         current = nil
         input = ""
         correction = nil

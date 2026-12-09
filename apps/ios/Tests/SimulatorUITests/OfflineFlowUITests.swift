@@ -73,6 +73,44 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
     }
 
+    func testOutcomeReviewLeavesUnverifiedSendUnknown() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["New local conversation"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        let start = app.buttons["Start session for selected conversation"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let input = app.descendants(matching: .any)["sessionInput"].firstMatch
+        input.tap()
+        input.typeText("SYNTHETIC selected line")
+        app.buttons["Add separate segment"].tap()
+
+        let review = app.buttons["Review outcome"]
+        scrollTo(review, in: app, upwards: true)
+        review.tap()
+        let goal = app.textFields["Original goal"]
+        XCTAssertTrue(goal.waitForExistence(timeout: 5))
+        goal.tap()
+        goal.typeText("SYNTHETIC confirm practice time")
+
+        let evaluate = app.buttons["Review this exchange"]
+        scrollTo(evaluate, in: app, upwards: true)
+        evaluate.tap()
+        let unknown = app.staticTexts["Outcome unknown. A matching sent line and later reply are required."]
+        scrollTo(unknown, in: app, upwards: true)
+        XCTAssertTrue(unknown.exists)
+        XCTAssertFalse(app.buttons["Goal achieved"].exists)
+    }
+
     func testOfflineReplyRequiresExplicitCopyAndRevocationStopsAssistance() {
         let app = XCUIApplication()
         app.launch()
