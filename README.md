@@ -1,30 +1,47 @@
-# Personal Communication Agent — Codex-ready starter
+# ReplyKit
 
-版本：0.1.0-spec · 2026-12-09 · 產品規格與開發啟動包，非已完成 App。
+ReplyKit 是以 iOS 為起點的個人溝通助理。你可以匯入對話、比較兩種回覆策略、檢查草稿，再自行選擇要複製的文字。
 
-跨聊天軟體的情境感知 AI 輔助鍵盤：理解對話、比較溝通策略、檢查草稿、從經授權的互動回饋改善個人化。iOS-first、local-first、stateless inference、可替換 Decision Model、可驗證的技能演化。
+## 目前可用
 
-## 開始
-在 macOS 解壓到新專案，開 Terminal：
+- **iOS 工作台與鍵盤**支援離線輸入、對話暫存和明確複製。截圖可選擇辨識範圍，並在裝置上用 Apple Vision 辨識。
+- **本機記憶**依對話授權，保存加密的偏好、溝通目標及依據。偏好與目標都可搜尋、編輯、刪除和分開匯出。
+- **開發用模型路徑**包含 Debug 回覆示範，以及 OpenRouter、TypeSafe 和 AnyJev 的合成契約測試。實際模型驗證範圍和發布門檻見 [專案狀態](STATUS.md)。
+
+目前的 iOS 開發版可在模擬器使用。MVP 發布、進階 Agent 工作區、Android 和桌面版的進度見 [任務清單](units/index.json)。
+
+## 本機開發
+
+需要 Git 和 Python 3.11 以上版本。iOS 建置另需 macOS、Xcode 及 iOS Simulator。若手上已有工作樹，從 `./dev doctor` 開始。
 
 ```sh
-cd communication-agent-starter
-git init
+git clone https://github.com/AiBuilderProgram4Team/replykit.git
+cd replykit
 ./dev doctor
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --require-hashes --only-binary=:all: -r engineering/dependency-lock/contracts.txt -r engineering/dependency-lock/gateway.txt
-./dev test
-./dev pstack prepare
+python -m pip install --require-hashes --only-binary=:all: \
+  -r engineering/dependency-lock/contracts.txt \
+  -r engineering/dependency-lock/gateway.txt
+./dev verify offline
 ```
 
-prepare 只下載官方來源的社群 mirror 到隔離目錄，顯示完整 commit；不執行下載的腳本、不直接安裝。依 START_HERE 審查後 install；亦可先開 Codex，讓它協助審查。需要 Python 3.11+、Git、網路及 Codex；iOS 真機階段另需 Xcode、簽署與裝置。
+已安裝的 pstack 隨 Git 工作樹取得。離線驗證會核對其鎖定版本與完整性。更新 pstack 時依 [開發入口](START_HERE.md) 審查並固定來源版本。
 
-開 Codex 專案根目錄，使用 START_HERE.md 的起始 prompt。完成 U00 再往下。安裝鎖定的契約套件後，`./dev test` 可離線執行。
+## 執行與驗證 iOS
 
-- [開始與驗證](START_HERE.md)
-- [PRD](docs/prd.md) · [架構](docs/architecture.md) · [研究來源](docs/research.md)
-- [任務依賴](units/index.json) · [狀態](STATUS.md)
-- [工程憲章](engineering/constitution.md) · [品質門檻](engineering/verification.md)
+在 Xcode 開啟 [iOS 專案](apps/ios/CommunicationSpike.xcodeproj)，選 `CommunicationSpike` scheme 和 iPhone 模擬器後執行。完整自動驗證預設使用 iPhone 17 與 iOS 26.5。
 
-pstack 真正安裝來源是 backnotprop/pstack（Lauren Tan 上游 cursor/plugins/pstack 的跨 harness mirror）。本 ZIP 不冒充上游原始碼；安裝前需固定完整 SHA 並保存授權。產品授權尚待決策，不自行選定開源授權。
+| 指令 | 檢查範圍 |
+| --- | --- |
+| `./dev verify ios` | Swift 測試 |
+| `./dev verify ios-simulator` | Swift 測試、模擬器 UI 測試、未簽署的 Release 套件檢查 |
+
+鍵盤啟用、截圖和本機記憶操作見 [iOS 指南](apps/ios/README.md)。
+
+## 專案文件
+
+- [開發入口](START_HERE.md) · [目前狀態](STATUS.md) · [驗收規則](engineering/verification.md)
+- [產品規格](docs/prd.md) · [架構](docs/architecture.md) · [評估](evaluations/README.md)
+
+產品發布與授權方式待確認。pstack 的來源版本與授權記錄在 [依賴鎖定](engineering/dependency-lock/README.md)。

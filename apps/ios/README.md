@@ -1,6 +1,6 @@
 # ReplyKit for iOS
 
-U02 includes a SwiftUI app, a UIKit keyboard extension, and a manual context store. It stages explicitly entered text for at most five minutes. The keyboard runs with Full Access off and does basic local input. If you need to transfer staged text, copy it from the app and confirm the destination yourself. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
+ReplyKit includes a SwiftUI reply workspace, a UIKit keyboard extension, and encrypted per-conversation memory. It stages explicitly entered text for up to five minutes. The keyboard supports basic local input with Full Access off. To transfer staged text, copy it from the app and confirm the destination before pasting. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
 
 ## Local verification
 
@@ -25,13 +25,13 @@ xcrun simctl launch "$simulator" local.communication.spike
 
 ## Automated Simulator UI replay
 
-From the repository root, run the XCUITests on a fresh iPhone 17 simulator with iOS 26.5 installed:
+Install the iOS 26.5 Simulator runtime in Xcode. Run the full verification from the repository root. The runner creates a fresh iPhone 17 simulator.
 
 ```sh
-apps/ios/Tests/SimulatorUITests/run.sh
+./dev verify ios-simulator
 ```
 
-The runner builds the app and its actual keyboard extension, installs the separate Synthetic Chat fixture, and exercises the copy-only flow and third-party keyboard. It prints test counts and removes its temporary simulator and result bundle. Use the Xcode Simulator tests for UI regressions and the Debug **本機建議耗時** row to check that timing is displayed. Device performance requires physical measurement.
+The command runs the Swift tests, Simulator UI tests, and unsigned Release bundle check. Run `apps/ios/Tests/SimulatorUITests/run.sh` for UI tests alone. The UI runner builds the app and keyboard extension, installs the Synthetic Chat fixture, and removes its temporary simulator and result bundle after printing the results. The Debug **本機建議耗時** row shows local reply timing. Device performance requires physical measurement.
 
 ## Cross-app simulator verification
 
@@ -57,7 +57,7 @@ A physical test requires a signing team with provisioning for both bundle identi
 
 The U03 parser accepts an explicitly supplied upright image and a whole-pixel rectangle measured from its top-left corner. It crops before running Apple Vision locally. The parser returns editable, ordered line candidates. It assigns left and right speakers only after the caller identifies that layout and leaves uncertain candidates unknown. Repeated text stays in the draft. A caller presents the candidates for correction before confirming a context snapshot. Confirmation preserves candidate IDs and provenance, bounds the payload and leaves recipient identity unverified.
 
-Run `swift test --package-path apps/ios` from the repository root. The held-out test renders its synthetic frames in memory and reports aggregate character edits per reference character, speaker accuracy, and missing and extra lines. Geometry matches a recognized line to its expected row for speaker scoring, independently of transcription. The fixtures cover selected English and Traditional Chinese text layouts. This unit does not add a capture source or a photo import screen.
+Run `./dev verify ios` from the repository root. The OCR tests render synthetic frames in memory and report aggregate character edits per reference character, speaker accuracy, and missing and extra lines. Geometry matches a recognized line to its expected row for speaker scoring. The fixtures cover selected English and Traditional Chinese text layouts.
 
 ## Offline actions and explicit copy
 
