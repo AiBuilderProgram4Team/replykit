@@ -18,7 +18,11 @@ struct PreferenceConsent: Equatable {
     }
 }
 
-struct LocalPreference: Identifiable {
+struct LocalPreference: Encodable, Identifiable {
+    private enum CodingKeys: String, CodingKey {
+        case id, value, evidenceID, evidenceNote, evidenceRecordedAt, expiresAt
+    }
+
     let id: UUID
     let value: String
     let evidenceID: UUID
@@ -39,6 +43,12 @@ struct LocalPreferenceMatch {
 }
 
 final class LocalPreferenceStore {
+    private struct PreferenceExport: Encodable {
+        let format = "replykit-preferences/v1"
+        let conversationID: UUID
+        let preferences: [LocalPreference]
+    }
+
     enum StoreError: Error, Equatable {
         case invalidInput
         case inactiveConsent
@@ -137,36 +147,59 @@ final class LocalPreferenceStore {
         try readPreferences(for: consent, at: now) { $0 }
     }
 
+    func withPreferenceExport<T>(for consent: PreferenceConsent, clock: () -> Date, publish: (Data) throws -> T) throws -> T {
+        try database.transaction {
+            let now = clock()
+            let snapshot = try collectPreferences(for: consent, at: now) { $0 }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .secondsSince1970
+            encoder.outputFormatting = .sortedKeys
+            let data = try encoder.encode(PreferenceExport(conversationID: consent.scope.conversationID, preferences: snapshot))
+            let publishedAt = clock()
+            guard publishedAt >= now, consent.isCurrent(at: publishedAt),
+                  snapshot.allSatisfy({ publishedAt < $0.expiresAt })
+            else { throw StoreError.inactiveConsent }
+            return try publish(data)
+        }
+    }
+
     private func readPreferences<T>(
         for consent: PreferenceConsent, at now: Date, newestFirst: Bool = false,
         limit: Int? = nil, transform: (LocalPreference) -> T?
     ) throws -> [T] {
         try database.transaction {
-            try requireActive(consent, at: now)
-            let order = newestFirst ? "p.created_at DESC, p.id DESC" : "p.created_at, p.id"
-            return try database.collect(
-                """
-                SELECT p.id, p.created_at, p.expires_at, p.payload, e.id, e.created_at, e.expires_at, e.payload
-                FROM preference p JOIN evidence e
-                ON e.owner = p.owner AND e.conversation = p.conversation AND e.id = p.evidence_id
-                WHERE p.owner = ? AND p.conversation = ?
-                  AND p.created_at <= ? AND p.expires_at > ? AND e.created_at <= ? AND e.expires_at > ?
-                ORDER BY \(order)
-                """,
-                consent.scope.bindings + [.date(now), .date(now), .date(now), .date(now)],
-                limit: limit
-            ) { row in
-                let preference = try PreferenceRecord(row: row, firstColumn: 0)
-                let evidence = try PreferenceRecord(row: row, firstColumn: 4)
-                return transform(LocalPreference(
-                    id: preference.id,
-                    value: try openText(preference.payload, using: binding(preference, for: consent, evidenceID: evidence.id)),
-                    evidenceID: evidence.id,
-                    evidenceNote: try openText(evidence.payload, using: binding(evidence, for: consent)),
-                    evidenceRecordedAt: evidence.createdAt,
-                    expiresAt: preference.expiresAt
-                ))
-            }
+            try collectPreferences(for: consent, at: now, newestFirst: newestFirst, limit: limit, transform: transform)
+        }
+    }
+
+    private func collectPreferences<T>(
+        for consent: PreferenceConsent, at now: Date, newestFirst: Bool = false,
+        limit: Int? = nil, transform: (LocalPreference) -> T?
+    ) throws -> [T] {
+        try requireActive(consent, at: now)
+        let order = newestFirst ? "p.created_at DESC, p.id DESC" : "p.created_at, p.id"
+        return try database.collect(
+            """
+            SELECT p.id, p.created_at, p.expires_at, p.payload, e.id, e.created_at, e.expires_at, e.payload
+            FROM preference p JOIN evidence e
+            ON e.owner = p.owner AND e.conversation = p.conversation AND e.id = p.evidence_id
+            WHERE p.owner = ? AND p.conversation = ?
+              AND p.created_at <= ? AND p.expires_at > ? AND e.created_at <= ? AND e.expires_at > ?
+            ORDER BY \(order)
+            """,
+            consent.scope.bindings + [.date(now), .date(now), .date(now), .date(now)],
+            limit: limit
+        ) { row in
+            let preference = try PreferenceRecord(row: row, firstColumn: 0)
+            let evidence = try PreferenceRecord(row: row, firstColumn: 4)
+            return transform(LocalPreference(
+                id: preference.id,
+                value: try openText(preference.payload, using: binding(preference, for: consent, evidenceID: evidence.id)),
+                evidenceID: evidence.id,
+                evidenceNote: try openText(evidence.payload, using: binding(evidence, for: consent)),
+                evidenceRecordedAt: evidence.createdAt,
+                expiresAt: preference.expiresAt
+            ))
         }
     }
 

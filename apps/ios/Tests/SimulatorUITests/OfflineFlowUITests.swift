@@ -143,6 +143,47 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(original.exists)
     }
 
+    func testLocalMemoryExportRequiresConfirmationAndADestination() {
+        let app = XCUIApplication()
+        app.launch()
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        XCTAssertFalse(app.buttons["exportLocalPreferences"].exists)
+        app.buttons["enableLocalMemory"].tap()
+
+        let value = app.textFields["preferenceValue"]
+        scrollTo(value, in: app, upwards: true)
+        value.tap()
+        value.typeText("SYNTHETIC export preference")
+        let evidence = app.textFields["preferenceEvidence"]
+        evidence.tap()
+        evidence.typeText("SYNTHETIC export source\n")
+        let saved = app.staticTexts["SYNTHETIC export preference"]
+        scrollTo(saved, in: app, upwards: true)
+
+        let export = app.buttons["exportLocalPreferences"]
+        scrollTo(export, in: app, upwards: true)
+        let confirmation = app.alerts["匯出這段對話的偏好？"]
+        export.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["取消"].tap()
+        XCTAssertFalse(app.staticTexts["localPreferenceExportComplete"].exists)
+
+        export.tap()
+        confirmation.buttons["選擇儲存資料夾"].tap()
+        let browse = app.buttons["Browse"].firstMatch
+        if browse.waitForExistence(timeout: 4), browse.isHittable { browse.tap() }
+        let onDevice = app.cells["On My iPhone"].firstMatch
+        if onDevice.waitForExistence(timeout: 4), onDevice.isHittable { onDevice.tap() }
+        XCTAssertTrue(app.staticTexts["On My iPhone"].firstMatch.waitForExistence(timeout: 8))
+        let open = app.buttons["Open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(app.staticTexts["localPreferenceExportComplete"].waitForExistence(timeout: 8))
+    }
+
     func testLocalSessionKeepsUnconfirmedRepeatedLines() {
         let app = XCUIApplication()
         app.launch()

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LocalMemoryView: View {
     private enum Field: Hashable {
@@ -31,6 +32,11 @@ struct LocalMemoryView: View {
         }
     }
 
+    private struct PreferenceExportRequest: Identifiable {
+        let id = UUID()
+        let consent: PreferenceConsent
+    }
+
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -47,6 +53,10 @@ struct LocalMemoryView: View {
     @State private var unavailable = false
     @State private var showingResetConfirmation = false
     @State private var resetFailed = false
+    @State private var confirmingExport = false
+    @State private var exportRequest: PreferenceExportRequest?
+    @State private var exportWrite: Task<Void, Never>?
+    @State private var exportSucceeded: Bool?
 
     private var scope: PreferenceScope? {
         guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
@@ -92,6 +102,7 @@ struct LocalMemoryView: View {
                     if let consent = selectedConsent {
                         LabeledContent("到期時間", value: consent.expiresAt.formatted())
                         Button("關閉並刪除這段對話的記憶", role: .destructive) {
+                            clearExport()
                             clearSearch()
                             change { store, consent in try store.revoke(consent) }
                             clearEditor()
@@ -117,6 +128,15 @@ struct LocalMemoryView: View {
             }
 
             Section("裝置上的資料") {
+                if selectedConsent != nil {
+                    Button("匯出這段對話的偏好") { confirmingExport = true }
+                        .accessibilityIdentifier("exportLocalPreferences")
+                        .disabled(exportRequest != nil)
+                }
+                if let exportSucceeded {
+                    Text(exportSucceeded ? "已將偏好匯出為 JSON。" : "無法匯出。請確認記憶授權有效，並選擇可寫入的資料夾。")
+                        .accessibilityIdentifier(exportSucceeded ? "localPreferenceExportComplete" : "localPreferenceExportFailed")
+                }
                 Button("刪除所有本機記憶", role: .destructive) { showingResetConfirmation = true }
                     .accessibilityIdentifier("resetLocalMemory")
                 if resetFailed {
@@ -139,7 +159,21 @@ struct LocalMemoryView: View {
         } message: {
             Text("舊依據及所有使用它的偏好都會失效。只有這次重新確認的偏好會保留，到期日不變。")
         }
+        .alert("匯出這段對話的偏好？", isPresented: $confirmingExport) {
+            Button("取消", role: .cancel) {}
+            Button("選擇儲存資料夾", action: chooseExportFolder)
+        } message: {
+            Text("JSON 會包含這段對話的偏好及其依據。檔案不會加密或隨本機記憶刪除。若選擇雲端資料夾，檔案可能依該服務的設定同步。")
+        }
+        .background {
+            if let exportRequest, exportWrite == nil {
+                ExportFolderPicker(request: exportRequest, receive: receiveExportFolder)
+                    .id(exportRequest.id)
+            }
+        }
+        .onDisappear(perform: clearExport)
         .onChange(of: scope) {
+            clearExport()
             clearEditor()
             clearSearch()
             reload()
@@ -148,6 +182,7 @@ struct LocalMemoryView: View {
             if scenePhase == .active {
                 reload()
             } else {
+                if scenePhase == .background { clearExport() }
                 clearEditor()
                 clearSearch()
                 consent = nil
@@ -161,6 +196,7 @@ struct LocalMemoryView: View {
             if let expiresAt = editor.expiresAt, expiresAt <= Date() { clearEditor() }
             reload()
             if selectedConsent == nil {
+                clearExport()
                 clearEditor()
                 clearSearch()
             }
@@ -284,6 +320,7 @@ struct LocalMemoryView: View {
     }
 
     private func reset() {
+        clearExport()
         do {
             try LocalMemoryPersistence.reset()
         } catch {
@@ -324,6 +361,7 @@ struct LocalMemoryView: View {
 
     private func change(_ operation: (LocalPreferenceStore, PreferenceConsent) throws -> Void) {
         guard let consent = selectedConsent else { return }
+        clearExport()
         do {
             guard let store = try LocalMemoryPersistence.open() else {
                 reload()
@@ -370,5 +408,86 @@ struct LocalMemoryView: View {
     private func clearSearch() {
         searchText = ""
         submittedQuery = ""
+    }
+
+    private func chooseExportFolder() {
+        guard let consent = selectedConsent, scenePhase == .active else { return }
+        exportSucceeded = nil
+        exportRequest = PreferenceExportRequest(consent: consent)
+    }
+
+    private func receiveExportFolder(_ request: PreferenceExportRequest, result: Result<[URL], any Error>) {
+        guard exportRequest?.id == request.id, scope == request.consent.scope, scenePhase != .background else { return }
+        guard case let .success(urls) = result, urls.count == 1 else {
+            clearExport()
+            if case let .failure(error) = result, (error as? CocoaError)?.code != .userCancelled {
+                exportSucceeded = false
+            }
+            return
+        }
+        let folder = urls[0]
+        let consent = request.consent
+        exportWrite = Task {
+            let write = Task.detached(priority: .userInitiated) {
+                try Self.writePreferenceExport(for: consent, to: folder)
+            }
+            let result = await withTaskCancellationHandler { await write.result } onCancel: { write.cancel() }
+            guard exportRequest?.id == request.id else { return }
+            clearExport()
+            if case .success = result { exportSucceeded = true } else { exportSucceeded = false }
+        }
+    }
+
+    private nonisolated static func writePreferenceExport(for consent: PreferenceConsent, to folder: URL) throws {
+        try Task.checkCancellation()
+        guard folder.isFileURL, folder.startAccessingSecurityScopedResource() else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        defer { folder.stopAccessingSecurityScopedResource() }
+
+        var coordinationError: NSError?
+        var writeResult: Result<Void, any Error>?
+        NSFileCoordinator().coordinate(writingItemAt: folder, options: .forMerging, error: &coordinationError) { folder in
+            writeResult = Result {
+                try Task.checkCancellation()
+                guard let store = try LocalMemoryPersistence.open() else {
+                    throw LocalPreferenceStore.StoreError.inactiveConsent
+                }
+                let name = "ReplyKit-Preferences-\(UUID().uuidString).json"
+                let destination = folder.appending(path: name, directoryHint: .notDirectory)
+                try store.withPreferenceExport(for: consent, clock: { Date() }) { data in
+                    try Task.checkCancellation()
+                    try data.write(to: destination, options: [.withoutOverwriting, .completeFileProtection])
+                }
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let writeResult else { throw CocoaError(.fileWriteUnknown) }
+        try writeResult.get()
+    }
+
+    private func clearExport() {
+        confirmingExport = false
+        exportRequest = nil
+        exportWrite?.cancel()
+        exportWrite = nil
+        exportSucceeded = nil
+    }
+
+    private struct ExportFolderPicker: View {
+        let request: PreferenceExportRequest
+        let receive: (PreferenceExportRequest, Result<[URL], any Error>) -> Void
+        @State private var isPresented = false
+
+        var body: some View {
+            Color.clear
+                .allowsHitTesting(false)
+                .task { isPresented = true }
+                .fileImporter(isPresented: $isPresented, allowedContentTypes: [.folder], allowsMultipleSelection: false) {
+                    receive(request, $0)
+                } onCancellation: {
+                    receive(request, .failure(CocoaError(.userCancelled)))
+                }
+        }
     }
 }

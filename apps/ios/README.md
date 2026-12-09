@@ -81,6 +81,8 @@ In a Session, **匯入截圖** opens the system Files picker for a PNG, JPEG or 
 
 In **本機記憶**, search the selected conversation's preferences and their evidence. **更正這項偏好的依據** previews an edit. Confirming retires the former evidence and preferences derived from it, then saves the one preference confirmed in the dialog with its original expiry.
 
+**匯出這段對話的偏好** asks for confirmation and a Files destination. The JSON contains current preferences and evidence for that conversation. Choose **On My iPhone** to keep the copy local. Exported copies have their own lifecycle outside ReplyKit.
+
 ## Release bundle verification
 
 Run `apps/ios/Tests/check-release-bundle.sh` from the repository root for the unsigned Simulator package. To check the unsigned iPhoneOS package, export the approved public HTTPS address as `COMMUNICATION_PRIVACY_POLICY_URL` and run `apps/ios/Tests/check-release-bundle.sh --app-store`. The app shows **隱私權政策** when built with a valid address. Use the same approved URL in App Store Connect and the signed candidate.

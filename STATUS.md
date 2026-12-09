@@ -17,13 +17,13 @@
 - U13 awaits U12. Unsigned Simulator and iPhoneOS Release packaging pass, including the privacy link with a fixture URL. Confirmed local memory reset passed on Simulator. The approved public privacy URL, release review and consolidated signed iPhone acceptance remain pending. See [U13 preparation](evidence/U13.md).
 - I01: done for the Debug Simulator's synthetic Reply demo. One authorized App-to-OpenRouter request passed with US$0.001017 reported cost. Production model egress and U12 benchmarking have their own gates. See [I01 evidence](evidence/I01.md).
 - I02: done. The Traditional Chinese ReplyKit workspace, guide, reply selection and stale-draft guard passed independent Simulator verification. See [I02 evidence](evidence/I02.md).
-- The current offline candidate passed all 50 iOS Simulator core tests, the five baseline UI tests on retry, and a Release Simulator build and launch. See [Simulator evidence](evidence/SIMULATOR.md).
+- The first offline candidate passed 50 Swift tests, five Simulator UI tests on retry, and a Release Simulator build and launch. See [baseline Simulator evidence](evidence/SIMULATOR.md) and current unit evidence below.
 - The local iOS 26.5 spike uses explicit manual import. iOS 27 ScreenCaptureKit and ReplayKit need separate hardware evidence. See [ADR-002](docs/adr/ADR-002-manual-context-spike.md).
 - `units/state.json` records Unit state. Local benchmark smoke timings do not establish release thresholds or model performance.
 
 ## Full product execution
 
-U13 remains the MVP release milestone. [U14–U43](units/index.json) include core Agent, Skills, the full iOS workspace, native platform expansion, provider modes and production acceptance. Current in-progress units have verified increments for [iOS context coverage and screenshot import](evidence/U14.md), [scoped memory search and correction](evidence/U15.md), [synthetic decision routing](evidence/U18.md), and [local skill exchange](evidence/U23.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready work and `./dev status` for waiting dependencies and external blockers.
+U13 remains the MVP release milestone. [U14–U43](units/index.json) include core Agent, Skills, the full iOS workspace, native platform expansion, provider modes and production acceptance. Current in-progress units have verified increments for [iOS context coverage and screenshot import](evidence/U14.md), [scoped memory search, correction and preference export](evidence/U15.md), [synthetic decision routing and bounded recovery](evidence/U18.md), and [local skill exchange with recoverable quarantine](evidence/U23.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready or resumable work and `./dev status` for waiting dependencies and external blockers.
 
 | Surface | Verified today | Release dependency |
 |---|---|---|

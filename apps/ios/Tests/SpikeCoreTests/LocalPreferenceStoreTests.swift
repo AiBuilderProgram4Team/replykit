@@ -143,6 +143,68 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.retrievePreferences(matching: "plan", for: consent, at: now))
     }
 
+    func testPreferenceExportContainsOnlyCurrentEvidenceFromTheRequestedScope() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let otherScope = PreferenceScope(ownerID: scope.ownerID, conversationID: UUID())
+        let other = try store.optIn(for: otherScope, until: end, at: now)
+        _ = try store.savePreference("Other contact", evidenceNote: "Private cross-contact fixture",
+                                     for: other, until: end, at: now)
+        let expiry = now.addingTimeInterval(1)
+        _ = try store.savePreference("Expired", evidenceNote: "Expired fixture",
+                                     for: consent, until: expiry, at: now)
+        let recordedAt = now.addingTimeInterval(0.125)
+        let evidence = try store.addEvidence("使用者明確指定", for: consent, until: end, at: recordedAt)
+        let id = try store.savePreference("先確認時間", evidenceID: evidence, for: consent, until: end, at: recordedAt)
+
+        let data = try store.withPreferenceExport(for: consent, clock: { expiry }) { $0 }
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(result.keys), ["format", "conversationID", "preferences"])
+        XCTAssertEqual(result["format"] as? String, "replykit-preferences/v1")
+        XCTAssertEqual(result["conversationID"] as? String, scope.conversationID.uuidString)
+        let preferences = try XCTUnwrap(result["preferences"] as? [[String: Any]])
+        XCTAssertEqual(preferences.count, 1)
+        let preference = try XCTUnwrap(preferences.first)
+        XCTAssertEqual(Set(preference.keys), ["id", "value", "evidenceID", "evidenceNote", "evidenceRecordedAt", "expiresAt"])
+        XCTAssertEqual(preference["id"] as? String, id.uuidString)
+        XCTAssertEqual(preference["value"] as? String, "先確認時間")
+        XCTAssertEqual(preference["evidenceID"] as? String, evidence.uuidString)
+        XCTAssertEqual(preference["evidenceNote"] as? String, "使用者明確指定")
+        XCTAssertEqual(preference["evidenceRecordedAt"] as? Double, recordedAt.timeIntervalSince1970)
+        XCTAssertEqual(preference["expiresAt"] as? Double, end.timeIntervalSince1970)
+        XCTAssertEqual(try store.withPreferenceExport(for: consent, clock: { expiry }) { $0 }, data)
+        XCTAssertThrowsError(try store.withPreferenceExport(for: consent, clock: { end }) { $0 }) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+        try store.revoke(consent)
+        XCTAssertThrowsError(try store.withPreferenceExport(for: consent, clock: { expiry }) { $0 }) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+    }
+
+    func testPreferenceExportBlocksConcurrentDeletionAndChecksExpiryAtPublication() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let itemExpiry = now.addingTimeInterval(30)
+        let id = try store.savePreference("Synthetic temporary preference", evidenceNote: "Synthetic source",
+                                          for: consent, until: itemExpiry, at: now)
+
+        var times = [now, itemExpiry].makeIterator()
+        XCTAssertThrowsError(try store.withPreferenceExport(for: consent, clock: { times.next() ?? itemExpiry }) { _ in
+            XCTFail("Expired evidence reached the file writer.")
+        })
+
+        try withDatabase { otherConnection in
+            try store.withPreferenceExport(for: consent, clock: { now }) { _ in
+                XCTAssertEqual(sqlite3_exec(otherConnection, "DELETE FROM evidence", nil, nil, nil), SQLITE_BUSY)
+            }
+        }
+        try store.deletePreference(id, for: consent)
+        let data = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
+        let output = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual((output["preferences"] as? [Any])?.count, 0)
+    }
+
     func testCorrectingEvidenceAtomicallyInvalidatesDerivedPreferences() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let consent = try store.optIn(for: scope, until: end, at: now)
