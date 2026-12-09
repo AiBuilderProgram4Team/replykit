@@ -100,6 +100,26 @@ class BenchmarkReviewTests(unittest.TestCase):
         packet["assignments"][0]["left"]["facts"][0] = "Different text"
         self.assertEqual(review.packet(0)["assignments"][0]["left"]["facts"][0], original)
 
+    def test_report_exposes_overlap_and_repeat_exposure_without_reviewer_ids(self):
+        review = self.prepare()
+        first, second = review.packet(0), review.packet(1)
+        pair = first["assignments"][0]
+        reversed_pair = next(row for row in second["assignments"]
+                             if row["left"] == pair["right"] and row["right"] == pair["left"])
+        original = self.rating(first, pair)
+        report = review_summary(review, [encode(item) for item in (
+            original, original | {"reviewer_id": "second-reviewer"}, self.rating(second, reversed_pair),
+        )])
+        self.assertEqual(report["review_coverage"], {
+            "by_pass": [
+                {"pass_index": 0, "expected": 6, "rateable": 6, "rated": 1, "rated_by_at_least_two": 1},
+                {"pass_index": 1, "expected": 6, "rateable": 6, "rated": 1, "rated_by_at_least_two": 0},
+            ],
+            "pairs_with_same_reviewer_in_both_passes": 1,
+        })
+        self.assertNotIn("reviewer-1", json.dumps(report))
+        self.assertNotIn("second-reviewer", json.dumps(report))
+
     def test_failed_slots_are_unrateable_and_missing_slots_fail_closed(self):
         self.responses["responses"][0]["result"] = None
         review = self.prepare()

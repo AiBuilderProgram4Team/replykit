@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import secrets
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from html import escape
@@ -194,9 +195,33 @@ def _parse_ratings(review: PreparedReview, documents: Sequence[bytes]) -> tuple[
     return tuple(ratings)
 
 
+def _review_coverage(review: PreparedReview, ratings: Sequence[BlindRating]) -> dict:
+    reviewers_by_assignment: dict[str, set[str]] = defaultdict(set)
+    for rating in ratings:
+        reviewers_by_assignment[rating.assignment_id].add(rating.reviewer_id)
+
+    by_pass = [dict(pass_index=index, expected=0, rateable=0, rated=0, rated_by_at_least_two=0) for index in range(2)]
+    reviewers_by_pair: dict[tuple[str, frozenset[str]], list[set[str]]] = defaultdict(lambda: [set(), set()])
+    for assignment in review.assignments:
+        counts = by_pass[assignment.pass_index]
+        reviewers = reviewers_by_assignment.get(assignment.assignment_id, set())
+        counts["expected"] += 1
+        counts["rateable"] += review.rateable(assignment)
+        counts["rated"] += bool(reviewers)
+        counts["rated_by_at_least_two"] += len(reviewers) >= 2
+        pair = assignment.case_id, frozenset((assignment.left_variant, assignment.right_variant))
+        reviewers_by_pair[pair][assignment.pass_index] = reviewers
+    return {
+        "by_pass": by_pass,
+        "pairs_with_same_reviewer_in_both_passes": sum(bool(first & second)
+                                                       for first, second in reviewers_by_pair.values()),
+    }
+
+
 def review_summary(review: PreparedReview, documents: Sequence[bytes]) -> dict:
     try:
-        paired = paired_summary(review.assignments, _parse_ratings(review, documents),
+        ratings = _parse_ratings(review, documents)
+        paired = paired_summary(review.assignments, ratings,
                                 cases=review.cases, dimensions=review.dimensions)
     except (TypeError, ValueError) as error:
         if isinstance(error, BenchmarkError):
@@ -208,6 +233,7 @@ def review_summary(review: PreparedReview, documents: Sequence[bytes]) -> dict:
         "run_config_digest": review.run_config_digest,
         "response_artifact_digest": review.response_artifact_digest,
         "unrateable_assignments": sum(not review.rateable(assignment) for assignment in review.assignments),
+        "review_coverage": _review_coverage(review, ratings),
         "paired": paired,
     }
 

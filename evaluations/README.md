@@ -35,6 +35,10 @@ The sufficiency form presents the context and intended action. Reviewers choose 
 
 The combined report accepts `--ratings` and `--labels` once per downloaded review file. For measured runs, provide the independent verifier's `--verified-responses-digest`, `--verified-decisions-digest` and `--verified-operations-digest`. The report keeps unconfirmed cost, missing labels and per-stage CLI latency separate. The holdout diagnostic and the full product acceptance keep their own criteria.
 
+Check `review_coverage` before interpreting preferences. It counts planned and rateable presentations per pass, how many have ratings from at least two distinct reviewer IDs, and how many case pairs the same reviewer saw in both orientations. It prints aggregate counts only. The coordinator verifies reviewer identities and checks these counts against the study design.
+
+`preference_interval` describes the second arm's win share among decisive cases in a comparison or slice. Each case contributes at most once after combining the two orientations. The 95% Wilson interval assumes independent cases and is descriptive. Ties, order flips, unresolved conflicting votes and missing ratings stay visible outside the decisive denominator. Preserve original ratings and adjudicate conflicts under the frozen rubric before using results for a decision. [NIST interval method](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm)
+
 ## OpenRouter baseline pilot
 
 `python -m evaluations.openrouter_pilot` prints the frozen three-case baseline plan without reading account credentials or sending a request. A live pilot requires approval for up to three calls under US$0.02, the effective retention confirmation, and `--approval-id <recorded-uuid> --confirm-budget-and-retention`. Its exclusive local marker prevents reuse. Requests stop if usage is unavailable or a reported charge exceeds its estimate. This pilot checks output shape and records per-case costs and local execution time for Reply, Understand and Review. It yields no human comparison or user-facing latency evidence.

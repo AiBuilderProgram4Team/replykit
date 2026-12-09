@@ -96,6 +96,36 @@ class PairedMetricsTests(unittest.TestCase):
             with self.subTest(ratings=ratings), self.assertRaises(ValueError):
                 self.summarize(ratings)
 
+    def test_conflicting_votes_require_adjudication_and_cannot_become_a_win(self):
+        vote = BlindRating("pair-one", "judge-a", "human", {"clarity": 1}, {"clarity": 3}, "right")
+        report = self.summarize((
+            vote, replace(vote, reviewer_id="judge-b", preference="left"),
+            replace(vote, assignment_id="pair-two", reviewer_id="judge-c", preference="left"),
+        ))["by_origin"]["human"]["comparisons"]["A/B"]["summary"]
+        self.assertEqual(report["preference"], {
+            "first_wins": 0, "second_wins": 0, "ties": 0, "unknown": 1, "order_flips": 0,
+        })
+        self.assertEqual(report["preference_cases_with_conflicting_votes"], 1)
+        self.assertEqual(report["preference_agreement"], {"agreeing": 0, "comparable": 1, "rate": 0})
+        self.assertEqual(report["preference_interval"], {
+            "decisive_cases": 0, "second_win_share": None, "wilson95": None,
+        })
+
+    def test_preference_interval_counts_decisive_cases_once_across_both_orders(self):
+        vote = BlindRating("pair-one", "judge-a", "human", {"clarity": 1}, {"clarity": 3}, "right")
+        report = self.summarize((
+            vote, replace(vote, reviewer_id="judge-b"),
+            replace(vote, assignment_id="pair-two", reviewer_id="judge-c", preference="left"),
+            replace(vote, assignment_id="pair-three"), replace(vote, assignment_id="pair-four"),
+        ))["by_origin"]["human"]["comparisons"]["A/B"]["summary"]
+        self.assertEqual(report["preference"]["ties"], 1)
+        self.assertEqual(report["preference"]["order_flips"], 1)
+        interval = report["preference_interval"]
+        self.assertEqual(interval["decisive_cases"], 1)
+        self.assertEqual(interval["second_win_share"], 1)
+        self.assertAlmostEqual(interval["wilson95"][0], 0.206549, places=6)
+        self.assertEqual(interval["wilson95"][1], 1)
+
     def test_repeated_pass_cannot_look_counterbalanced(self):
         assignments = (self.pairs[0], replace(self.pairs[1], pass_index=0))
         with self.assertRaises(ValueError):

@@ -59,6 +59,13 @@ class BenchmarkReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["coverage"]["response_slots"], {"expected": 16, "available": 8})
         self.assertEqual(report["coverage"]["decision_slots"], {"expected": 4, "available": 4})
         self.assertEqual(report["coverage"]["pair_assignments"], {"expected": 48, "rateable": 24, "rated": 1})
+        self.assertEqual(report["review_coverage"], {
+            "by_pass": [
+                {"pass_index": 0, "expected": 24, "rateable": 12, "rated": 1, "rated_by_at_least_two": 0},
+                {"pass_index": 1, "expected": 24, "rateable": 12, "rated": 0, "rated_by_at_least_two": 0},
+            ],
+            "pairs_with_same_reviewer_in_both_passes": 0,
+        })
         self.assertEqual(report["coverage"]["decision_cases"], {"expected": 2, "labeled": 1})
         self.assertEqual(report["billing"]["confirmed_total_usd"], "0")
         self.assertIn("synthetic_rehearsal", report["operational"]["by_origin"])

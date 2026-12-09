@@ -203,7 +203,8 @@ def build_report(
         "operation_statuses": dict(statuses), "port_invocations": dict(calls),
         "operational": {"latency_scope": "local_cli_stage_elapsed", "decision_reuse": "C_to_D",
                         **operation_summary(observations)},
-        "billing": billing, "paired_review": paired, "decision_calibration": decision,
+        "billing": billing, "paired_review": paired, "review_coverage": human["review_coverage"],
+        "decision_calibration": decision,
     }
 
 

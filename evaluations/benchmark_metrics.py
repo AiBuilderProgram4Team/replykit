@@ -3,7 +3,7 @@ import random
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from statistics import fmean
+from statistics import NormalDist, fmean
 from typing import Protocol
 
 
@@ -16,6 +16,7 @@ HARD_FAILURES = (
 _RATING_ORIGINS = frozenset({"human", "synthetic_rehearsal"})
 _OPERATION_ORIGINS = frozenset({"measured", "synthetic_rehearsal"})
 _VARIANTS = frozenset("ABCD")
+_NORMAL_95_SQUARED = NormalDist().inv_cdf(0.975) ** 2
 
 
 class CaseMetadata(Protocol):
@@ -187,10 +188,12 @@ def _comparison_summary(variants, entries, observed, dimensions) -> dict:
     preferences = dict(first_wins=0, second_wins=0, ties=0, unknown=0, order_flips=0)
     failures = {variant: Counter() for variant in variants}
     complete_cases = agreeing = comparable = 0
+    conflicting_cases = 0
 
     for _, positions in sorted(entries.items()):
         order_means = {}
         order_votes = {}
+        conflicting_votes = False
         for left, assignment_id in sorted(positions.items()):
             ratings = observed.get(assignment_id, ())
             if not ratings:
@@ -212,11 +215,13 @@ def _comparison_summary(variants, entries, observed, dimensions) -> dict:
             agreeing += sum(count * (count - 1) // 2 for count in votes.values())
             comparable += vote_count * (vote_count - 1) // 2
             order_means[left] = means
-            order_votes[left] = _sign(votes[1] - votes[-1]) if vote_count else None
+            conflicting_votes |= len(votes) > 1
+            order_votes[left] = next(iter(votes)) if len(votes) == 1 else None
             orders[left]["assignments"] += 1
             orders[left]["ratings"] += len(ratings)
             orders[left]["second_minus_first"].append(means)
 
+        conflicting_cases += conflicting_votes
         if len(order_means) != 2:
             continue
         complete_cases += 1
@@ -248,12 +253,27 @@ def _comparison_summary(variants, entries, observed, dimensions) -> dict:
         "incomplete_cases": len(entries) - complete_cases,
         "dimensions": {dimension: _effect(values) for dimension, values in deltas.items()},
         "preference": preferences,
+        "preference_cases_with_conflicting_votes": conflicting_cases,
+        "preference_interval": _preference_interval(preferences["first_wins"], preferences["second_wins"]),
         "preference_agreement": {
             "agreeing": agreeing, "comparable": comparable, "rate": _fraction(agreeing, comparable),
         },
         "hard_failures": {variant: dict(sorted(counts.items())) for variant, counts in failures.items()},
         "order": order_summary,
     }
+
+
+def _preference_interval(first_wins: int, second_wins: int) -> dict:
+    decisive = first_wins + second_wins
+    if decisive == 0:
+        return {"decisive_cases": 0, "second_win_share": None, "wilson95": None}
+    share = second_wins / decisive
+    z_squared = _NORMAL_95_SQUARED
+    denominator = decisive + z_squared
+    center = (second_wins + z_squared / 2) / denominator
+    half_width = math.sqrt(z_squared * (share * first_wins + z_squared / 4)) / denominator
+    return {"decisive_cases": decisive, "second_win_share": share,
+            "wilson95": [max(0, center - half_width), min(1, center + half_width)]}
 
 
 def _effect(values: list[float]) -> dict:
