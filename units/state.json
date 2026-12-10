@@ -16,7 +16,7 @@
   "I01": {"state": "DONE"},
   "I02": {"state": "DONE"},
   "I03": {"state": "IN_PROGRESS", "reason": "The synthetic Simulator handoff and the signed iPhone offline copy, expiry and revocation passed.", "external_blockers": ["Complete the signed model and keyboard replay and obtain a separately authorized paid request on the verified OpenRouter route."]},
-  "U14": {"state": "IN_PROGRESS", "reason": "Manual sessions support confirmed screenshot overlaps with both source records. Additional layouts and native capture checks remain open.", "external_blockers": ["System capture authorization and immediate revocation require a supported signed iPhone replay."]},
+  "U14": {"state": "IN_PROGRESS", "reason": "Manual sessions support confirmed screenshot overlaps. The iOS share action supports reviewed OCR, local assistance and bounded on-device discussion. Additional layouts and capture checks remain open.", "external_blockers": ["System capture authorization and immediate revocation require a supported signed iPhone replay.", "Screenshot editor handoff and device-model availability, quality and resource measurements require a signed iPhone."]},
   "U15": {"state": "IN_PROGRESS", "external_blockers": ["Encrypted store availability across device lock and unlock requires a signed iPhone replay."]},
   "U16": {"state": "NOT_STARTED"},
   "U17": {"state": "NOT_STARTED"},

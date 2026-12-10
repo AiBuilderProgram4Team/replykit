@@ -30,6 +30,8 @@ ReplyKit 的完整產品是以溝通意圖為核心的 Personal Communication Ag
 
 Context 可透過 Manual Import、Snapshot、短期 Session 或平台允許的 Live 取得。Memory 和 Learning 各自獨立授權。Assistance 包含 Quick Reply、Understand、Firewall、Coach 與 Custom；使用者保留原稿、不回覆及暫時結束對話的選擇。Agent Profile 共用同一套 Runtime，組合 Authentic、Balanced、Growth 策略和情境技能；權限不隨 Profile 擴張。Main App 將個人化、People、Skills、Evolution 和 Privacy 放在各自任務的入口，讓候選學習、分享與撤銷可查閱。
 
+iOS 截圖分享是獨立的 Snapshot 入口。使用者可在 iOS 截圖編輯器選範圍，再於分享面板核對、修改並確認 OCR 片段。回覆比較、理解脈絡和草稿檢查可在面板本機執行。支援裝置端模型時可繼續提問，並可明確選擇是否附上回覆草稿。所有追問限於本次核對的片段，離開面板、修改片段或逾期即失效。選定回覆後由使用者貼到原聊天室，安裝 ReplyKit 鍵盤為選配。
+
 Live Capture Session 由使用者針對指定來源明確啟動，選擇 5、15 或 30 分鐘，並可隨時停止及清除。擷取期間持續顯示狀態與剩餘時間。每次分享仍須符合個別供應商授權。平台若無法可靠辨識來源或提供可見指示，保留 Manual Import、Snapshot 或 Session。各平台的支援證據見 [U31](../units/U31.md)。
 
 ## 範圍

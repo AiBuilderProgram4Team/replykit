@@ -2,6 +2,21 @@
 Feature: Verified context, learning, decision routing, and skills
 
   @FR-FULL-014
+  Scenario: Use a shared screenshot from the chat app
+    Given the user shares one screenshot into ReplyKit from the iOS share sheet
+    When the user checks and confirms the selected or corrected OCR text
+    Then local reply strategies, an uncertainty-aware explanation, and a draft tone check are available in the sheet
+    And copying an explicitly selected reply leaves the original chat draft unchanged until the user pastes
+
+  @FR-FULL-014
+  Scenario: Discuss the confirmed screenshot with the on-device model
+    Given the user confirmed a screenshot excerpt and the on-device model is available
+    When the user asks a follow-up in the share sheet
+    Then the model receives only the confirmed excerpt, the question, and recent turns from the same sheet
+    And a late answer is discarded after the excerpt changes, the action closes, or the session expires
+    And an unavailable on-device model leaves the local tools available without cloud inference
+
+  @FR-FULL-014
   Scenario: Repeated text from different times survives the merge
     Given two authorized frames from one confirmed room that show identical text at different times
     When the context engine collects a new frame in the same session
