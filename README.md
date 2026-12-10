@@ -2,7 +2,7 @@
 
 ReplyKit 是以 iOS 為起點的個人溝通助理。你可以匯入對話、比較不同解讀和回覆策略，再自行選擇要複製的文字。
 
-[網站互動預覽與 Vercel 設定](website/README.md)
+[網站互動預覽](https://replykit-three.vercel.app/) · [本機預覽與 Vercel 設定](website/README.md)
 
 ## 目前可用
 
