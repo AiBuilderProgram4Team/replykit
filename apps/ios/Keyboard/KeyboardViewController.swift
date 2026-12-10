@@ -4,14 +4,29 @@ import UniformTypeIdentifiers
 final class KeyboardViewController: UIInputViewController {
     private enum Panel: Equatable {
         case typing
-        case suggestion(OfflineSuggestion.Answer)
+        case pastedExcerpt(String)
+        case suggestion(OfflineSuggestion.Answer, ReplySource)
         case agent(available: Bool, review: OfflineToneReview?)
         case modelReplies([OfflineReply]?)
     }
 
-    private enum ToolPanel { case assistance, agent, modelReplies }
+    private enum ToolPanel { case assistance, agent, modelReplies, pastedExcerpt }
 
-    private enum ReplySource { case offline, model }
+    private enum ReplySource: Equatable { case offline, pasted, model }
+
+    private struct PasteRequest: Equatable {
+        let id = UUID()
+        let document: UUID
+        let startedAt: Date
+    }
+
+    private enum ContextSource {
+        case app
+        case loading(PasteRequest)
+        case pasted(ManualSnapshot, document: UUID)
+        case empty
+        case invalid
+    }
 
     private enum CopyState { case ready, copied, unavailable }
 
@@ -36,6 +51,12 @@ final class KeyboardViewController: UIInputViewController {
     private let footerHint = UILabel()
     private lazy var handoffSteps = label("", style: .caption1, color: .secondaryLabel)
     private let store = SnapshotStore.appGroupStore()
+    private var contextSource = ContextSource.app
+
+    private var usesAppContext: Bool {
+        if case .app = contextSource { return true }
+        return false
+    }
     private var actionButtons: [UIButton] = []
     private var refreshTask: Task<Void, Never>?
     private var assistance = OfflineAssistance()
@@ -85,7 +106,7 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var modelRepliesButton = button(
         "AI 回覆", identifier: "keyboardModelReplies", symbol: "sparkles", showsTitle: false
     ) { [weak self] in
-        guard let self else { return }
+        guard let self, usesAppContext else { return }
         toolPanel = .modelReplies
         selectedReply = nil
         refreshStatus()
@@ -94,6 +115,12 @@ final class KeyboardViewController: UIInputViewController {
         self?.copySelectedReply()
     }
     private lazy var footerGlobe = globeButton()
+    private lazy var clearPastedContextButton = button(
+        "清除貼上的對話", identifier: "keyboardClearPastedConversation", symbol: "xmark.circle", showsTitle: false
+    ) { [weak self] in
+        self?.clearPastedContext()
+        self?.refreshStatus()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -123,6 +150,18 @@ final class KeyboardViewController: UIInputViewController {
         let header = UIStackView(arrangedSubviews: [statusIcon, contextLabels])
         header.alignment = .center
         header.spacing = 6
+        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        let pasteStyle = UIPasteControl.Configuration()
+        pasteStyle.displayMode = .iconOnly
+        let pasteControl = UIPasteControl(configuration: pasteStyle)
+        pasteControl.target = self
+        pasteControl.accessibilityLabel = "貼上聊天紀錄"
+        pasteControl.accessibilityIdentifier = "keyboardPasteConversation"
+        pasteControl.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        pasteControl.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        clearPastedContextButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        header.addArrangedSubview(clearPastedContextButton)
+        header.addArrangedSubview(pasteControl)
         let tabStrip = keyRow(actionButtons + [agent])
         tabStrip.spacing = 2
         let tabs = UIView()
@@ -234,12 +273,84 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         refreshTask?.cancel()
         refreshTask = nil
+        if !usesAppContext { contextSource = .empty }
+        resetAssistance()
+        refreshStatus()
+        super.viewWillDisappear(animated)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        let request = PasteRequest(document: textDocumentProxy.documentIdentifier, startedAt: Date())
+        contextSource = .loading(request)
+        resetAssistance()
+        refreshStatus()
+
+        guard itemProviders.count == 1, let provider = itemProviders.first else {
+            finishPaste(nil, for: request)
+            return
+        }
+        provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+            let snapshot = (object as? String).flatMap { text in
+                let candidate = ManualSnapshot(text: text, createdAt: request.startedAt)
+                return candidate.containsValidText ? candidate : nil
+            }
+            Task { @MainActor [weak self] in
+                self?.finishPaste(snapshot, for: request)
+            }
+        }
+    }
+
+    private func finishPaste(_ snapshot: ManualSnapshot?, for request: PasteRequest) {
+        guard case let .loading(activeRequest) = contextSource, activeRequest == request else {
+            return
+        }
+        guard request.document == textDocumentProxy.documentIdentifier else {
+            clearPastedContext()
+            refreshStatus()
+            return
+        }
+
+        if let snapshot, snapshot.isCurrent(at: Date()) {
+            contextSource = .pasted(snapshot, document: request.document)
+            toolPanel = .pastedExcerpt
+        } else {
+            contextSource = .invalid
+        }
+        refreshStatus()
+    }
+
+    private func clearPastedContext() {
+        contextSource = .empty
+        resetAssistance()
+    }
+
+    private func resetAssistance() {
         toolPanel = .assistance
         assistance = OfflineAssistance()
         toneReview = nil
         selectedReply = nil
-        refreshStatus()
-        super.viewWillDisappear(animated)
+    }
+
+    private func currentSnapshot(at now: Date) -> ManualSnapshot? {
+        switch contextSource {
+        case .app:
+            return try? store?.read(at: now)
+        case let .loading(request):
+            if request.document != textDocumentProxy.documentIdentifier
+                || now < request.startedAt
+                || now >= request.startedAt.addingTimeInterval(ManualSnapshot.lifetime) {
+                clearPastedContext()
+            }
+            return nil
+        case let .pasted(snapshot, document):
+            guard document == textDocumentProxy.documentIdentifier, snapshot.isCurrent(at: now) else {
+                clearPastedContext()
+                return nil
+            }
+            return snapshot
+        case .empty, .invalid:
+            return nil
+        }
     }
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
@@ -293,7 +404,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func request(_ action: AssistanceAction) {
         let now = Date()
-        let snapshot = try? store?.read(at: now)
+        let snapshot = currentSnapshot(at: now)
         toolPanel = .assistance
         toneReview = nil
         selectedReply = nil
@@ -314,7 +425,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func reviewTone() {
         let now = Date()
-        toneReview = OfflineToneReview(snapshot: try? store?.read(at: now), at: now)
+        toneReview = OfflineToneReview(snapshot: currentSnapshot(at: now), at: now)
         refreshStatus()
     }
 
@@ -343,20 +454,21 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func validatedReplies(at now: Date) -> (primary: OfflineReply, alternate: OfflineReply, expiresAt: Date)? {
-        guard let snapshot = try? store?.read(at: now),
+        guard let snapshot = currentSnapshot(at: now),
               let suggestion = assistance.copy(snapshot: snapshot, at: now), suggestion.action == .reply else {
             return nil
         }
 
         if toolPanel == .modelReplies {
-            guard case let .modelReplies(shown?) = renderedPanel, shown.count == 2,
+            guard usesAppContext, case let .modelReplies(shown?) = renderedPanel, shown.count == 2,
                   let current = try? store?.modelReplies(for: snapshot, at: now), shown == current else {
                 return nil
             }
             return (current[0], current[1], snapshot.expiresAt)
         }
 
-        guard toolPanel == .assistance, renderedPanel == .suggestion(suggestion.answer),
+        let source: ReplySource = usesAppContext ? .offline : .pasted
+        guard toolPanel == .assistance, renderedPanel == .suggestion(suggestion.answer, source),
               case let .reply(primary, alternate) = suggestion.answer else {
             return nil
         }
@@ -365,24 +477,33 @@ final class KeyboardViewController: UIInputViewController {
 
     private func refreshStatus() {
         let now = Date()
-        let snapshot = try? store?.read(at: now)
+        let snapshot = currentSnapshot(at: now)
         assistance.recheck(snapshot: snapshot, at: now)
         if toneReview?.matches(snapshot: snapshot, at: now) == false {
             toneReview = nil
         }
         let available = OfflineAssistance.canRequest(snapshot: snapshot, at: now)
-        actionButtons.forEach { $0.isEnabled = available }
+        for button in actionButtons {
+            button.isEnabled = available
+            if available {
+                button.accessibilityTraits.remove(.notEnabled)
+            } else {
+                button.accessibilityTraits.insert(.notEnabled)
+            }
+        }
 
         var selectedAction: AssistanceAction?
         let panel: Panel
         if toolPanel == .agent {
             panel = .agent(available: available, review: toneReview)
+        } else if toolPanel == .pastedExcerpt, let snapshot {
+            panel = .pastedExcerpt(snapshot.text)
         } else if case let .result(suggestion) = assistance.state {
             selectedAction = suggestion.action
-            if toolPanel == .modelReplies, let snapshot {
+            if toolPanel == .modelReplies, usesAppContext, let snapshot {
                 panel = .modelReplies(try? store?.modelReplies(for: snapshot, at: now))
             } else {
-                panel = .suggestion(suggestion.answer)
+                panel = .suggestion(suggestion.answer, usesAppContext ? .offline : .pasted)
             }
         } else {
             toolPanel = .assistance
@@ -392,15 +513,28 @@ final class KeyboardViewController: UIInputViewController {
 
         if let snapshot, available {
             let expiry = snapshot.expiresAt.formatted(date: .omitted, time: .standard)
-            status.text = assistance.state == .contextChanged
-                ? "脈絡已更新，有效至 \(expiry)"
-                : "對話脈絡有效至 \(expiry)"
-            contextExcerpt.text = "已確認片段：\(snapshot.previewText)"
+            if usesAppContext {
+                status.text = assistance.state == .contextChanged
+                    ? "脈絡已更新，有效至 \(expiry)"
+                    : "對話脈絡有效至 \(expiry)"
+                contextExcerpt.text = "已確認片段：\(snapshot.previewText)"
+            } else {
+                status.text = "貼上的片段 · 有效至 \(expiry)"
+                contextExcerpt.text = snapshot.previewText
+            }
             contextExcerpt.isHidden = false
         } else {
-            status.text = "先在 ReplyKit 加入對話脈絡"
+            switch contextSource {
+            case .loading: status.text = "正在載入貼上的文字"
+            case .invalid: status.text = "沒有可用的聊天文字，請貼上較短的片段"
+            default: status.text = "貼上聊天文字即可開始"
+            }
             contextExcerpt.text = nil
             contextExcerpt.isHidden = true
+        }
+        switch contextSource {
+        case .loading, .pasted: clearPastedContextButton.isHidden = false
+        default: clearPastedContextButton.isHidden = true
         }
         statusIcon.image = UIImage(systemName: available ? "checkmark.circle" : "circle.dashed")
         statusIcon.tintColor = available ? Self.accent : .secondaryLabel
@@ -413,8 +547,8 @@ final class KeyboardViewController: UIInputViewController {
             }
             setSelected(toolPanel == .agent, on: agent)
         }
-        if case let .suggestion(.reply(primary, alternate)) = panel {
-            updateHandoff(primary: primary, alternate: alternate, source: .offline)
+        if case let .suggestion(.reply(primary, alternate), source) = panel {
+            updateHandoff(primary: primary, alternate: alternate, source: source)
         } else if case let .modelReplies(replies?) = panel, replies.count == 2 {
             updateHandoff(primary: replies[0], alternate: replies[1], source: .model)
         }
@@ -436,6 +570,9 @@ final class KeyboardViewController: UIInputViewController {
         switch panel {
         case .typing:
             break
+        case let .pastedExcerpt(text):
+            footerHint.text = "核對這段文字後，選擇回覆、解析或評估。"
+            addPreviewRow(title: "貼上的聊天紀錄", text: text, identifier: "keyboardPastedConversation")
         case let .modelReplies(replies):
             footerHint.accessibilityIdentifier = "keyboardModelHandoffHint"
             footerHint.text = "OpenRouter"
@@ -470,15 +607,15 @@ final class KeyboardViewController: UIInputViewController {
             } else {
                 addPreviewRow(
                     title: "檢查已確認的片段",
-                    text: "要檢查其他句子，請在 ReplyKit 貼入並確認原句。",
+                    text: "貼上想檢查的句子，再點選語氣檢查。",
                     identifier: "keyboardAgentGuide"
                 )
             }
-        case let .suggestion(answer):
-            footerHint.text = "本機範例"
+        case let .suggestion(answer, source):
+            footerHint.text = "本機輔助"
             switch answer {
             case let .reply(primary, alternate):
-                modelRepliesButton.isHidden = false
+                modelRepliesButton.isHidden = source != .offline
                 addPreviewRow(
                     title: primary.strategy, text: primary.text, identifier: "keyboardReplyPrimary",
                     tradeoff: primary.tradeoff, replyChoice: .primary
@@ -513,8 +650,13 @@ final class KeyboardViewController: UIInputViewController {
                 footerHint.text = "已複製，請核對對象再貼上。"
                 instructions = "\(sourceName) \(selection)已複製，請在聊天輸入欄核對對象再貼上。"
             case .unavailable:
-                footerHint.text = "請到 ReplyKit 複製"
-                instructions = "無法確認複製。請到 ReplyKit 的\(destination)選 \(selection)複製，再核對對象並貼上。"
+                if source == .pasted {
+                    footerHint.text = "複製失敗，請重試"
+                    instructions = "無法確認複製。請再次點「複製回覆」，或手動輸入文字。"
+                } else {
+                    footerHint.text = "請到 ReplyKit 複製"
+                    instructions = "無法確認複製。請到 ReplyKit 的\(destination)選 \(selection)複製，再核對對象並貼上。"
+                }
             }
             footerHint.accessibilityLabel = instructions
             handoffSteps.text = instructions

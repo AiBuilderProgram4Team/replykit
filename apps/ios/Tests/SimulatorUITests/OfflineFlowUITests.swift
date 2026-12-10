@@ -1336,7 +1336,7 @@ final class OfflineFlowUITests: XCTestCase {
         composer.tap()
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         XCTAssertFalse(reply.isEnabled)
-        XCTAssertEqual(host.staticTexts["keyboardContextStatus"].label, "先在 ReplyKit 加入對話脈絡")
+        XCTAssertEqual(host.staticTexts["keyboardContextStatus"].label, "貼上聊天文字即可開始")
         XCTAssertFalse(host.staticTexts["keyboardContextExcerpt"].exists)
         host.buttons["Agent"].tap()
         XCTAssertFalse(host.buttons["keyboardAgentTone"].isEnabled)
@@ -1373,6 +1373,84 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(copy.waitForNonExistence(timeout: 5), "A draft change must dismiss the previous copy action")
     }
 
+    func testThirdPartyKeyboardImportsConversationAndCopiesOfflineReply() {
+        let app = XCUIApplication()
+        app.launch()
+        app.terminate()
+
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-keyboard-paste-fixture"]
+        let composer = activateReplyKitKeyboard(in: host)
+        let reply = host.buttons["Reply"]
+        let excerpt = host.staticTexts["keyboardPastedConversation"]
+        let contextStatus = host.staticTexts["keyboardContextExcerpt"]
+        let initialContext = contextStatus.exists ? contextStatus.label : nil
+        XCTAssertFalse(excerpt.exists)
+
+        let pasteConversation = host.buttons["keyboardPasteConversation"]
+        XCTAssertTrue(pasteConversation.exists, "The keyboard must expose a system paste control")
+        host.buttons["copyConversationFixture"].tap()
+        composer.tap()
+        XCTAssertFalse(excerpt.exists)
+        XCTAssertEqual(contextStatus.exists ? contextStatus.label : nil, initialContext,
+                       "Copying in the chat app must not import anything")
+        XCTAssertTrue(pasteConversation.isEnabled)
+        pasteConversation.tap()
+
+        XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
+        XCTAssertEqual(excerpt.label, "明天下午三點方便嗎？")
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        XCTAssertTrue(reply.isEnabled)
+
+        reply.tap()
+        XCTAssertFalse(host.buttons["keyboardModelReplies"].exists)
+        XCTAssertEqual(host.staticTexts["keyboardReplyPrimary"].label, "我先確認一下，再回覆你。")
+        host.buttons["keyboardSelectPrimary"].tap()
+        host.buttons["keyboardCopySelectedReply"].tap()
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        XCTAssertTrue(host.staticTexts["keyboardHandoffHint"].label.contains("已複製"))
+
+        paste(in: host, composer: composer)
+        XCTAssertEqual(composer.value as? String, "我先確認一下，再回覆你。")
+        host.textFields["otherSyntheticComposer"].tap()
+        switchToReplyKitKeyboard(in: host)
+        XCTAssertFalse(excerpt.exists)
+        let nextContext = contextStatus.exists ? contextStatus.label : nil
+        XCTAssertTrue(nextContext == nil || nextContext == initialContext,
+                      "The pasted conversation must never follow the keyboard to another document")
+        if nextContext == nil {
+            XCTAssertTrue(reply.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        }
+    }
+
+    func testInvalidKeyboardPasteDoesNotReuseEarlierAppContext() {
+        let app = XCUIApplication()
+        app.launch()
+        stageContext(in: app)
+
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-keyboard-paste-fixture"]
+        let composer = activateReplyKitKeyboard(in: host)
+        let reply = host.buttons["Reply"]
+        XCTAssertTrue(reply.isEnabled)
+
+        host.buttons["copyBlankConversationFixture"].tap()
+        composer.tap()
+        host.buttons["keyboardPasteConversation"].tap()
+
+        let status = host.staticTexts["keyboardContextStatus"]
+        let invalid = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "沒有可用的聊天文字"),
+            object: status
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [invalid], timeout: 5), .completed)
+        let disabled = reply.wait(for: \.isEnabled, toEqual: false, timeout: 5)
+        if !disabled, reply.isHittable { reply.tap() }
+        XCTAssertFalse(host.staticTexts["keyboardReplyPrimary"].exists)
+        XCTAssertTrue(disabled)
+        XCTAssertFalse(host.staticTexts["keyboardContextExcerpt"].exists)
+    }
+
     private func activateReplyKitKeyboard(in host: XCUIApplication) -> XCUIElement {
         addTeardownBlock { @MainActor in
             let settings = self.installedKeyboards()
@@ -1407,13 +1485,18 @@ final class OfflineFlowUITests: XCTestCase {
         let composer = host.textFields["syntheticComposer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         composer.tap()
+        switchToReplyKitKeyboard(in: host)
+        return composer
+    }
+
+    private func switchToReplyKitKeyboard(in host: XCUIApplication) {
         if !host.buttons["Reply"].exists {
             let globe = host.buttons.matching(NSPredicate(format: "label IN %@", ["Next keyboard", "Switch Keyboard", "Switch keyboard"])).firstMatch
             XCTAssertTrue(globe.waitForExistence(timeout: 5))
             globe.press(forDuration: 1)
             host.descendants(matching: .any)["ReplyKit"].firstMatch.tap()
         }
-        return composer
+        XCTAssertTrue(host.buttons["Reply"].waitForExistence(timeout: 5))
     }
 
     private func installedKeyboards() -> XCUIApplication {

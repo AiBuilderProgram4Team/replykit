@@ -4,6 +4,7 @@ import UIKit
 @main
 struct SyntheticHost: App {
     @State private var message = ""
+    @State private var otherMessage = ""
 
     init() {
         if ProcessInfo.processInfo.arguments.contains("--prepare-import-fixture") {
@@ -35,6 +36,27 @@ struct SyntheticHost: App {
             VStack(alignment: .leading, spacing: 20) {
                 Text("Synthetic Chat").font(.title.bold())
                 Text("Practice partner: Is 3 PM still okay?")
+                if ProcessInfo.processInfo.arguments.contains("--prepare-keyboard-paste-fixture") {
+                    Button("複製對話片段") {
+                        UIPasteboard.general.setItems(
+                            [["public.plain-text": "明天下午三點方便嗎？"]],
+                            options: [.localOnly: true]
+                        )
+                    }
+                    .accessibilityIdentifier("copyConversationFixture")
+                    Button("複製空白片段") {
+                        UIPasteboard.general.setItems(
+                            [["public.plain-text": "  "]],
+                            options: [.localOnly: true]
+                        )
+                    }
+                    .accessibilityIdentifier("copyBlankConversationFixture")
+                    TextField("另一個對話", text: $otherMessage)
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("otherSyntheticComposer")
+                }
                 TextField("Synthetic composer", text: $message)
                     .textFieldStyle(.roundedBorder)
                     .textInputAutocapitalization(.never)
