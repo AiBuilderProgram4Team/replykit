@@ -329,6 +329,8 @@ private struct ManualContextView: View {
     let practice: String
     let openGuide: () -> Void
     @State private var input = ""
+    @State private var pendingPaste: String?
+    @State private var pasteRequestID: UUID?
     @State private var expiresAt: Date?
     @State private var contextPreview: String?
     @State private var status: ContextStatus = .empty
@@ -378,6 +380,18 @@ private struct ManualContextView: View {
 
     private var canUseStagedContext: Bool { canRequestAssistance && !containsUnconfirmedText }
 
+    private var contextStatusMessage: String {
+        if containsUnconfirmedText {
+            switch status {
+            case .empty, .ready, .expired, .revoked, .copied:
+                return "請核對文字後再確認。"
+            default:
+                break
+            }
+        }
+        return status.message
+    }
+
     private var palette: WorkspacePalette { WorkspacePalette(colorScheme) }
 
     var body: some View {
@@ -387,6 +401,11 @@ private struct ManualContextView: View {
                     VStack(spacing: 18) {
                         header
                         if canUseStagedContext {
+                            Label("回到聊天 App，切換到 ReplyKit 鍵盤。選好回覆後複製並貼上。", systemImage: "keyboard")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("workspaceKeyboardNextStep")
                             Button {
                                 request(.reply)
                                 scroll.scrollTo("replyWorkbench", anchor: .top)
@@ -422,11 +441,22 @@ private struct ManualContextView: View {
             .navigationTitle("ReplyKit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .alert("取代目前草稿？", isPresented: Binding(
+                get: { pendingPaste != nil },
+                set: { if !$0 { pendingPaste = nil } }
+            ), presenting: pendingPaste) { text in
+                Button("取代草稿") { _ = adoptConversation(text) }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("剪貼簿的文字會取代尚未確認的內容。")
+            }
             .onAppear { if isCurrent { refresh() } }
+            .onDisappear { pasteRequestID = nil }
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active {
                     refresh()
                 } else {
+                    pasteRequestID = nil
                     clearAssistance()
                 }
             }
@@ -454,52 +484,61 @@ private struct ManualContextView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                Text("我的助理")
-                    .font(.largeTitle.weight(.bold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                Button(action: openGuide) {
-                    Image(systemName: "questionmark.circle").font(.title2).frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("使用指南")
-                .accessibilityIdentifier("workspaceHelp")
-            }
-            VStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .fill(RadialGradient(colors: [palette.accent.opacity(0.62), palette.accent.opacity(0.1), .clear],
-                                             center: .center, startRadius: 4, endRadius: 43))
-                        .frame(width: 86, height: 86)
-                    Ellipse()
-                        .strokeBorder(palette.accent.opacity(0.60), lineWidth: 1)
-                        .frame(width: 75, height: 32)
-                        .rotationEffect(.degrees(-28))
-                    Image(systemName: "text.bubble.fill")
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                }
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.headline)
+                .foregroundStyle(palette.accent)
+                .padding(10)
+                .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityHidden(true)
-                Text("ReplyKit")
-                    .font(.title2.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("workspaceTitle")
-                Text("本機離線助理")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            Text("ReplyKit")
+                .font(.title2.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("workspaceTitle")
+            Spacer(minLength: 8)
+            Button(action: openGuide) {
+                Image(systemName: "questionmark.circle")
+                    .font(.title2)
+                    .frame(minWidth: 44, minHeight: 44)
             }
-            .frame(maxWidth: .infinity)
-            .multilineTextAlignment(.center)
-            Divider().padding(.top, 6)
+            .accessibilityLabel("使用指南")
+            .accessibilityIdentifier("workspaceHelp")
         }
     }
 
     private var contextPanel: some View {
         panel {
-            heading("貼入對話", icon: "text.bubble")
-            Text("只貼需要參考的片段，對話會在本機暫存最多 5 分鐘。")
-                .font(.subheadline)
+            heading("加入對話", icon: "text.bubble")
+            let pasteLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            pasteLayout {
+                Text("貼上聊天紀錄")
+                    .font(.subheadline.weight(.medium))
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                PasteButton(supportedContentTypes: [.text]) { providers in
+                    guard let provider = providers.first else { return }
+                    loadPastedConversation(provider)
+                }
+                .labelStyle(.titleAndIcon)
+                .accessibilityLabel("貼上聊天紀錄")
+                .accessibilityIdentifier("workspacePasteConversation")
+            }
+            NavigationLink {
+                LocalSessionView(replacesDraft: containsUnconfirmedText, useForReply: adoptConversation)
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
+            } label: {
+                Label("匯入聊天截圖", systemImage: "photo")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("localSession")
+            Text("只保留要參考的片段。確認後，會在裝置上暫存最多 5 分鐘。")
+                .font(.footnote)
                 .foregroundStyle(.secondary)
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $input)
@@ -533,7 +572,7 @@ private struct ManualContextView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: canUseStagedContext ? "checkmark.circle.fill" : "circle.dashed")
                     .accessibilityHidden(true)
-                Text(expiresAt != nil && containsUnconfirmedText ? "輸入的新片段尚未確認。" : status.message)
+                Text(contextStatusMessage)
                     .accessibilityIdentifier("contextStatus")
             }
             .font(.footnote)
@@ -719,15 +758,6 @@ private struct ManualContextView: View {
         panel {
             heading("本機工具", icon: "iphone")
             NavigationLink {
-                LocalSessionView()
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
-            } label: {
-                Label("對話整理", systemImage: "bubble.left.and.bubble.right")
-            }
-            .accessibilityIdentifier("localSession")
-
-            NavigationLink {
                 LocalMemoryView()
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
@@ -756,6 +786,52 @@ private struct ManualContextView: View {
             .padding(17)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func loadPastedConversation(_ provider: NSItemProvider) {
+        let requestID = UUID()
+        pasteRequestID = requestID
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            let text = object as? String
+            Task { @MainActor in
+                guard pasteRequestID == requestID, scenePhase == .active, isCurrent else { return }
+                pasteRequestID = nil
+                guard let text, ManualSnapshot(text: text, createdAt: Date()).containsValidText else {
+                    status = .invalidText
+                    return
+                }
+                if containsUnconfirmedText {
+                    pendingPaste = text
+                } else {
+                    _ = adoptConversation(text)
+                }
+            }
+        }
+    }
+
+    private func adoptConversation(_ text: String) -> Bool {
+        guard ManualSnapshot(text: text, createdAt: Date()).containsValidText else {
+            status = .invalidText
+            return false
+        }
+        guard let store else {
+            status = .storageUnavailable
+            return false
+        }
+        do {
+            try store.revoke()
+            input = text
+            isStagingText = false
+            expiresAt = nil
+            contextPreview = nil
+            canRequestAssistance = false
+            status = .empty
+            clearAssistance()
+            return true
+        } catch {
+            status = .revokeFailed
+            return false
+        }
     }
 
     private func stage() {
@@ -911,7 +987,7 @@ private struct WorkspaceGuide: View {
                     guideStep("貼入對話", "把需要參考的片段貼到首頁，再按確認。", icon: "text.bubble")
                     guideStep("即時擷取尚未開放", "可在首頁貼入對話，或在「對話整理」匯入截圖。", icon: "rectangle.dashed")
                     guideStep("選擇要做的事", "你可以擬回覆、理解對話，或檢查草稿。", icon: "sparkles")
-                    guideStep("複製並貼上", "鍵盤上記下回覆編號，回到 ReplyKit 的「助理」，選同一則並複製。回到對話後，確認收件對象再貼上。", icon: "doc.on.doc")
+                    guideStep("複製並貼上", "在聊天 App 切到 ReplyKit 鍵盤，選一則並點「複製回覆」。核對收件對象，再手動貼上。若複製失敗，可到助理複製同一則。", icon: "doc.on.doc")
                     Divider()
                     guideStep("使用 ReplyKit 鍵盤", "到 iPhone 的「設定 → 一般 → 鍵盤 → 鍵盤」，加入 ReplyKit，再用地球鍵切換。", icon: "keyboard")
                     TextField("在這裡練習輸入", text: $practice)

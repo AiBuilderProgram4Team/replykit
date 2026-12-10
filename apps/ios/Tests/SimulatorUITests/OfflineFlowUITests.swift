@@ -160,6 +160,50 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(title.exists)
     }
 
+    func testHomeOffersPasteAndScreenshotImportBeforeScrolling() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let paste = app.buttons["workspacePasteConversation"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), "The assistant should offer explicit paste on its first screen")
+        XCTAssertEqual(paste.label, "貼上聊天紀錄")
+        let screenshot = app.buttons["localSession"]
+        XCTAssertEqual(screenshot.label, "匯入聊天截圖")
+        XCTAssertTrue(screenshot.isHittable)
+    }
+
+    func testClipboardImportAsksBeforeReplacingAnUnconfirmedDraft() {
+        let app = XCUIApplication()
+        app.launch()
+        stageContext(in: app)
+        let copy = app.buttons["copyStagedText"]
+        scrollTo(copy, in: app, upwards: true)
+        copy.tap()
+        XCTAssertTrue(app.staticTexts["contextStatus"].label.contains("已複製對話"))
+
+        let editor = app.textViews["contextInput"]
+        scrollTo(editor, in: app, upwards: false)
+        editor.tap()
+        editor.typeText("Pending test draft")
+        XCTAssertEqual(app.staticTexts["contextStatus"].label, "請核對文字後再確認。")
+
+        let paste = app.buttons["workspacePasteConversation"]
+        scrollTo(paste, in: app, upwards: false)
+        XCTAssertTrue(paste.isEnabled, "The system Paste control should recognize the copied plain text")
+        tapVisible(paste, in: app)
+        let replacement = app.alerts["取代目前草稿？"]
+        XCTAssertTrue(replacement.waitForExistence(timeout: 5))
+        replacement.buttons["取消"].tap()
+        XCTAssertEqual(editor.value as? String, "Pending test draft")
+        XCTAssertTrue(app.buttons["revokeContext"].exists)
+
+        paste.tap()
+        replacement.buttons["取代草稿"].tap()
+        XCTAssertEqual(editor.value as? String, "SYNTHETIC: 3 PM?")
+        XCTAssertFalse(app.buttons["revokeContext"].exists)
+        XCTAssertFalse(app.buttons["suggestionReply"].isEnabled)
+    }
+
     func testUnconfirmedDraftCannotUseAnEarlierConversation() {
         let app = XCUIApplication()
         app.launch()
@@ -752,6 +796,66 @@ final class OfflineFlowUITests: XCTestCase {
         app.buttons["cancelSessionImage"].tap()
         XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
+    }
+
+    func testImportedScreenshotReturnsForExplicitConversationConfirmation() {
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-import-fixture"]
+        host.launch()
+
+        let app = XCUIApplication()
+        app.launch()
+        stageContext(in: app)
+        let editor = app.textViews["contextInput"]
+        scrollTo(editor, in: app, upwards: false)
+        editor.tap()
+        editor.typeText("Pending test draft")
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: false)
+        session.tap()
+        app.buttons["startLocalSession"].tap()
+
+        let region = app.descendants(matching: .any)["sessionImageRegion"].firstMatch
+        scrollTo(region, in: app, upwards: false)
+        region.tap()
+        app.buttons["上半部"].firstMatch.tap()
+        chooseSyntheticSessionImage(in: app)
+
+        let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        let confirmRoom = app.descendants(matching: .any)["confirmSessionImageConversation"].firstMatch
+        let nativeSwitch = confirmRoom.switches.firstMatch
+        let switchControl = nativeSwitch.exists ? nativeSwitch : confirmRoom
+        switchControl.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        let append = app.buttons["appendSessionImage"]
+        XCTAssertTrue(append.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        append.tap()
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].waitForExistence(timeout: 5))
+
+        let use = app.buttons["useSessionSegmentForReply"].firstMatch
+        XCTAssertTrue(use.waitForExistence(timeout: 5), "An imported conversation should have a next step for replies")
+        scrollTo(use, in: app, upwards: true)
+        use.tap()
+        let replacement = app.alerts["取代目前草稿？"]
+        XCTAssertTrue(replacement.waitForExistence(timeout: 5))
+        replacement.buttons["取消"].tap()
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
+        use.tap()
+        replacement.buttons["取代草稿"].tap()
+        let input = app.textViews["contextInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "SYNTHETIC FILE TEST")
+        XCTAssertEqual(app.staticTexts["contextStatus"].label, "請核對文字後再確認。")
+        XCTAssertFalse(app.buttons["suggestionReply"].isEnabled)
+        XCTAssertFalse(app.staticTexts["workspaceContextExcerpt"].exists)
+        XCTAssertFalse(app.buttons["revokeContext"].exists)
+
+        let stage = app.buttons["stageContext"]
+        XCTAssertTrue(stage.isEnabled)
+        stage.tap()
+        XCTAssertTrue(app.staticTexts["workspaceKeyboardNextStep"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["workspaceContextExcerpt"].label.contains("SYNTHETIC FILE TEST"))
+        XCTAssertTrue(app.buttons["suggestionReply"].isEnabled)
     }
 
     func testSessionCustomRectangleDisclosesBoundsAndExcludesOutsideText() {

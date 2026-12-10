@@ -82,10 +82,19 @@ struct LocalSessionView: View {
         var id: UUID { ticket.id }
     }
 
+    private struct ReplySelection {
+        let segmentID: UUID
+        let sessionID: UUID
+        let version: Int
+    }
+
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
     @FocusState private var isEnteringSegment: Bool
+    let replacesDraft: Bool
+    let useForReply: (String) -> Bool
     @State private var session: CaptureSession?
     @State private var input = ""
     @State private var overlap: Overlap = .separate
@@ -94,6 +103,7 @@ struct LocalSessionView: View {
     @State private var status = ""
     @State private var current: CaptureSession.View?
     @State private var sessionScope: PreferenceScope?
+    @State private var pendingReplySelection: ReplySelection?
     @State private var outcomeReview: OutcomeReviewSource?
     @State private var imageRegionChoice = ImageRegionChoice.wholeImage
     @State private var cropLeft = 0
@@ -172,6 +182,15 @@ struct LocalSessionView: View {
                             lineRow(line, earlierLines: segment.lines.prefix(position), sessionID: session.id,
                                     version: current.version)
                         }
+                        Button("用這段對話回覆") {
+                            let selection = ReplySelection(segmentID: segment.id, sessionID: session.id, version: current.version)
+                            if replacesDraft {
+                                pendingReplySelection = selection
+                            } else {
+                                handOff(selection)
+                            }
+                        }
+                        .accessibilityIdentifier("useSessionSegmentForReply")
                         if let sessionScope {
                             Button("回顧溝通結果") {
                                 guard refresh(at: Date()), self.current?.version == current.version else { return }
@@ -218,6 +237,15 @@ struct LocalSessionView: View {
         }
         .onChange(of: selectedScope) {
             if let sessionScope, sessionScope != selectedScope { stop() }
+        }
+        .alert("取代目前草稿？", isPresented: Binding(
+            get: { pendingReplySelection != nil },
+            set: { if !$0 { pendingReplySelection = nil } }
+        ), presenting: pendingReplySelection) { selection in
+            Button("取代草稿") { handOff(selection) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("這段對話會取代助理裡尚未確認的內容。")
         }
         .sheet(item: $correction) { current in
             CorrectionForm(correction: current, save: applyCorrection)
@@ -507,6 +535,24 @@ struct LocalSessionView: View {
         }
     }
 
+    private func handOff(_ selection: ReplySelection) {
+        guard scenePhase == .active, sessionScope == nil || sessionScope == selectedScope,
+              refresh(at: Date()), session?.id == selection.sessionID, let current, current.version == selection.version,
+              let segment = current.segments.first(where: { $0.id == selection.segmentID })
+        else { return }
+        let text = segment.lines.map(\.text).joined(separator: "\n")
+        guard ManualSnapshot(text: text, createdAt: Date()).containsValidText else {
+            status = "這段文字太長。請選較短的對話片段。"
+            return
+        }
+        guard useForReply(text) else {
+            status = "無法帶入這段對話，請再試一次。"
+            return
+        }
+        stop()
+        dismiss()
+    }
+
     private func refresh(at now: Date) -> Bool {
         guard var active = session else { return false }
         guard let next = active.view(at: now) else {
@@ -521,6 +567,7 @@ struct LocalSessionView: View {
 
     private func stop() {
         clearImageImport()
+        pendingReplySelection = nil
         imageRegionChoice = .wholeImage
         cropLeft = 0
         cropTop = 0
