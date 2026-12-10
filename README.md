@@ -10,6 +10,14 @@ ReplyKit 是以 iOS 為起點的個人溝通助理。你可以匯入對話、比
 
 目前的 iOS 開發版可在模擬器使用。MVP 發布、進階 Agent 工作區、Android 和桌面版的進度見 [任務清單](units/index.json)。
 
+## iOS Demo
+
+1. 在主 App 的 **助理** 貼入 `SYNTHETIC: 3 PM?`，點 **確認這段對話 → 擬回覆**。兩張卡片各有文字和策略取捨。這個流程可以離線試用。
+2. 在另一個 App 的輸入欄切到 ReplyKit 鍵盤。點 **回覆** 比較候選，或點 **Agent** 檢查語氣。候選使用明確複製和手動貼上，發送由使用者決定。
+3. 在 **對話整理** 匯入合成截圖。選擇辨識範圍、核對 OCR，再確認截圖屬於同一段對話。下一張截圖可另存，或核對重疊訊息後接到上一段。
+
+[iOS 執行與鍵盤安裝](apps/ios/README.md) · [本機辨識與合併驗證](evidence/U14.md) · [模型路徑驗證](evidence/I03.md)
+
 ## 本機開發
 
 需要 Git 和 Python 3.11 以上版本。iOS 建置另需 macOS、Xcode 及 iOS Simulator。若手上已有工作樹，從 `./dev doctor` 開始。
