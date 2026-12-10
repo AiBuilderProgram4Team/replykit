@@ -61,6 +61,9 @@ final class OfflineFlowUITests: XCTestCase {
         scrollTo(confirm, in: host, upwards: true)
         confirm.tap()
 
+        let confirmedExcerpt = host.staticTexts["screenshotConfirmedExcerpt"]
+        XCTAssertTrue(confirmedExcerpt.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmedExcerpt.label.contains("TODAY"))
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
         XCTAssertTrue(alternate.exists)
         XCTAssertTrue(primary.label.contains("Let me check and get back to you."))
@@ -68,7 +71,7 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertNotEqual(replyKit.state, .runningForeground)
 
         host.buttons["screenshotModeUnderstand"].tap()
-        let understanding = host.staticTexts["screenshotUnderstanding"]
+        let understanding = host.descendants(matching: .any)["screenshotUnderstanding"]
         XCTAssertTrue(understanding.waitForExistence(timeout: 5))
         XCTAssertTrue(understanding.label.contains("意圖"))
         XCTAssertTrue(understanding.label.contains("不確定"))
@@ -81,7 +84,7 @@ final class OfflineFlowUITests: XCTestCase {
         let review = host.buttons["screenshotReviewDraft"]
         scrollTo(review, in: host, upwards: true)
         review.tap()
-        let tone = host.staticTexts["screenshotToneResult"]
+        let tone = host.descendants(matching: .any)["screenshotToneResult"]
         XCTAssertTrue(tone.waitForExistence(timeout: 5))
         XCTAssertTrue(tone.label.contains("催促"))
 
