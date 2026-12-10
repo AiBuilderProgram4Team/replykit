@@ -75,7 +75,7 @@ struct ScreenshotPanel: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("截圖助理").font(.headline).accessibilityAddTraits(.isHeader)
-                Label("本機辨識", systemImage: "lock")
+                Label(usesImageInput ? "雲端讀圖" : "本機辨識", systemImage: usesImageInput ? "cloud" : "lock")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
