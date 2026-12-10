@@ -1,14 +1,34 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+#if DEBUG && !targetEnvironment(simulator)
+import Network
+#endif
 
 @main
 struct SpikeApp: App {
     var body: some Scene {
         WindowGroup {
             ReplyKitWorkspace()
+                #if DEBUG && !targetEnvironment(simulator)
+                .task { await probeManagedTestGateway() }
+                #endif
         }
     }
+
+    #if DEBUG && !targetEnvironment(simulator)
+    private func probeManagedTestGateway() async {
+        guard let host = ProcessInfo.processInfo.environment["REPLYKIT_MANAGED_LAN_PROBE"],
+              let address = IPv4Address(host) else { return }
+        let bytes = Array(address.rawValue)
+        guard bytes[0] == 10 || (bytes[0] == 192 && bytes[1] == 168)
+                || (bytes[0] == 172 && (16...31).contains(bytes[1])) else { return }
+        let connection = NWConnection(host: .ipv4(address), port: 8766, using: .tcp)
+        connection.start(queue: .global(qos: .utility))
+        defer { connection.cancel() }
+        try? await Task.sleep(for: .seconds(10))
+    }
+    #endif
 }
 
 private struct ReplyKitWorkspace: View {

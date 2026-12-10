@@ -5,6 +5,7 @@ import Security
 struct ScreenshotCloudApproval: Identifiable, Sendable {
     enum Operation: Sendable {
         case reply(String)
+        case managedWorkspace(String, ManagedScreenshotSession.Mode)
         case discussion(ScreenshotDiscussion.Question, String, ScreenshotOnDeviceModel.Prompt)
     }
 
@@ -13,9 +14,14 @@ struct ScreenshotCloudApproval: Identifiable, Sendable {
     let credentialRevision: UUID
     let operation: Operation
 
+    var managedMode: ManagedScreenshotSession.Mode? {
+        if case let .managedWorkspace(_, mode) = operation { return mode }
+        return nil
+    }
+
     var excerpt: String {
         switch operation {
-        case let .reply(excerpt): excerpt
+        case let .reply(excerpt), let .managedWorkspace(excerpt, _): excerpt
         case let .discussion(_, _, prompt): prompt.approvedExcerpt
         }
     }
@@ -38,6 +44,7 @@ struct ScreenshotCloudReply: Identifiable {
     let reply: OfflineReply
     let excerptRevision: UUID
     let credentialRevision: UUID
+    let managedMode: ManagedScreenshotSession.Mode?
     var text: String { reply.text }
     var strategy: String { reply.strategy }
     var tradeoff: String { reply.tradeoff }

@@ -163,12 +163,18 @@ final class ScreenshotPanelModel: ObservableObject {
     @Published private(set) var hasCloudCredential = false
     @Published private(set) var cloudApproval: ScreenshotCloudApproval?
     @Published private(set) var cloudReplies: [ScreenshotCloudReply] = []
+    @Published private(set) var activeManagedMode: ManagedScreenshotSession.Mode?
+    @Published private(set) var managedWorkspace: ManagedScreenshotSession.Workspace?
     @Published private var cloudTask: Task<Void, Never>?
     private var cloudTimeout: Task<Void, Never>?
     private var runningCloudApproval: ScreenshotCloudApproval?
     private var cloudTurnCredentials: [UUID: UUID] = [:]
     private let cloudCredentials = ScreenshotCloudCredentialStore()
     var isCloudBusy: Bool { cloudTask != nil }
+    var reviewManagedMode: ManagedScreenshotSession.Mode? {
+        ManagedScreenshotSession.provisioned(at: Date())?.mode
+    }
+    var canUseManagedExcerpt: Bool { ManagedScreenshotSession.supports(excerpt) }
     #endif
 
     private let capturedAt = Date()
@@ -408,6 +414,21 @@ final class ScreenshotPanelModel: ObservableObject {
         )
     }
 
+    func confirmManagedWorkspace(mode: ManagedScreenshotSession.Mode) {
+        guard case .review = phase, let now = activeTime(), canStartModel,
+              ManagedScreenshotSession.supports(excerpt),
+              let session = ManagedScreenshotSession.provisioned(at: now), session.mode == mode else {
+            notice = "ReplyKit 測試服務的工作階段已失效。"
+            return
+        }
+        confirm()
+        guard case .ready = phase, let text = discussion.confirmedText(at: now),
+              let revision = discussion.confirmedRevision(at: now) else { return }
+        activeManagedMode = mode
+        startCloudRequest(.init(excerptRevision: revision, credentialRevision: session.revision,
+                                operation: .managedWorkspace(text, mode)))
+    }
+
     func prepareCloudQuestion() {
         guard let scope = cloudScope(),
               let request = discussion.beginQuestion(question, includeDraft: includeDraft, at: scope.now) else { return }
@@ -432,9 +453,14 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     func approveCloudRequest(id: UUID) {
-        guard case .ready = phase, let approval = cloudApproval, approval.id == id, let now = activeTime(),
+        guard let approval = cloudApproval, approval.id == id else { return }
+        startCloudRequest(approval)
+    }
+
+    private func startCloudRequest(_ approval: ScreenshotCloudApproval) {
+        guard case .ready = phase, let now = activeTime(),
               discussion.confirmedRevision(at: now) == approval.excerptRevision,
-              let credential = try? cloudCredentials.read(), credential.revision == approval.credentialRevision else {
+              currentCredentialRevision(managedMode: approval.managedMode, at: now) == approval.credentialRevision else {
             cancelCloudApproval()
             notice = "片段或金鑰已變更，請重新確認。"
             return
@@ -451,17 +477,23 @@ final class ScreenshotPanelModel: ObservableObject {
             do {
                 switch approval.operation {
                 case let .reply(excerpt):
+                    guard let self, let credential = try cloudCredentials.read(),
+                          credential.revision == approval.credentialRevision else { return }
                     let replies = try await client.reply(to: excerpt, key: credential.key, allowDispatch: allowed)
-                    guard let self, maySendCloud(approval), !Task.isCancelled else { return }
-                    cloudReplies = replies.map {
-                        ScreenshotCloudReply(
-                            reply: $0, excerptRevision: approval.excerptRevision,
-                            credentialRevision: approval.credentialRevision
-                        )
-                    }
+                    publishCloudReplies(replies, for: approval)
+                case let .managedWorkspace(excerpt, mode):
+                    guard let self, let now = activeTime(), let session = ManagedScreenshotSession.provisioned(at: now),
+                          session.revision == approval.credentialRevision, session.mode == mode else { return }
+                    let (workspace, replies) = try await session.workspace(id: approval.id, excerpt: excerpt,
+                                                                           allowDispatch: allowed)
+                    guard maySendCloud(approval), !Task.isCancelled else { return }
+                    managedWorkspace = workspace
+                    publishCloudReplies(replies, for: approval)
                 case let .discussion(request, payload, _):
+                    guard let self, let credential = try cloudCredentials.read(),
+                          credential.revision == approval.credentialRevision else { return }
                     let response = try await client.discuss(approvedPayload: payload, key: credential.key, allowDispatch: allowed)
-                    guard let self, maySendCloud(approval), !Task.isCancelled, let now = activeTime() else { return }
+                    guard maySendCloud(approval), !Task.isCancelled, let now = activeTime() else { return }
                     if discussion.accept(.init(answer: response.answer, replyDraft: response.replyDraft), for: request, at: now) {
                         if let turn = discussion.turns.last {
                             cloudTurnCredentials[turn.id] = approval.credentialRevision
@@ -474,6 +506,16 @@ final class ScreenshotPanelModel: ObservableObject {
                 }
             } catch {
                 guard let self, !Task.isCancelled, maySendCloud(approval) else { return }
+                if approval.managedMode != nil {
+                    if let urlError = error as? URLError {
+                        notice = "ReplyKit 測試連線失敗（\(urlError.errorCode)）。"
+                    } else if case let .httpStatus(status)? = error as? ManagedScreenshotSession.Failure {
+                        notice = "ReplyKit 測試服務無法回覆（HTTP \(status)）。"
+                    } else {
+                        notice = "ReplyKit 代管服務目前無法回覆，請改用本機工具。"
+                    }
+                    return
+                }
                 switch error as? OpenRouterReplyClient.Failure {
                 case .ineligibleKey:
                     notice = "OpenRouter 金鑰或帳戶額度不符。請檢查專用金鑰與限額。"
@@ -490,7 +532,7 @@ final class ScreenshotPanelModel: ObservableObject {
             try? await Task.sleep(for: .seconds(24))
             guard !Task.isCancelled, let self, runningCloudApproval?.id == approval.id else { return }
             stopCloudRequest()
-            notice = "OpenRouter 請求逾時。"
+            notice = approval.managedMode == nil ? "OpenRouter 請求逾時。" : "ReplyKit 代管服務回覆逾時。"
         }
     }
 
@@ -505,12 +547,26 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     func copyCloudReply(_ reply: ScreenshotCloudReply, write: (String, Date) -> Bool) {
+        copyCloudText(reply.text, scopedTo: reply, write: write)
+    }
+
+    func copyManagedDraft(write: (String, Date) -> Bool) {
+        guard let workspace = managedWorkspace, let reply = cloudReplies.first, reply.managedMode != nil else { return }
+        copyCloudText(workspace.draft.text, scopedTo: reply, write: write)
+    }
+
+    private func copyCloudText(_ text: String, scopedTo reply: ScreenshotCloudReply, write: (String, Date) -> Bool) {
         guard case .ready = phase, let now = activeTime(),
               cloudReplies.contains(where: { $0.id == reply.id }),
               discussion.confirmedRevision(at: now) == reply.excerptRevision,
-              let expiry = discussion.confirmedExpiry(at: now),
-              (try? cloudCredentials.read())?.revision == reply.credentialRevision else { return }
-        if !write(reply.text, min(expiry, now.addingTimeInterval(120))) {
+              let expiry = discussion.confirmedExpiry(at: now) else { return }
+        guard currentCredentialRevision(managedMode: reply.managedMode, at: now) == reply.credentialRevision else {
+            cloudReplies = []
+            managedWorkspace = nil
+            notice = "這次回覆已失效，請重新生成。"
+            return
+        }
+        if !write(text, min(expiry, now.addingTimeInterval(120))) {
             notice = "未能複製，請再試一次。"
         }
     }
@@ -530,13 +586,31 @@ final class ScreenshotPanelModel: ObservableObject {
     private func maySendCloud(_ approval: ScreenshotCloudApproval) -> Bool {
         guard case .ready = phase, runningCloudApproval?.id == approval.id, let now = activeTime(),
               discussion.confirmedRevision(at: now) == approval.excerptRevision else { return false }
-        return (try? cloudCredentials.read())?.revision == approval.credentialRevision
+        return currentCredentialRevision(managedMode: approval.managedMode, at: now) == approval.credentialRevision
+    }
+
+    private func currentCredentialRevision(managedMode: ManagedScreenshotSession.Mode?, at now: Date) -> UUID? {
+        if let managedMode {
+            guard let session = ManagedScreenshotSession.provisioned(at: now), session.mode == managedMode else { return nil }
+            return session.revision
+        }
+        return (try? cloudCredentials.read())?.revision
+    }
+
+    private func publishCloudReplies(_ replies: [OfflineReply], for approval: ScreenshotCloudApproval) {
+        guard maySendCloud(approval), !Task.isCancelled else { return }
+        cloudReplies = replies.map {
+            ScreenshotCloudReply(reply: $0, excerptRevision: approval.excerptRevision,
+                                 credentialRevision: approval.credentialRevision, managedMode: approval.managedMode)
+        }
     }
 
     private func clearCloudState() {
         cancelCloudApproval()
         stopCloudRequest()
         cloudReplies = []
+        managedWorkspace = nil
+        activeManagedMode = nil
         cloudTurnCredentials.removeAll()
     }
 
@@ -547,8 +621,9 @@ final class ScreenshotPanelModel: ObservableObject {
             cloudTurnCredentials.removeAll()
             discussion.resetQuestions()
         }
-        if cloudReplies.contains(where: { $0.credentialRevision != current }) {
+        if cloudReplies.contains(where: { currentCredentialRevision(managedMode: $0.managedMode, at: Date()) != $0.credentialRevision }) {
             cloudReplies = []
+            managedWorkspace = nil
         }
     }
 

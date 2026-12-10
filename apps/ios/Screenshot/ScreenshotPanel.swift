@@ -55,7 +55,7 @@ struct ScreenshotPanel: View {
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                if case .ready = model.phase, model.mode == .ask, hasDiscussionModel,
+                if case .ready = model.phase, !usesManagedWorkspace, model.mode == .ask, hasDiscussionModel,
                    model.discussion.turns.count < ScreenshotDiscussion.maxQuestions {
                     Divider()
                     questionControls
@@ -81,7 +81,7 @@ struct ScreenshotPanel: View {
             }
             Spacer(minLength: 4)
             #if DEBUG
-            if case .ready = model.phase, model.hasCloudCredential {
+            if case .ready = model.phase, !usesManagedWorkspace, model.hasCloudCredential {
                 Button(action: openCloudSettings) {
                     Image(systemName: "gearshape")
                         .font(.body.weight(.semibold))
@@ -135,15 +135,37 @@ struct ScreenshotPanel: View {
                 Text("文字太長，請只留下這次要討論的訊息。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            Button("使用這段對話") {
-                isEditing = false
-                model.confirm()
+            #if DEBUG
+            if let mode = model.reviewManagedMode {
+                if model.canUseManagedExcerpt {
+                    Text(mode == .live
+                         ? "確認後，ReplyKit 會把上方測試文字透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini，一次準備四個分頁。"
+                         : "確認後，ReplyKit 測試服務會用上方文字提供四個分頁的測試結果。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Text("這個代管測試工作階段只接受測試聊天的截圖。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                confirmExcerptButton("確認並使用這段對話") { model.confirmManagedWorkspace(mode: mode) }
+                    .disabled(!model.canUseManagedExcerpt)
+            } else {
+                confirmExcerptButton("使用這段對話", action: model.confirm)
             }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(!model.canConfirm)
-                .accessibilityIdentifier("screenshotConfirm")
+            #else
+            confirmExcerptButton("使用這段對話", action: model.confirm)
+            #endif
         }
+    }
+
+    private func confirmExcerptButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title) {
+            isEditing = false
+            action()
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!model.canConfirm)
+        .accessibilityIdentifier("screenshotConfirm")
     }
 
     private var assistant: some View {
@@ -174,14 +196,82 @@ struct ScreenshotPanel: View {
                 modeRow(ScreenshotPanelModel.Mode.allCases)
             }
 
-            switch model.mode {
-            case .reply: replies
-            case .understand: understanding
-            case .review: draftReview
-            case .ask: questions
-            }
+            selectedMode
         }
     }
+
+    private var usesManagedWorkspace: Bool {
+        #if DEBUG
+        model.activeManagedMode != nil
+        #else
+        false
+        #endif
+    }
+
+    @ViewBuilder
+    private var selectedMode: some View {
+        #if DEBUG
+        if let mode = model.activeManagedMode {
+            managedContent(mode)
+        } else {
+            localOrBYOKContent
+        }
+        #else
+        localOrBYOKContent
+        #endif
+    }
+
+    @ViewBuilder
+    private var localOrBYOKContent: some View {
+        switch model.mode {
+        case .reply: replies
+        case .understand: understanding
+        case .review: draftReview
+        case .ask: questions
+        }
+    }
+
+    #if DEBUG
+    @ViewBuilder
+    private func managedContent(_ mode: ManagedScreenshotSession.Mode) -> some View {
+        if let workspace = model.managedWorkspace {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(mode == .live ? "GPT‑5.4 mini" : "ReplyKit 測試資料")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                switch model.mode {
+                case .reply:
+                    ForEach(Array(model.cloudReplies.enumerated()), id: \.element.id) { index, reply in
+                        replyCard(strategy: reply.strategy, text: reply.text, tradeoff: reply.tradeoff,
+                                  copyID: index == 0 ? "screenshotCopyCloudPrimary" : "screenshotCopyCloudAlternate") {
+                            model.copyCloudReply(reply, write: copy)
+                        }
+                    }
+                case .understand:
+                    detail("對話含義", text: workspace.understanding.summary)
+                    detail("還不確定", text: workspace.understanding.uncertainty)
+                case .review:
+                    replyCard(strategy: "可直接使用的草稿", text: workspace.draft.text, tradeoff: workspace.draft.note,
+                              copyID: "screenshotCopyManagedDraft") {
+                        model.copyManagedDraft(write: copy)
+                    }
+                case .ask:
+                    detail("延伸問答", text: workspace.followUp.question)
+                    Text(verbatim: workspace.followUp.answer)
+                }
+            }
+            .accessibilityIdentifier("screenshotManagedWorkspace")
+        } else if model.isCloudBusy {
+            HStack {
+                ProgressView(mode == .live ? "AI 正在準備四個分頁…" : "正在載入測試結果…")
+                Spacer()
+                Button("停止", action: model.stopCloudRequest).buttonStyle(.bordered)
+            }
+        } else {
+            Text("這次沒有取得結果。可編輯並重新確認文字後再試。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+    #endif
 
     private func modeRow(_ modes: [ScreenshotPanelModel.Mode]) -> some View {
         HStack(spacing: 6) {

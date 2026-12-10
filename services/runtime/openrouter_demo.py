@@ -88,7 +88,7 @@ async def get_decision_billing(key: str, generation_id: str) -> bytes:
     return await _request(key, f"/api/v1/generation?{query}")
 
 
-async def _request(key: str, path: str, *, wire: bytes | None = None) -> bytes:
+async def _request(key: str, path: str, *, wire: bytes | None = None, max_bytes: int = _MAX_REPLY_BYTES) -> bytes:
     if not _KEY_FORMAT.fullmatch(key):
         raise ValueError("OpenRouter key is invalid")
     config = f'header = "Authorization: Bearer {key}"\nurl = "https://openrouter.ai{path}"\n'
@@ -99,7 +99,7 @@ async def _request(key: str, path: str, *, wire: bytes | None = None) -> bytes:
         )
     process = await asyncio.create_subprocess_exec(
         "/usr/bin/curl", "--disable", "--config", "-", "--proto", "=https", "--noproxy", "*",
-        "--silent", "--fail", "--max-time", "13", "--max-filesize", str(_MAX_REPLY_BYTES),
+        "--silent", "--fail", "--max-time", "13", "--max-filesize", str(max_bytes),
         "--write-out", "\n%{http_code}",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={},
     )
@@ -114,7 +114,7 @@ async def _request(key: str, path: str, *, wire: bytes | None = None) -> bytes:
         await process.wait()
         raise
     body, _, status = raw.rpartition(b"\n")
-    if process.returncode != 0 or status != b"200" or len(body) > _MAX_REPLY_BYTES:
+    if process.returncode != 0 or status != b"200" or len(body) > max_bytes:
         raise ValueError("OpenRouter request failed")
     return body
 

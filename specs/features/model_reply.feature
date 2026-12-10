@@ -1,5 +1,21 @@
 @FR-APP-003 @SEC-004 @SEC-011
 Feature: Explicit model reply for a confirmed excerpt
+  Scenario: Try the managed flow without a provider key
+    Given a development device has a short-lived ReplyKit test session and no BYOK credential
+    And the confirmed screenshot contains the supported practice excerpt
+    When the user reviews and authorizes sending that excerpt to the ReplyKit test service
+    Then the authenticated gateway returns two visibly labeled test replies
+    And the user can copy a selected reply back to the original chat
+    And a different excerpt, session expiry, or cancellation blocks transmission or discards the response
+
+  Scenario: Review real managed inference for an authorized practice excerpt
+    Given a development device has an explicitly provisioned live test session
+    And the service has a separately approved budget and eligible provider route
+    When the user reviews the excerpt and the designated model recipient and confirms submission
+    Then the service may dispatch the supported practice excerpt to the pinned model
+    And the assistant labels the results as model-generated only when the Gateway returns a validated live result
+    And a failure must surface without replacing it with a fixture response
+
   Scenario: Choose OpenRouter in the iOS screenshot panel
     Given the user has separately set up a dedicated capped screenshot-assistant key
     And they confirmed an edited excerpt in the screenshot panel
