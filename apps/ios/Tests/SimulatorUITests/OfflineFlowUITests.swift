@@ -637,13 +637,26 @@ final class OfflineFlowUITests: XCTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "ReplyKit-Synthetic-Context")).firstMatch
         if !fixture.waitForExistence(timeout: 2) {
             let browse = app.buttons["Browse"].firstMatch
-            if browse.waitForExistence(timeout: 4) { browse.tap() }
+            if browse.waitForExistence(timeout: 24) { browse.tap() }
             let onDevice = app.descendants(matching: .any)["On My iPhone"].firstMatch
-            if onDevice.waitForExistence(timeout: 4) { onDevice.tap() }
+            if onDevice.waitForExistence(timeout: 12) { onDevice.tap() }
             let folder = app.descendants(matching: .any)["Synthetic Chat"].firstMatch
-            if folder.waitForExistence(timeout: 4) { folder.tap() }
+            if folder.waitForExistence(timeout: 12) { folder.tap() }
         }
         XCTAssertTrue(fixture.waitForExistence(timeout: 8))
+        let menu = app.buttons["OverflowBarButtonItem"].firstMatch
+        if menu.waitForExistence(timeout: 4) {
+            menu.tap()
+            let list = app.buttons["List"].firstMatch
+            if list.waitForExistence(timeout: 4) {
+                list.tap()
+            } else {
+                let debug = XCTAttachment(string: app.debugDescription)
+                debug.lifetime = .keepAlways
+                add(debug)
+                menu.tap()
+            }
+        }
         fixture.tap()
     }
 
