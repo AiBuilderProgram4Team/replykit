@@ -461,6 +461,32 @@ final class CaptureSessionTests: XCTestCase {
         XCTAssertNil(session.view(at: capturedAt))
     }
 
+    func testClockRollbackAfterReadingSessionRevokesTheLease() throws {
+        var session = try makeSession()
+        try session.append(try frame(["Synthetic message"], in: session), at: start)
+        let latest = start.addingTimeInterval(60)
+        let segmentID = try XCTUnwrap(session.view(at: latest)).segments[0].id
+        let rollback = start.addingTimeInterval(30)
+
+        XCTAssertTrue(session.selection(for: segmentID, draft: "", draftVersion: 0, at: rollback) == nil)
+        XCTAssertTrue(session.view(at: latest) == nil)
+        XCTAssertThrowsError(try session.append(try frame(["Later"], in: session), at: latest)) {
+            XCTAssertEqual($0 as? CaptureSession.Failure, .inactive)
+        }
+    }
+
+    func testRecognitionCannotPublishAfterTheWorkerObservesALaterClock() throws {
+        var session = try makeSession()
+        var worker = session
+        let recognizedAt = start.addingTimeInterval(60)
+        XCTAssertNotNil(worker.view(at: recognizedAt))
+
+        XCTAssertThrowsError(try session.validateRecognition(from: worker, at: start.addingTimeInterval(30))) {
+            XCTAssertEqual($0 as? CaptureSession.Failure, .inactive)
+        }
+        XCTAssertTrue(session.view(at: recognizedAt) == nil)
+    }
+
     private func makeSession() throws -> CaptureSession {
         try CaptureSession(conversationID: UUID(), startedAt: start, expiresAt: start.addingTimeInterval(300))
     }

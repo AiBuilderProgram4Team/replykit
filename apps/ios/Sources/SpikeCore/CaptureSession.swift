@@ -81,12 +81,12 @@ struct CaptureSession: Sendable {
     let expiresAt: Date
     private(set) var version = 0
     private var segments: [Segment]? = []
+    private var lastCheckedAt: Date
     private struct ImageRecognition: Sendable {
         let encodedDigest: SHA256.Digest
         let region: ContextParser.ImportRegion
         let identity: ContextParser.ImportedFrame.Identity
         let lines: [RecognizedLine]
-        let observedAt: Date
     }
 
     private var lastRecognition: ImageRecognition?
@@ -100,6 +100,7 @@ struct CaptureSession: Sendable {
         self.conversationID = conversationID
         self.startedAt = startedAt
         self.expiresAt = expiresAt
+        lastCheckedAt = startedAt
     }
 
     mutating func append(
@@ -151,6 +152,13 @@ struct CaptureSession: Sendable {
         activeSegments(at: now).map { View(version: version, segments: $0) }
     }
 
+    mutating func validateRecognition(from worker: CaptureSession, at now: Date) throws {
+        guard worker.id == id, worker.conversationID == conversationID else { throw Failure.scopeMismatch }
+        guard worker.version == version else { throw Failure.staleVersion }
+        if worker.segments == nil || now < worker.lastCheckedAt { revoke() }
+        guard activeSegments(at: now) != nil else { throw Failure.inactive }
+    }
+
     mutating func recognizeImportedFrame(
         _ bytes: Data, region: ContextParser.ImportRegion = .wholeImage, frameID: UUID, expectedVersion: Int, at now: Date,
         recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = ContextParser.recognizeImportedImage
@@ -174,9 +182,7 @@ struct CaptureSession: Sendable {
         }
         try Task.checkCancellation()
         let draft = try ContextParser.parse(lines: lines, frameID: frameID)
-        lastRecognition = ImageRecognition(
-            encodedDigest: digest, region: region, identity: identity, lines: lines, observedAt: now
-        )
+        lastRecognition = ImageRecognition(encodedDigest: digest, region: region, identity: identity, lines: lines)
         return draft
     }
 
@@ -245,11 +251,12 @@ struct CaptureSession: Sendable {
     }
 
     private mutating func activeSegments(at now: Date) -> [Segment]? {
-        if now >= expiresAt || segments?.last.map({ now < $0.observedAt }) == true
-            || lastRecognition.map({ now < $0.observedAt }) == true {
+        guard now.timeIntervalSinceReferenceDate.isFinite, lastCheckedAt <= now, now < expiresAt else {
             revoke()
+            return nil
         }
-        return startedAt <= now && now < expiresAt ? segments : nil
+        lastCheckedAt = now
+        return segments
     }
 
     private static func merge(_ incoming: [Line], into segment: inout Segment, confirming overlap: ConfirmedOverlap) throws {

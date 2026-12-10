@@ -344,9 +344,11 @@ struct LocalSessionView: View {
             } onCancel: {
                 worker.cancel()
             }
+            let now = Date()
             guard !Task.isCancelled, imageRead?.id == read.id,
-                  matchingSession(read.ticket, at: Date()) != nil
+                  var liveSession = matchingSession(read.ticket, at: now)
             else { return }
+            try liveSession.validateRecognition(from: recognizedSession, at: now)
             guard !draft.messages.isEmpty else {
                 status = "在所選範圍內沒有辨識出文字。"
                 return
@@ -358,6 +360,12 @@ struct LocalSessionView: View {
             imagePreview = ImagePreview(ticket: read.ticket, selection: selection, recognizedSession: recognizedSession)
         } catch is CancellationError {
             return
+        } catch CaptureSession.Failure.inactive {
+            guard !Task.isCancelled, imageRead?.id == read.id,
+                  matchingSession(read.ticket, at: Date()) != nil
+            else { return }
+            stop()
+            status = "對話整理已結束。"
         } catch {
             guard !Task.isCancelled, imageRead?.id == read.id,
                   matchingSession(read.ticket, at: Date()) != nil
@@ -483,6 +491,7 @@ struct LocalSessionView: View {
             status = "對話整理已結束。"
             return false
         }
+        session = active
         if current != next { current = next }
         return true
     }

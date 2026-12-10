@@ -41,6 +41,13 @@ Feature: Verified context, learning, decision routing, and skills
     And late OCR results cannot publish
     And session caches are cleared under the retention policy
 
+  @FR-FULL-014
+  Scenario: A backward clock reading ends the current session
+    Given a capture session has observed a time later than its latest captured message
+    When the clock moves backward to a time after that message but before the last session check
+    Then the existing session cannot provide or accept context
+    And clock recovery cannot restore the ended session
+
   @FR-FULL-015
   Scenario: Retrieval is scoped and cites stored evidence
     Given same-name contacts with different consent and evidence
