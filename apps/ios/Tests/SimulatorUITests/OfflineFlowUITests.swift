@@ -616,22 +616,23 @@ final class OfflineFlowUITests: XCTestCase {
     func testSessionAppendDismissesReplyKitKeyboardAndOpensOutcomeReview() {
         let app = XCUIApplication()
         app.launch()
-
         let memory = app.buttons["localMemory"].firstMatch
         scrollTo(memory, in: app, upwards: true)
         memory.tap()
         app.buttons["newLocalConversation"].tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        app.terminate()
 
         let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
         _ = activateReplyKitKeyboard(in: host)
         XCTAssertTrue(host.buttons["Reply"].waitForExistence(timeout: 5))
 
-        app.activate()
+        app.launch()
         let session = app.buttons["localSession"].firstMatch
         scrollTo(session, in: app, upwards: true)
         session.tap()
-        app.buttons["startScopedSession"].tap()
+        let start = app.buttons["startScopedSession"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
 
         let input = app.descendants(matching: .any)["sessionInput"].firstMatch
         input.tap()
@@ -673,6 +674,7 @@ final class OfflineFlowUITests: XCTestCase {
         app.buttons["群組成員"].tap()
 
         let quote = app.descendants(matching: .any)["sessionQuoteTarget"].firstMatch
+        XCTAssertTrue(quote.wait(for: \.isHittable, toEqual: true, timeout: 5))
         quote.tap()
         let second = app.buttons["第 2 則｜SYNTHETIC repeat"]
         XCTAssertTrue(second.waitForExistence(timeout: 5))
@@ -781,6 +783,10 @@ final class OfflineFlowUITests: XCTestCase {
             }
         }
         fixture.tap()
+        if !fixture.waitForNonExistence(timeout: 2) {
+            fixture.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.4)).tap()
+        }
+        XCTAssertTrue(fixture.waitForNonExistence(timeout: 5), "Files must dismiss after selecting the synthetic image")
     }
 
     func testLocalMemoryResetRequiresConfirmationAndErasesTheStore() {
