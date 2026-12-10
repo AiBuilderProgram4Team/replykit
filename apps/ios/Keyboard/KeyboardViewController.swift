@@ -5,17 +5,21 @@ final class KeyboardViewController: UIInputViewController {
         case typing
         case suggestion(OfflineSuggestion.Answer)
         case agent(available: Bool, review: OfflineToneReview?)
+        case modelReplies([OfflineReply]?)
     }
+
+    private enum ToolPanel { case assistance, agent, modelReplies }
+
+    private enum ReplySource { case offline, model }
 
     private enum ReplyChoice: Int {
         case primary = 1
         case alternate
 
-        var identifier: String {
-            switch self {
-            case .primary: "keyboardSelectPrimary"
-            case .alternate: "keyboardSelectAlternate"
-            }
+        var suffix: String { self == .primary ? "Primary" : "Alternate" }
+
+        func selectionIdentifier(for source: ReplySource) -> String {
+            (source == .model ? "keyboardModelSelect" : "keyboardSelect") + suffix
         }
     }
 
@@ -36,7 +40,7 @@ final class KeyboardViewController: UIInputViewController {
     private var selectedReply: ReplyChoice?
     private var replyButtons: [ReplyChoice: UIButton] = [:]
     private var usesNumbers = false
-    private var showsAgent = false
+    private var toolPanel = ToolPanel.assistance
     private var renderedPanel: Panel?
 
     private static let background = UIColor { traits in
@@ -59,7 +63,7 @@ final class KeyboardViewController: UIInputViewController {
         "返回鍵盤", identifier: "Cancel", symbol: "keyboard", showsTitle: false
     ) { [weak self] in
         guard let self else { return }
-        showsAgent = false
+        toolPanel = .assistance
         assistance.cancel()
         toneReview = nil
         selectedReply = nil
@@ -69,7 +73,15 @@ final class KeyboardViewController: UIInputViewController {
         guard let self else { return }
         assistance.cancel()
         selectedReply = nil
-        showsAgent = true
+        toolPanel = .agent
+        refreshStatus()
+    }
+    private lazy var modelRepliesButton = button(
+        "AI 回覆", identifier: "keyboardModelReplies", symbol: "sparkles", showsTitle: false
+    ) { [weak self] in
+        guard let self else { return }
+        toolPanel = .modelReplies
+        selectedReply = nil
         refreshStatus()
     }
     private lazy var footerGlobe = globeButton()
@@ -136,13 +148,15 @@ final class KeyboardViewController: UIInputViewController {
         footer.alignment = .center
         footer.spacing = 6
         footer.setContentHuggingPriority(.required, for: .vertical)
-        for child in [footerGlobe, footerHint, closePanel] {
+        for child in [footerGlobe, footerHint, modelRepliesButton, closePanel] {
             footer.addArrangedSubview(child)
         }
         closePanel.setContentHuggingPriority(.required, for: .horizontal)
         footerGlobe.setContentHuggingPriority(.required, for: .horizontal)
         let globeWidth = footerGlobe.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
         globeWidth.priority = .defaultHigh
+        let modelRepliesWidth = modelRepliesButton.widthAnchor.constraint(equalToConstant: 44)
+        modelRepliesWidth.priority = .defaultHigh
 
         let layout = UIStackView(arrangedSubviews: [header, tabs, content, footer])
         layout.axis = .vertical
@@ -165,6 +179,7 @@ final class KeyboardViewController: UIInputViewController {
             tabStrip.bottomAnchor.constraint(equalTo: tabs.bottomAnchor),
             tabStrip.leadingAnchor.constraint(equalTo: tabs.leadingAnchor),
             tabStrip.trailingAnchor.constraint(lessThanOrEqualTo: tabs.trailingAnchor),
+            modelRepliesWidth,
             closePanel.widthAnchor.constraint(equalToConstant: 44),
             globeWidth,
             keys.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -205,7 +220,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         refreshTask?.cancel()
         refreshTask = nil
-        showsAgent = false
+        toolPanel = .assistance
         assistance = OfflineAssistance()
         toneReview = nil
         selectedReply = nil
@@ -265,7 +280,7 @@ final class KeyboardViewController: UIInputViewController {
     private func request(_ action: AssistanceAction) {
         let now = Date()
         let snapshot = try? store?.read(at: now)
-        showsAgent = false
+        toolPanel = .assistance
         toneReview = nil
         selectedReply = nil
         assistance.request(
@@ -277,6 +292,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func inputChanged() {
         if case .result = assistance.state { assistance.cancel() }
+        if toolPanel == .modelReplies { toolPanel = .assistance }
         toneReview = nil
         selectedReply = nil
         refreshStatus()
@@ -291,9 +307,19 @@ final class KeyboardViewController: UIInputViewController {
     private func selectReply(_ choice: ReplyChoice) {
         let now = Date()
         let snapshot = try? store?.read(at: now)
-        if let suggestion = assistance.copy(snapshot: snapshot, at: now), suggestion.action == .reply {
-            selectedReply = choice
+        guard let suggestion = assistance.copy(snapshot: snapshot, at: now), suggestion.action == .reply else {
+            refreshStatus()
+            return
         }
+        if toolPanel == .modelReplies {
+            guard case let .modelReplies(shown?) = renderedPanel,
+                  let snapshot, let current = try? store?.modelReplies(for: snapshot, at: now), shown == current
+            else {
+                refreshStatus()
+                return
+            }
+        }
+        selectedReply = choice
         refreshStatus()
     }
 
@@ -309,12 +335,17 @@ final class KeyboardViewController: UIInputViewController {
 
         var selectedAction: AssistanceAction?
         let panel: Panel
-        if showsAgent {
+        if toolPanel == .agent {
             panel = .agent(available: available, review: toneReview)
         } else if case let .result(suggestion) = assistance.state {
             selectedAction = suggestion.action
-            panel = .suggestion(suggestion.answer)
+            if toolPanel == .modelReplies, let snapshot {
+                panel = .modelReplies(try? store?.modelReplies(for: snapshot, at: now))
+            } else {
+                panel = .suggestion(suggestion.answer)
+            }
         } else {
+            toolPanel = .assistance
             panel = .typing
             selectedReply = nil
         }
@@ -335,14 +366,17 @@ final class KeyboardViewController: UIInputViewController {
         statusIcon.tintColor = available ? Self.accent : .secondaryLabel
         footerGlobe.isHidden = !needsInputModeSwitchKey
         if renderedPanel != panel {
+            if case .modelReplies = panel { selectedReply = nil }
             render(panel)
             for (action, button) in zip(AssistanceAction.allCases, actionButtons) {
                 setSelected(action == selectedAction, on: button)
             }
-            setSelected(showsAgent, on: agent)
+            setSelected(toolPanel == .agent, on: agent)
         }
         if case let .suggestion(.reply(primary, alternate)) = panel {
-            updateHandoff(primary: primary, alternate: alternate)
+            updateHandoff(primary: primary, alternate: alternate, source: .offline)
+        } else if case let .modelReplies(replies?) = panel, replies.count == 2 {
+            updateHandoff(primary: replies[0], alternate: replies[1], source: .model)
         }
     }
 
@@ -352,6 +386,8 @@ final class KeyboardViewController: UIInputViewController {
         detailScroll.isHidden = panel == .typing
         footer.isHidden = panel == .typing
         footerHint.accessibilityLabel = nil
+        footerHint.accessibilityIdentifier = "keyboardHandoffHint"
+        modelRepliesButton.isHidden = true
         details.arrangedSubviews.forEach { $0.removeFromSuperview() }
         replyButtons.removeAll()
         detailScroll.setContentOffset(.zero, animated: false)
@@ -359,6 +395,24 @@ final class KeyboardViewController: UIInputViewController {
         switch panel {
         case .typing:
             break
+        case let .modelReplies(replies):
+            footerHint.accessibilityIdentifier = "keyboardModelHandoffHint"
+            footerHint.text = "OpenRouter"
+            if let replies, replies.count == 2 {
+                for (reply, choice) in zip(replies, [ReplyChoice.primary, .alternate]) {
+                    addPreviewRow(
+                        title: reply.strategy, text: reply.text, identifier: "keyboardModelReply" + choice.suffix,
+                        tradeoff: reply.tradeoff, replyChoice: choice, source: .model
+                    )
+                }
+                details.addArrangedSubview(handoffSteps)
+            } else {
+                addPreviewRow(
+                    title: "到 ReplyKit 生成 AI 回覆",
+                    text: "在 ReplyKit 的「助理」確認同一段對話，開啟「AI 回覆」後再回到聊天鍵盤。",
+                    identifier: "keyboardModelReplyGuide"
+                )
+            }
         case let .agent(available, review):
             footerHint.text = "本機語氣檢查"
             let check = button("這句會不會太直接？", identifier: "keyboardAgentTone", symbol: "bubble.left") {
@@ -383,6 +437,7 @@ final class KeyboardViewController: UIInputViewController {
             footerHint.text = "本機範例"
             switch answer {
             case let .reply(primary, alternate):
+                modelRepliesButton.isHidden = false
                 addPreviewRow(
                     title: primary.strategy, text: primary.text, identifier: "keyboardReplyPrimary",
                     tradeoff: primary.tradeoff, replyChoice: .primary
@@ -401,16 +456,19 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func updateHandoff(primary: OfflineReply, alternate: OfflineReply) {
+    private func updateHandoff(primary: OfflineReply, alternate: OfflineReply, source: ReplySource) {
         if let selectedReply {
             let strategy = selectedReply == .primary ? primary.strategy : alternate.strategy
-            let instructions = "切回 ReplyKit 的「助理」，選 \(selectedReply.rawValue)「\(strategy)」複製，再回來貼上。"
-            footerHint.text = "到 ReplyKit 選 \(selectedReply.rawValue) 複製"
+            let destination = source == .model ? "「助理」的「AI 回覆」" : "「助理」"
+            let instructions = "切回 ReplyKit 的\(destination)，選 \(selectedReply.rawValue)「\(strategy)」複製，再回來貼上。"
+            footerHint.text = source == .model
+                ? "AI 回覆 · 選 \(selectedReply.rawValue) 複製"
+                : "到 ReplyKit 選 \(selectedReply.rawValue) 複製"
             footerHint.accessibilityLabel = instructions
             handoffSteps.text = instructions
             handoffSteps.isHidden = false
         } else {
-            footerHint.text = "選一則，再到 ReplyKit 複製。"
+            footerHint.text = source == .model ? "OpenRouter · 選一則複製" : "選一則，再到 ReplyKit 複製。"
             footerHint.accessibilityLabel = nil
             handoffSteps.isHidden = true
         }
@@ -429,7 +487,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func addPreviewRow(
-        title: String, text: String, identifier: String, tradeoff: String? = nil, replyChoice: ReplyChoice? = nil
+        title: String, text: String, identifier: String, tradeoff: String? = nil,
+        replyChoice: ReplyChoice? = nil, source: ReplySource = .offline
     ) {
         if !details.arrangedSubviews.isEmpty {
             let divider = UIView()
@@ -471,7 +530,10 @@ final class KeyboardViewController: UIInputViewController {
             row.addArrangedSubview(explanation)
         }
         if let replyChoice {
-            let select = button("選擇\(displayTitle)", identifier: replyChoice.identifier, symbol: "circle", showsTitle: false) {
+            let select = button(
+                "選擇\(displayTitle)", identifier: replyChoice.selectionIdentifier(for: source),
+                symbol: "circle", showsTitle: false
+            ) {
                 [weak self] in self?.selectReply(replyChoice)
             }
             select.widthAnchor.constraint(equalToConstant: 44).isActive = true

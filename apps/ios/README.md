@@ -6,6 +6,14 @@ Use **助理** to confirm an excerpt. The keyboard shows the chosen excerpt and 
 
 The keyboard's **Agent** tab can check whether a confirmed sentence sounds too direct. Confirm just the sentence you want checked. The result includes advice, an observed reason, and a tradeoff. **設定 → 模型與連線** shows local, self-hosted and managed status. The Debug Simulator can explicitly check the local gateway at `127.0.0.1:8765` without running inference.
 
+## AI 回覆
+
+1. 到 **設定 → OpenRouter 自備金鑰** 儲存專用且已限額的金鑰。工作區要啟用 ZDR-only、關閉提示與回覆記錄及資料廣播，並使用 OpenRouter 提供的 Azure 路由。**檢查連線**只讀取金鑰與路由資料。
+2. 到 **助理** 確認要使用的片段，開啟 **AI 回覆**，核對要送出的文字後同意生成一次。ReplyKit 固定使用 GPT-5.4 Mini 的 Azure 路由。
+3. 在聊天 App 的 ReplyKit 鍵盤點 **回覆 → AI 回覆** 預覽。要使用某則候選時，切回主 App 的 **AI 回覆**，選同一個編號並複製，再回聊天 App 手動貼上。
+
+實際推論使用你的 OpenRouter 額度。iOS 鍵盤維持 Full Access 關閉。已知實測範圍見 [I03 證據](../../evidence/I03.md)。
+
 ## Local verification
 
 From this directory on macOS with Xcode:

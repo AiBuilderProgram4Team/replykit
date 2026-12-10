@@ -137,6 +137,12 @@
     "file": "units/I02.md"
   },
   {
+    "id": "I03",
+    "title": "OpenRouter BYOK reply checkpoint",
+    "depends_on": ["U06", "I02"],
+    "file": "units/I03.md"
+  },
+  {
     "id": "U14",
     "title": "Advanced Context Engine",
     "depends_on": [

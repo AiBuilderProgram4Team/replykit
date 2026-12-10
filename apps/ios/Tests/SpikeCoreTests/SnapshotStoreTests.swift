@@ -7,6 +7,11 @@ final class SnapshotStoreTests: XCTestCase {
     private var store: SnapshotStore!
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private var caches: URL { directory.appendingPathComponent("Library/Caches") }
+    private var modelFile: URL { caches.appendingPathComponent("model-replies.json") }
+    private let replies = [
+        OfflineReply(strategy: "Confirm", text: "Three works for me.", tradeoff: "Gives a direct answer."),
+        OfflineReply(strategy: "Clarify", text: "Do you mean three today?", tradeoff: "Makes the date clear.")
+    ]
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -58,6 +63,14 @@ final class SnapshotStoreTests: XCTestCase {
         XCTAssertEqual(long.previewText, String(repeating: emoji, count: 28) + "…")
     }
 
+    func testSnapshotEqualityUsesExactTextBytes() {
+        let revision = UUID()
+        let composed = ManualSnapshot(text: "é", createdAt: now, revision: revision)
+        let decomposed = ManualSnapshot(text: "e\u{301}", createdAt: now, revision: revision)
+        XCTAssertEqual(composed.text, decomposed.text)
+        XCTAssertNotEqual(composed, decomposed)
+    }
+
     func testRevokePurgesTheSnapshotIdempotently() throws {
         try store.stage("Synthetic draft", at: now)
         try store.revoke()
@@ -100,5 +113,71 @@ final class SnapshotStoreTests: XCTestCase {
         keyboard.recheck(snapshot: try keyboardStore.read(at: now), at: now)
         XCTAssertEqual(keyboard.state, .contextChanged)
         XCTAssertNil(app.copy(snapshot: try store.read(at: now), at: now))
+    }
+
+    func testModelRepliesBindExactContextWithoutDuplicatingRawText() throws {
+        try store.stage("SYNTHETIC-CONFIRMED-CONTEXT", at: now)
+        let snapshot = try XCTUnwrap(store.read(at: now))
+        try store.saveModelReplies(replies, for: snapshot, at: now)
+
+        let keyboardStore = SnapshotStore(container: directory)
+        XCTAssertEqual(try keyboardStore.modelReplies(for: snapshot, at: now), replies)
+        let stored = try String(contentsOf: modelFile, encoding: .utf8)
+        XCTAssertFalse(stored.contains(snapshot.text))
+        let spoof = ManualSnapshot(text: "SYNTHETIC-OTHER-CONTEXT", createdAt: now, revision: snapshot.revision)
+        XCTAssertNil(try keyboardStore.modelReplies(for: spoof, at: now))
+        XCTAssertThrowsError(try store.saveModelReplies(replies, for: spoof, at: now))
+        XCTAssertNil(try keyboardStore.modelReplies(for: snapshot, at: snapshot.expiresAt))
+
+        let contextFile = caches.appendingPathComponent("manual-context.json")
+        try JSONEncoder().encode(spoof).write(to: contextFile)
+        XCTAssertNil(try keyboardStore.modelReplies(for: snapshot, at: now))
+        XCTAssertNil(try keyboardStore.modelReplies(for: spoof, at: now))
+    }
+
+    func testReplacingOrRevokingSnapshotPurgesModelReplies() throws {
+        try store.stage("SYNTHETIC SAME TEXT", at: now)
+        let first = try XCTUnwrap(store.read(at: now))
+        try store.saveModelReplies(replies, for: first, at: now)
+        let saved = try Data(contentsOf: modelFile)
+
+        try store.stage(first.text, at: now)
+        let next = try XCTUnwrap(store.read(at: now))
+        XCTAssertNotEqual(next.revision, first.revision)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: modelFile.path))
+        try saved.write(to: modelFile)
+        XCTAssertNil(try store.modelReplies(for: first, at: now))
+        XCTAssertNil(try store.modelReplies(for: next, at: now))
+        XCTAssertThrowsError(try store.saveModelReplies(replies, for: first, at: now))
+
+        try store.saveModelReplies(replies, for: next, at: now)
+        try store.revoke()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: modelFile.path))
+        XCTAssertNil(try store.modelReplies(for: next, at: now))
+    }
+
+    func testModelRepliesRejectMalformedOversizedAndInvalidCandidateSets() throws {
+        try store.stage("SYNTHETIC DRAFT", at: now)
+        let snapshot = try XCTUnwrap(store.read(at: now))
+        let invalid = [
+            [],
+            [replies[0]],
+            [replies[0], replies[0]],
+            [OfflineReply(strategy: " ", text: "A draft.", tradeoff: "A tradeoff."), replies[1]],
+            [OfflineReply(strategy: "Confirm", text: String(repeating: "x", count: 8192), tradeoff: "A tradeoff."), replies[1]]
+        ]
+        for candidates in invalid {
+            XCTAssertThrowsError(try store.saveModelReplies(candidates, for: snapshot, at: now))
+            XCTAssertNil(try store.modelReplies(for: snapshot, at: now))
+        }
+
+        try store.saveModelReplies(replies, for: snapshot, at: now)
+        for bad in [Data("broken".utf8), Data(repeating: 32, count: 70_000)] {
+            try bad.write(to: modelFile)
+            XCTAssertNil(try store.modelReplies(for: snapshot, at: now))
+        }
+        try store.clearModelReplies()
+        XCTAssertEqual(try store.read(at: now)?.revision, snapshot.revision)
+        XCTAssertNil(try store.modelReplies(for: snapshot, at: now))
     }
 }

@@ -59,6 +59,11 @@
     "unit": "I02",
     "feature": "specs/features/workspace.feature"
   },
+  "FR-APP-003": {
+    "unit": "I03",
+    "feature": "specs/features/model_reply.feature",
+    "evidence": "evidence/I03.md"
+  },
   "FR-SKL-002": {
     "unit": "P3",
     "feature": "specs/features/security.feature"

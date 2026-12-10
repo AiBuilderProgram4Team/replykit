@@ -6,6 +6,91 @@ final class OfflineFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testModelReplyNeedsSharingApprovalAndExplicitCopy() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--synthetic-openrouter-reply-flow"]
+        app.launch()
+        app.tabBars.buttons["設定"].tap()
+        let account = app.buttons["workspaceOpenRouterSettings"]
+        scrollTo(account, in: app, upwards: true)
+        account.tap()
+        let key = app.secureTextFields["openRouterAPIKey"]
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        key.tap()
+        key.typeText("sk-or-v1-" + String(repeating: "x", count: 32) + "\n")
+        let retention = app.switches["openRouterNoPromptLogging"]
+        scrollTo(retention, in: app, upwards: true)
+        turnOn(retention)
+        let limit = app.switches["openRouterDedicatedKeyLimit"]
+        scrollTo(limit, in: app, upwards: true)
+        turnOn(limit)
+        let save = app.buttons["saveOpenRouterCredential"]
+        scrollTo(save, in: app, upwards: true)
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let credentialStatus = app.staticTexts["openRouterCredentialStatus"]
+        scrollTo(credentialStatus, in: app, upwards: false)
+        XCTAssertEqual(credentialStatus.label, "金鑰已儲存在此裝置")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["助理"].tap()
+        stageContext(in: app)
+
+        let model = app.buttons["workspaceModelReply"]
+        scrollTo(model, in: app, upwards: false)
+        model.tap()
+        let draft = app.buttons["modelReplyCandidate1"]
+        let review = app.buttons["reviewModelShare"]
+        let approve = app.buttons["approveModelShare"]
+        XCTAssertFalse(draft.exists)
+        review.tap()
+        XCTAssertTrue(app.staticTexts["modelShareExcerpt"].label.contains("SYNTHETIC: 3 PM?"))
+        XCTAssertFalse(approve.isEnabled)
+        app.buttons["cancelModelShare"].tap()
+        XCTAssertFalse(draft.exists)
+
+        review.tap()
+        turnOn(app.switches["modelShareAttestation"])
+        approve.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 12))
+        XCTAssertTrue(draft.label.contains("SYNTHETIC: I’ll confirm and get back to you."))
+
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        let composer = activateReplyKitKeyboard(in: host)
+        host.buttons["Reply"].tap()
+        host.buttons["keyboardModelReplies"].tap()
+        XCTAssertTrue(host.staticTexts["keyboardModelReplyPrimary"].label.contains("SYNTHETIC: I’ll confirm"))
+        host.buttons["keyboardModelSelectPrimary"].tap()
+        XCTAssertTrue(host.staticTexts["keyboardModelHandoffHint"].label.contains("AI 回覆"))
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+
+        app.activate()
+        let copy = app.buttons["copyModelReply"]
+        scrollTo(copy, in: app, upwards: true)
+        XCTAssertFalse(copy.isEnabled)
+        scrollTo(draft, in: app, upwards: false)
+        draft.tap()
+        scrollTo(copy, in: app, upwards: true)
+        XCTAssertTrue(copy.isEnabled)
+        copy.tap()
+        let copied = app.staticTexts["modelReplyCopied"]
+        scrollTo(copied, in: app, upwards: true)
+        XCTAssertTrue(copied.exists)
+
+        host.activate()
+        composer.tap()
+        paste(in: host, composer: composer)
+        XCTAssertEqual(composer.value as? String, "SYNTHETIC: I’ll confirm and get back to you.")
+
+        app.activate()
+        let revoke = app.buttons["revokeModelContext"]
+        scrollTo(revoke, in: app, upwards: false)
+        revoke.tap()
+        let revoked = app.staticTexts["modelReplyStatus"]
+        scrollTo(revoked, in: app, upwards: true)
+        XCTAssertEqual(revoked.label, "已撤銷這段對話。")
+        XCTAssertFalse(draft.exists)
+    }
+
     func testWorkspaceDestinationsExposeLocalToolsAndSettings() {
         let app = XCUIApplication()
         app.launch()
@@ -898,37 +983,9 @@ final class OfflineFlowUITests: XCTestCase {
         app.launch()
         stageContext(in: app)
 
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        settings.launch()
-        for label in ["General", "Keyboard"] {
-            let row = settings.staticTexts[label].firstMatch
-            scrollTo(row, in: settings, upwards: true)
-            row.tap()
-        }
-        settings.buttons["KEYBOARDS"].firstMatch.tap()
-        let installed = settings.staticTexts["ReplyKit"].firstMatch
-        if !installed.exists {
-            settings.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH %@", "Add New Keyboard"))
-                .firstMatch.tap()
-            let keyboard = settings.staticTexts["ReplyKit"].firstMatch
-            scrollTo(keyboard, in: settings, upwards: true)
-            keyboard.tap()
-            XCTAssertTrue(installed.waitForExistence(timeout: 5))
-        }
-
         let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
-        host.launch()
-        let composer = host.textFields["syntheticComposer"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        composer.tap()
+        let composer = activateReplyKitKeyboard(in: host)
         let reply = host.buttons["Reply"]
-        if !reply.exists {
-            let globe = host.buttons.matching(NSPredicate(format: "label IN %@", ["Next keyboard", "Switch Keyboard", "Switch keyboard"])).firstMatch
-            XCTAssertTrue(globe.waitForExistence(timeout: 5))
-            globe.press(forDuration: 1)
-            host.descendants(matching: .any)["ReplyKit"].firstMatch.tap()
-        }
 
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         XCTAssertTrue(reply.isEnabled)
@@ -988,15 +1045,7 @@ final class OfflineFlowUITests: XCTestCase {
 
         host.activate()
         composer.tap()
-        composer.press(forDuration: 1)
-        let paste = host.menuItems["Paste"].firstMatch
-        if paste.waitForExistence(timeout: 2) {
-            paste.tap()
-        } else {
-            host.buttons["Paste"].firstMatch.tap()
-        }
-        let allowPaste = host.buttons["Allow Paste"].firstMatch
-        if allowPaste.waitForExistence(timeout: 2) { allowPaste.tap() }
+        paste(in: host, composer: composer)
         XCTAssertEqual(composer.value as? String, "Is there anything you need me to confirm?")
 
         app.activate()
@@ -1019,6 +1068,60 @@ final class OfflineFlowUITests: XCTestCase {
         host.buttons["Cancel"].tap()
         host.buttons["q"].tap()
         XCTAssertEqual(composer.value as? String, "q")
+    }
+
+    private func activateReplyKitKeyboard(in host: XCUIApplication) -> XCUIElement {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.terminate()
+        settings.launch()
+        for label in ["General", "Keyboard"] {
+            let row = settings.staticTexts[label].firstMatch
+            scrollTo(row, in: settings, upwards: true)
+            row.tap()
+        }
+        settings.buttons["KEYBOARDS"].firstMatch.tap()
+        let installed = settings.staticTexts["ReplyKit"].firstMatch
+        if !installed.exists {
+            settings.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Add New Keyboard"))
+                .firstMatch.tap()
+            let keyboard = settings.staticTexts["ReplyKit"].firstMatch
+            scrollTo(keyboard, in: settings, upwards: true)
+            keyboard.tap()
+            XCTAssertTrue(installed.waitForExistence(timeout: 5))
+        }
+
+        host.launch()
+        let composer = host.textFields["syntheticComposer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        if !host.buttons["Reply"].exists {
+            let globe = host.buttons.matching(NSPredicate(format: "label IN %@", ["Next keyboard", "Switch Keyboard", "Switch keyboard"])).firstMatch
+            XCTAssertTrue(globe.waitForExistence(timeout: 5))
+            globe.press(forDuration: 1)
+            host.descendants(matching: .any)["ReplyKit"].firstMatch.tap()
+        }
+        return composer
+    }
+
+    private func paste(in host: XCUIApplication, composer: XCUIElement) {
+        composer.press(forDuration: 1)
+        let menuPaste = host.menuItems["Paste"].firstMatch
+        if menuPaste.waitForExistence(timeout: 2) {
+            menuPaste.tap()
+        } else {
+            host.buttons["Paste"].firstMatch.tap()
+        }
+        let allowPaste = host.buttons["Allow Paste"].firstMatch
+        if allowPaste.waitForExistence(timeout: 2) { allowPaste.tap() }
+    }
+
+    private func turnOn(_ toggle: XCUIElement) {
+        if toggle.value as? String != "1" { toggle.tap() }
+        if toggle.value as? String != "1" {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(toggle.value as? String, "1")
     }
 
     private func stageContext(in app: XCUIApplication) {

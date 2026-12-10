@@ -272,6 +272,8 @@ private struct WorkspaceSettingsView: View {
                 Text("代管需要 ReplyKit 帳號與已開通的服務。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                NavigationLink("OpenRouter 自備金鑰") { OpenRouterSettingsView() }
+                    .accessibilityIdentifier("workspaceOpenRouterSettings")
                 #if DEBUG && targetEnvironment(simulator)
                 if let modelReplyDemo {
                     NavigationLink {
@@ -394,6 +396,16 @@ private struct ManualContextView: View {
                             }
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("workspaceReplyHandoff")
+                            NavigationLink {
+                                ModelReplyWorkspace()
+                                    .toolbar(.visible, for: .navigationBar)
+                                    .toolbar(.hidden, for: .tabBar)
+                            } label: {
+                                Label("AI 回覆", systemImage: "sparkles")
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("workspaceModelReply")
                         }
                         contextPanel
                         assistancePanel.id("replyWorkbench")
@@ -410,6 +422,7 @@ private struct ManualContextView: View {
             .navigationTitle("ReplyKit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .onAppear { if isCurrent { refresh() } }
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active {
                     refresh()
