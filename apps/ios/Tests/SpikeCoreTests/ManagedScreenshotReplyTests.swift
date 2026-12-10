@@ -5,6 +5,34 @@ final class ManagedScreenshotReplyTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 1_000)
     private let token = String(repeating: "A", count: 43)
 
+    func testExpiredImageProvisionRemembersManagedChoiceWithoutKeepingToken() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let preferenceDirectory = directory.appending(path: "Application Support")
+        XCTAssertFalse(ManagedScreenshotSession.remembersManagedPath(in: preferenceDirectory))
+        let file = directory.appending(path: "replykit-managed-test.json")
+        let settings: [String: String] = [
+            "origin": "https://gateway.example", "token": token, "revision": UUID().uuidString,
+            "expiresAt": now.addingTimeInterval(30).ISO8601Format(), "mode": "live", "inputScope": "confirmedImage",
+        ]
+        try JSONEncoder().encode(settings).write(to: file)
+
+        XCTAssertNil(ManagedScreenshotSession.provisioned(at: now.addingTimeInterval(31), in: directory,
+                                                           rememberIn: preferenceDirectory))
+        XCTAssertTrue(ManagedScreenshotSession.remembersManagedPath(in: preferenceDirectory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let remainingFiles = try FileManager.default.contentsOfDirectory(at: preferenceDirectory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(remainingFiles.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(remainingFiles.first)).count, 0)
+
+        try JSONEncoder().encode(settings.merging(["expiresAt": now.addingTimeInterval(180).ISO8601Format()]) { _, new in new })
+            .write(to: file)
+        let renewed = ManagedScreenshotSession.provisioned(at: now.addingTimeInterval(31), in: directory,
+                                                            rememberIn: preferenceDirectory)
+        XCTAssertEqual(renewed?.authorization.inputScope, .confirmedImage)
+    }
+
     func testOnlyTheApprovedPracticeExcerptCanLeaveTheDevice() throws {
         let session = try XCTUnwrap(ManagedScreenshotSession(
             origin: "http://127.0.0.1:8766", token: token, expiresAt: now.addingTimeInterval(60),

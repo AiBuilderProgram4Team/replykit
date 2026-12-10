@@ -114,27 +114,39 @@ struct ManagedScreenshotSession: Sendable {
         self.certificateAuthority = certificateAuthority
     }
 
-    static func provisioned(at now: Date) -> Self? {
+    static func remembersManagedPath(in directory: URL = .applicationSupportDirectory) -> Bool {
+        FileManager.default.fileExists(atPath: directory.appending(path: "replykit-prefers-managed").path)
+    }
+
+    static func provisioned(at now: Date, in directory: URL = .cachesDirectory,
+                            rememberIn preferenceDirectory: URL = .applicationSupportDirectory) -> Self? {
         #if targetEnvironment(simulator)
         let simulator = true
         #else
         let simulator = false
         #endif
-        let file = URL.cachesDirectory.appending(path: "replykit-managed-test.json")
+        let file = directory.appending(path: "replykit-managed-test.json")
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         guard let bytes = try? handle.read(upToCount: 16_385), bytes.count <= 16_384,
               let fixture = try? decoder.decode(Configuration.self, from: bytes) else { return nil }
-        if fixture.expiresAt <= now {
+        let expired = fixture.expiresAt <= now
+        let session = Self(origin: fixture.origin, token: fixture.token, revision: fixture.revision,
+                           expiresAt: fixture.expiresAt, certificate: fixture.certificate,
+                           certificateAuthority: fixture.certificateAuthority, mode: fixture.mode ?? .fixture,
+                           inputScope: fixture.inputScope ?? .practice, allowLoopback: simulator,
+                           now: expired ? fixture.expiresAt.addingTimeInterval(-1) : now)
+        if let session, session.authorization.inputScope != .practice, !remembersManagedPath(in: preferenceDirectory) {
+            try? FileManager.default.createDirectory(at: preferenceDirectory, withIntermediateDirectories: true)
+            try? Data().write(to: preferenceDirectory.appending(path: "replykit-prefers-managed"), options: .atomic)
+        }
+        if expired {
             try? FileManager.default.removeItem(at: file)
             return nil
         }
-        return Self(origin: fixture.origin, token: fixture.token, revision: fixture.revision,
-                    expiresAt: fixture.expiresAt, certificate: fixture.certificate,
-                    certificateAuthority: fixture.certificateAuthority, mode: fixture.mode ?? .fixture,
-                    inputScope: fixture.inputScope ?? .practice, allowLoopback: simulator, now: now)
+        return session
     }
 
     private static func supportsPracticeExcerpt(_ excerpt: String) -> Bool {

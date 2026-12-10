@@ -43,6 +43,13 @@ struct ScreenshotPanel: View {
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        #if DEBUG
+                        if model.prefersManagedPath && model.managedReviewAuthorization == nil && !usesManagedWorkspace {
+                            Label("代管 AI 目前未連線。可以先用本機工具。若試用已結束，需重新開啟代管工作階段。", systemImage: "cloud.slash")
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("screenshotManagedUnavailable")
+                        }
+                        #endif
                         content
                         if let notice = model.notice {
                             Text(notice).font(.footnote).foregroundStyle(.secondary)
@@ -81,7 +88,7 @@ struct ScreenshotPanel: View {
             }
             Spacer(minLength: 4)
             #if DEBUG
-            if case .ready = model.phase, !usesManagedWorkspace, model.hasCloudCredential {
+            if case .ready = model.phase, !usesManagedWorkspace, !model.prefersManagedPath, model.hasCloudCredential {
                 Button(action: openCloudSettings) {
                     Image(systemName: "gearshape")
                         .font(.body.weight(.semibold))
@@ -172,7 +179,7 @@ struct ScreenshotPanel: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             #if DEBUG
-            if let authorization = model.managedReviewAuthorization {
+            if let authorization = model.managedReviewAuthorization, authorization.inputScope != .confirmedImage {
                 let canSend = authorization.inputScope.accepts(model.excerpt)
                 if canSend {
                     Text(authorization.mode == .live
@@ -441,7 +448,7 @@ struct ScreenshotPanel: View {
     private var replies: some View {
         VStack(alignment: .leading, spacing: 12) {
             #if DEBUG
-            cloudReplyTools
+            if !model.prefersManagedPath { cloudReplyTools }
             #endif
             sectionTitle("本機回覆建議")
             ForEach(Array(model.discussion.replies(at: Date()).enumerated()), id: \.element.id) { index, reply in
@@ -576,7 +583,7 @@ struct ScreenshotPanel: View {
                     .accessibilityIdentifier("screenshotAskUnavailable")
             }
             #if DEBUG
-            if !model.hasCloudCredential {
+            if !model.prefersManagedPath && !model.hasCloudCredential {
                 cloudSetupButton
             }
             #endif
@@ -611,7 +618,7 @@ struct ScreenshotPanel: View {
 
     private var hasDiscussionModel: Bool {
         #if DEBUG
-        ScreenshotOnDeviceModel.isAvailable || model.hasCloudCredential
+        ScreenshotOnDeviceModel.isAvailable || (!model.prefersManagedPath && model.hasCloudCredential)
         #else
         ScreenshotOnDeviceModel.isAvailable
         #endif
@@ -660,7 +667,7 @@ struct ScreenshotPanel: View {
             .accessibilityIdentifier("screenshotAsk")
         }
         #if DEBUG
-        if model.hasCloudCredential {
+        if !model.prefersManagedPath && model.hasCloudCredential {
             Button {
                 isEditing = false
                 model.prepareCloudQuestion()

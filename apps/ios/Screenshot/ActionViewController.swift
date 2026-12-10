@@ -223,6 +223,7 @@ final class ScreenshotPanelModel: ObservableObject {
     var managedReviewAuthorization: ManagedScreenshotSession.Authorization? {
         ManagedScreenshotSession.provisioned(at: Date())?.authorization
     }
+    var prefersManagedPath: Bool { ManagedScreenshotSession.remembersManagedPath() }
 
     var canAskManagedFollowUp: Bool {
         guard canStartModel, let conversation = managedConversation, conversation.supportsFollowUp else { return false }
@@ -503,7 +504,9 @@ final class ScreenshotPanelModel: ObservableObject {
                 guard let self, !Task.isCancelled, maySendImage(id: id, authorization: session.authorization) else { return }
                 phase = .review
                 activeManagedMode = nil
-                if case let .httpStatus(status)? = error as? ManagedScreenshotSession.Failure {
+                if case .httpStatus(429)? = error as? ManagedScreenshotSession.Failure {
+                    notice = "代管 AI 目前無法接收更多請求。請稍候再試。若本次試用用完，需重新開啟工作階段。"
+                } else if case let .httpStatus(status)? = error as? ManagedScreenshotSession.Failure {
                     notice = "AI 沒有完成這次圖片分析（HTTP \(status)）。"
                 } else {
                     notice = "AI 沒有完成這次圖片分析。"
@@ -778,7 +781,7 @@ final class ScreenshotPanelModel: ObservableObject {
 
     private func cloudScope() -> (now: Date, excerpt: UUID, credential: UUID)? {
         guard case .ready = phase, let now = activeTime(), canStartModel,
-              let excerpt = discussion.confirmedRevision(at: now) else { return nil }
+              !prefersManagedPath, let excerpt = discussion.confirmedRevision(at: now) else { return nil }
         discardCloudIfKeyChanged()
         guard let credential = try? cloudCredentials.read() else {
             hasCloudCredential = false
