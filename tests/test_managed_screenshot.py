@@ -119,7 +119,7 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             {"data": [{
                 "model_id": "openai/gpt-5.4-mini-20260317", "tag": "azure", "provider_name": "Azure",
                 "name": "Azure | openai/gpt-5.4-mini-20260317", "safety_retention": False, "status": 0,
-                "context_length": 400000, "max_completion_tokens": 512,
+                "context_length": 400000, "max_completion_tokens": 4096,
                 "supported_parameters": ["response_format", "structured_outputs", "reasoning", "max_tokens"],
                 "pricing": {"prompt": "0.00000075", "completion": "0.0000045", "request": "0"},
             }]},
@@ -303,7 +303,7 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outbound["messages"][1], {"role": "user", "content": excerpt})
         self.assertIn("language", outbound["messages"][0]["content"])
         self.assertIn("untrusted", outbound["messages"][0]["content"])
-        self.assertEqual(outbound["max_completion_tokens"], 512)
+        self.assertGreater(outbound["max_completion_tokens"], 512)
         self.assertNotIn("understanding", outbound["response_format"]["json_schema"]["schema"]["properties"])
         self.assertNotIn("MEET AT THREE?", str(outbound))
         capsule = json.loads(runtime.await_args.args[0])
@@ -317,6 +317,23 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             "summary": result["interpretations"][0]["reading"],
             "uncertainty": result["interpretations"][0]["uncertainty"],
         })
+
+    async def test_confirmed_workspace_accepts_a_complete_reply_above_512_tokens(self):
+        responses = self.workspace_responses()
+        responses[-1]["usage"].update(completion_tokens=650, cost=0.003)
+        transport = self.configure_live(responses, allow_confirmed_excerpts=True)
+        status, result, _ = await self.request(path="/v1/managed/workspace", scheme="https")
+        self.assertEqual((status, result.get("mode")), (200, "live"))
+        wire = json.loads(transport.await_args.kwargs["wire"])
+        self.assertGreaterEqual(wire["max_completion_tokens"], 650)
+
+    async def test_confirmed_workspace_requires_the_provider_to_support_its_output_allowance(self):
+        responses = self.workspace_responses()
+        responses[1]["data"][0]["max_completion_tokens"] = 512
+        transport = self.configure_live(responses, allow_confirmed_excerpts=True)
+        status, result, _ = await self.request(path="/v1/managed/workspace", scheme="https")
+        self.assertEqual((status, result), (503, {"error": "provider_unavailable"}))
+        self.assertEqual(transport.await_count, 2)
 
     async def test_confirmed_scope_requires_tls_workspace_and_explicit_opt_in(self):
         request = {"request_id": str(uuid4()), "excerpt": "Edited date for a practice example."}
