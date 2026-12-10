@@ -811,6 +811,77 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(outside.exists)
     }
 
+    func testSessionImageStitchesOnlyConfirmedMatchingBoundary() {
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-import-fixture"]
+        host.launch()
+
+        let app = XCUIApplication()
+        app.launch()
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        app.buttons["startLocalSession"].tap()
+
+        let input = app.descendants(matching: .any)["sessionInput"].firstMatch
+        input.tap()
+        input.typeText("SYNTHETIC EARLIER\nSYNTHETIC FILE TEST")
+        app.buttons["addSessionSegment"].tap()
+        let firstSegment = app.staticTexts["sessionSegment0"]
+        XCTAssertTrue(firstSegment.waitForExistence(timeout: 5))
+        chooseSyntheticSessionImage(in: app)
+
+        let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        let append = app.buttons["appendSessionImage"]
+        XCTAssertEqual(append.label, "另存一段")
+        XCTAssertFalse(append.isEnabled)
+        let confirmRoom = app.descendants(matching: .any)["confirmSessionImageConversation"].firstMatch
+        let nativeSwitch = confirmRoom.switches.firstMatch
+        let switchControl = nativeSwitch.exists ? nativeSwitch : confirmRoom
+        let switchTap = switchControl.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+        switchTap.tap()
+
+        let mode = app.descendants(matching: .any)["sessionImageOverlapMode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout: 5), "Preview must offer a choice to verify the overlapping lines")
+        scrollTo(mode, in: app, upwards: true)
+        mode.tap()
+        app.buttons["接在前面"].firstMatch.tap()
+        let stored = app.descendants(matching: .any)["sessionImageOverlapStored0"].firstMatch
+        let captured = app.descendants(matching: .any)["sessionImageOverlapCaptured0"].firstMatch
+        scrollTo(captured, in: app, upwards: true)
+        XCTAssertEqual(stored.label, "上一段 · 第 1 則 · 未指定說話者，SYNTHETIC EARLIER")
+        XCTAssertEqual(captured.label, "這張截圖 · 第 2 則 · 未指定說話者，SYNTHETIC HIDDEN BOTTOM")
+        XCTAssertEqual(append.label, "確認重疊並加入")
+        append.tap()
+
+        let mismatch = app.staticTexts["sessionImageOverlapMismatch"]
+        scrollTo(mismatch, in: app, upwards: true)
+        XCTAssertTrue(preview.exists, "A rejected boundary must keep the screenshot available for correction")
+        scrollTo(mode, in: app, upwards: false)
+        mode.tap()
+        app.buttons["接在後面"].firstMatch.tap()
+        scrollTo(captured, in: app, upwards: true)
+        XCTAssertEqual(stored.label, "上一段 · 第 2 則 · 未指定說話者，SYNTHETIC FILE TEST")
+        XCTAssertEqual(captured.label, "這張截圖 · 第 1 則 · 未指定說話者，SYNTHETIC FILE TEST")
+        XCTAssertFalse(mismatch.exists)
+
+        scrollTo(switchControl, in: app, upwards: false)
+        switchTap.tap()
+        XCTAssertFalse(append.isEnabled, "Choosing a boundary cannot replace room attestation")
+        switchTap.tap()
+        XCTAssertTrue(append.wait(for: \.isEnabled, toEqual: true, timeout: 2))
+        append.tap()
+
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        let newLine = app.staticTexts["SYNTHETIC HIDDEN BOTTOM"]
+        scrollTo(newLine, in: app, upwards: true)
+        XCTAssertTrue(firstSegment.exists)
+        XCTAssertTrue(app.staticTexts["SYNTHETIC EARLIER"].exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "SYNTHETIC FILE TEST").count, 1)
+        XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
+    }
+
     private func chooseSyntheticSessionImage(in app: XCUIApplication) {
         let choose = app.buttons["chooseSessionImage"]
         scrollTo(choose, in: app, upwards: false)

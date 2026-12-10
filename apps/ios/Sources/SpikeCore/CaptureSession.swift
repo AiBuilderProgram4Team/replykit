@@ -23,6 +23,14 @@ struct CaptureSession: Sendable {
         let expectedVersion: Int
         let count: Int
         let direction: Direction
+
+        func ranges(storedCount: Int, capturedCount: Int) -> (stored: Range<Int>, captured: Range<Int>)? {
+            guard count > 0, count <= min(storedCount, capturedCount) else { return nil }
+            switch direction {
+            case .older: return (0..<count, (capturedCount - count)..<capturedCount)
+            case .newer: return ((storedCount - count)..<storedCount, 0..<count)
+            }
+        }
     }
 
     struct Source: Equatable, Sendable {
@@ -260,12 +268,9 @@ struct CaptureSession: Sendable {
     }
 
     private static func merge(_ incoming: [Line], into segment: inout Segment, confirming overlap: ConfirmedOverlap) throws {
-        let count = overlap.count
-        guard count > 0, count <= min(segment.lines.count, incoming.count) else { throw Failure.invalidOverlap }
-        let isNewer = overlap.direction == .newer
-        let storedBoundary = isNewer ? segment.lines.suffix(count) : segment.lines.prefix(count)
-        let incomingBoundary = isNewer ? incoming.prefix(count) : incoming.suffix(count)
-        let stitched = try zip(storedBoundary, incomingBoundary).map { stored, captured in
+        guard let ranges = overlap.ranges(storedCount: segment.lines.count, capturedCount: incoming.count)
+        else { throw Failure.invalidOverlap }
+        let stitched = try zip(segment.lines[ranges.stored], incoming[ranges.captured]).map { stored, captured in
             guard stored.speaker == captured.speaker, stored.text.utf8.elementsEqual(captured.text.utf8)
             else { throw Failure.invalidOverlap }
             var combined = stored
@@ -277,9 +282,12 @@ struct CaptureSession: Sendable {
             }
             return combined
         }
-        segment.lines = isNewer
-            ? Array(segment.lines.dropLast(count)) + stitched + incoming.dropFirst(count)
-            : Array(incoming.dropLast(count)) + stitched + segment.lines.dropFirst(count)
+        switch overlap.direction {
+        case .older:
+            segment.lines = Array(incoming[..<ranges.captured.lowerBound]) + stitched + segment.lines[ranges.stored.upperBound...]
+        case .newer:
+            segment.lines = Array(segment.lines[..<ranges.stored.lowerBound]) + stitched + incoming[ranges.captured.upperBound...]
+        }
     }
 
     private static func validText(_ text: String) -> Bool {

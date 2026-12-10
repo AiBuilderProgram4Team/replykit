@@ -8,6 +8,14 @@ struct LocalSessionView: View {
         case older = "接在前面"
 
         var id: Self { self }
+
+        var direction: CaptureSession.ConfirmedOverlap.Direction? {
+            switch self {
+            case .separate: nil
+            case .newer: .newer
+            case .older: .older
+            }
+        }
     }
 
     private struct Correction: Identifiable {
@@ -69,6 +77,7 @@ struct LocalSessionView: View {
         let ticket: ImageTicket
         let selection: ContextSelection
         let recognizedSession: CaptureSession
+        let previousSegment: CaptureSession.Segment?
 
         var id: UUID { ticket.id }
     }
@@ -229,8 +238,8 @@ struct LocalSessionView: View {
             if let imageRead { await recognizeImage(imageRead) }
         }
         .sheet(item: $imagePreview) { preview in
-            ImageReview(preview: preview) { roomConfirmed in
-                appendImage(preview, roomConfirmed: roomConfirmed)
+            ImageReview(preview: preview) { roomConfirmed, overlap in
+                appendImage(preview, roomConfirmed: roomConfirmed, confirming: overlap)
             }
             .id(preview.id)
         }
@@ -359,7 +368,10 @@ struct LocalSessionView: View {
                 conversationID: active.conversationID, sessionID: active.id, version: active.version,
                 draftVersion: 0, observedAt: observedAt, draft: ""
             )
-            imagePreview = ImagePreview(ticket: read.ticket, selection: selection, recognizedSession: recognizedSession)
+            imagePreview = ImagePreview(
+                ticket: read.ticket, selection: selection, recognizedSession: recognizedSession,
+                previousSegment: liveSession.view(at: now)?.segments.last
+            )
         } catch is CancellationError {
             return
         } catch CaptureSession.Failure.inactive {
@@ -392,22 +404,30 @@ struct LocalSessionView: View {
         return bytes
     }
 
-    private func appendImage(_ preview: ImagePreview, roomConfirmed: Bool) {
+    private func appendImage(
+        _ preview: ImagePreview, roomConfirmed: Bool, confirming overlap: CaptureSession.ConfirmedOverlap?
+    ) -> Bool {
         let now = Date()
-        guard roomConfirmed, imagePreview?.id == preview.id else { return }
-        imagePreview = nil
+        guard roomConfirmed, imagePreview?.id == preview.id else { return false }
         guard matchingSession(preview.ticket, at: now) != nil else {
+            imagePreview = nil
             status = "對話已變更或結束，請重新選擇截圖。"
-            return
+            return false
         }
         do {
             var active = preview.recognizedSession
-            try active.append(preview.selection.snapshot, coverage: preview.selection.coverage, at: now)
+            try active.append(preview.selection.snapshot, coverage: preview.selection.coverage, confirming: overlap, at: now)
+            imagePreview = nil
             session = active
             _ = refresh(at: now)
-            status = "已將辨識內容另存為一段。"
+            status = overlap == nil ? "已將辨識內容另存為一段。" : "已將辨識內容接到上一段。"
+            return true
+        } catch CaptureSession.Failure.invalidOverlap {
+            return false
         } catch {
+            imagePreview = nil
             status = "無法加入這段辨識文字，請確認對話整理是否到期，以及訊息行數是否超過上限。"
+            return false
         }
     }
 
@@ -449,9 +469,9 @@ struct LocalSessionView: View {
             status = "每段請保留 1–200 行訊息。"
             return
         }
-        let alignment = overlap == .separate ? nil : CaptureSession.ConfirmedOverlap(
-            expectedVersion: active.version, count: overlapCount, direction: overlap == .older ? .older : .newer
-        )
+        let alignment = overlap.direction.map {
+            CaptureSession.ConfirmedOverlap(expectedVersion: active.version, count: overlapCount, direction: $0)
+        }
         do {
             try active.append(observation, confirming: alignment, at: now)
             session = active
@@ -543,8 +563,17 @@ struct LocalSessionView: View {
     private struct ImageReview: View {
         @Environment(\.dismiss) private var dismiss
         @State private var roomConfirmed = false
+        @State private var overlap = Overlap.separate
+        @State private var overlapCount = 1
+        @State private var overlapMismatch = false
         let preview: ImagePreview
-        let append: (Bool) -> Void
+        let append: (Bool, CaptureSession.ConfirmedOverlap?) -> Bool
+
+        private var confirmedOverlap: CaptureSession.ConfirmedOverlap? {
+            overlap.direction.map {
+                CaptureSession.ConfirmedOverlap(expectedVersion: preview.ticket.version, count: overlapCount, direction: $0)
+            }
+        }
 
         private var coverageDescription: String {
             switch preview.ticket.region {
@@ -566,6 +595,9 @@ struct LocalSessionView: View {
                         Toggle("我確認這張截圖屬於目前對話", isOn: $roomConfirmed)
                             .accessibilityIdentifier("confirmSessionImageConversation")
                             .accessibilityHint("請和原始聊天核對。不確定時請取消。")
+                        if let previous = preview.previousSegment {
+                            overlapControls(previous: previous, captured: preview.selection.snapshot.messages)
+                        }
                         ForEach(preview.selection.snapshot.messages.indices, id: \.self) { index in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(LocalSessionView.certaintyLabel(preview.selection.coverage.observations[index].certainty))
@@ -590,12 +622,65 @@ struct LocalSessionView: View {
                             .accessibilityIdentifier("cancelSessionImage")
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("另存一段") { append(roomConfirmed) }
-                            .disabled(!roomConfirmed)
-                            .accessibilityIdentifier("appendSessionImage")
+                        Button(overlap == .separate ? "另存一段" : "確認重疊並加入") {
+                            overlapMismatch = !append(roomConfirmed, confirmedOverlap)
+                        }
+                        .disabled(!roomConfirmed)
+                        .accessibilityIdentifier("appendSessionImage")
                     }
                 }
+                .onChange(of: overlap) { overlapMismatch = false }
+                .onChange(of: overlapCount) { overlapMismatch = false }
             }
+        }
+
+        @ViewBuilder
+        private func overlapControls(previous: CaptureSession.Segment, captured: [ContextMessage]) -> some View {
+            Picker("和上一段的重疊方式", selection: $overlap) {
+                ForEach(Overlap.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .accessibilityIdentifier("sessionImageOverlapMode")
+            if let ranges = confirmedOverlap?.ranges(storedCount: previous.lines.count, capturedCount: captured.count) {
+                let maximum = min(previous.lines.count, captured.count)
+                if maximum > 1 {
+                    Stepper("重疊 \(overlapCount) 行", value: $overlapCount, in: 1...maximum)
+                        .accessibilityIdentifier("sessionImageOverlapCount")
+                }
+                Text("請核對原對話，確認兩邊是同一則訊息。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                ForEach(0..<ranges.stored.count, id: \.self) { index in
+                    let storedIndex = ranges.stored.lowerBound + index
+                    let capturedIndex = ranges.captured.lowerBound + index
+                    let stored = previous.lines[storedIndex]
+                    let incoming = captured[capturedIndex]
+                    VStack(alignment: .leading, spacing: 8) {
+                        boundaryLine(stored.text, source: "上一段", position: storedIndex,
+                                     speaker: stored.attribution.groupSender ?? LocalSessionView.speakerLabel(stored.speaker))
+                            .accessibilityIdentifier("sessionImageOverlapStored\(index)")
+                        boundaryLine(incoming.text, source: "這張截圖", position: capturedIndex,
+                                     speaker: LocalSessionView.speakerLabel(incoming.speaker))
+                            .accessibilityIdentifier("sessionImageOverlapCaptured\(index)")
+                    }
+                }
+                if overlapMismatch {
+                    Text("兩邊的文字或說話者不同。請調整順序或行數，或另存一段。")
+                        .accessibilityIdentifier("sessionImageOverlapMismatch")
+                }
+            }
+        }
+
+        private func boundaryLine(_ text: String, source: String, position: Int, speaker: String) -> some View {
+            let heading = "\(source) · 第 \(position + 1) 則 · \(speaker)"
+            return VStack(alignment: .leading, spacing: 4) {
+                Text(heading)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(text)
+            }
+            .privacySensitive()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "\(heading)，\(text)"))
         }
     }
 
