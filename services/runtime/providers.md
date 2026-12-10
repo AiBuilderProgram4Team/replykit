@@ -29,4 +29,18 @@ The Choice bindings advertise at most 26 options. The AnyJev binding runs with t
 
 Each synthetic adapter binding exposes an immutable `DecisionCapabilities` value with its exact pin, top-level operations and circuit compatibility. The common gateway uses that same value after verifying the lease and before calling the adapter or reserving spend. The dated OpenRouter binding offers Score, Noul and Batch. Choice inside Batch is governed by the batch contract. The legacy OpenRouter binding offers single Choice without circuit support. The AnyJev Choice binding and direct TypeSafe Choice and numeric bindings accept a route-matched circuit. These capabilities describe local adapter behavior. Live service availability, model identity and provider retention require separate evidence.
 
+### Capability matrix
+
+`python -m evaluations.decision_capabilities` prints the matrix below from the adapter descriptors and probes every binding against all six decision operations with a disabled synthetic transport. A supported operation must dispatch once and abstain with `provider_unavailable`. An unsupported operation must return `unsupported_decision` without transport or spend. The command exits with status 1 on a dispatch, outcome, shared-budget or OpenRouter wire mismatch. The report records `live_calls: 0` and `release_evidence: false`.
+
+| Binding | Provider pin | Revision | Endpoint | Cloud | Circuit | Supported operations |
+| --- | --- | --- | --- | --- | --- | --- |
+| `anyjev-tacit` | `anyjev-experiment` | `synthetic-tacit-v1` (fixture) | `/v1/decide` | no | yes | Choice |
+| `openrouter-choice` | `openrouter-jev` | `typesafe/jev-1.14` | `/api/alpha/decisions:typesafe/zdr` | yes | no | Choice |
+| `openrouter-jev` | `openrouter-jev` | `typesafe/jev-1.14-20261014` | `/api/alpha/decisions:typesafe/zdr` | yes | yes | Score, Noul, Batch |
+| `typesafe-choice` | `typesafe-system-one` | `jev-1.14.0` (fixture) | `https://api.typesafe.ai/v1/systemone` | yes | yes | Choice |
+| `typesafe-numeric` | `typesafe-system-one` | `jev-1.14.0` (fixture) | `https://api.typesafe.ai/v1/systemone` | yes | yes | Score, Noul |
+
+TypeSafe exposes its Choice and numeric entry points on one pinned endpoint. The report checks each supported OpenRouter operation for `allow_fallbacks: false`, `zdr: true`, `data_collection: deny` and the exclusive `typesafe/zdr` route. The probe's single-dispatch ceiling covers retry or fallback inside these adapters.
+
 Further operation mapping, additional AnyJev variants, authorized multi-route policy and comparative qualification remain U18 acceptance work. Each live run needs separately approved egress, provider retention and money limits. [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions#question-primitives) · [Dated Jev model card](https://openrouter.ai/typesafe/jev-1.14-20261014) · [TypeSafe System One](https://docs.typesafe.ai/api/system-one) · [AnyJev](https://github.com/nokia-applied-research/AnyJev)
