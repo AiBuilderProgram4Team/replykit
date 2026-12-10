@@ -71,6 +71,25 @@ class LocalAgentConsentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.registry.issue(second))
         self.assertIsNone(self.reader(first)())
 
+    def test_observed_clock_rollback_cannot_restore_an_expired_grant(self):
+        issued = self.registry.issue(self.template)
+        self.assertIsNotNone(issued)
+        read = self.reader(issued)
+        unrelated = replace(issued, identity=replace(issued.identity, agent_id="another-agent"))
+
+        self.now = issued.expires_at
+        self.assertIsNone(self.reader(unrelated)())
+        self.now = issued.expires_at - timedelta(seconds=1)
+        self.assertIsNone(read())
+        self.assertIsNone(self.registry.issue(self.template))
+
+        self.now = issued.expires_at
+        self.assertIsNone(read())
+        renewed = self.registry.issue(replace(self.template, expires_at=self.now + timedelta(seconds=10)))
+        self.assertIsNotNone(renewed)
+        self.assertNotEqual(renewed.generation, issued.generation)
+        self.assertEqual(read(), renewed)
+
     def test_wrong_owner_and_ambient_invalid_grants_cannot_be_issued(self):
         for altered in (
             replace(self.template, identity=replace(self.template.identity, owner_id="other-owner")),
@@ -117,3 +136,29 @@ class LocalAgentConsentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await execute_external(raw, **options), Failure.POLICY_BLOCKED)
         self.assertEqual((await execute_external(raw, **options))["status"], "ok")
         self.assertEqual(calls, ["reply", "reply"])
+
+    async def test_clock_rollback_discards_in_flight_result_and_keeps_revocation_available(self):
+        issued = self.registry.issue(self.template)
+        self.assertIsNotNone(issued)
+        self.now = NOW + timedelta(seconds=5)
+        read = self.reader(issued)
+        calls = []
+
+        async def generate(prompt):
+            calls.append(prompt.task)
+            self.now -= timedelta(seconds=1)
+            return wire(self.output)
+
+        raw = wire({"version": API_VERSION, "operation": ExternalTool.GENERATE_REPLY, "request": self.request})
+        options = {
+            "identity": issued.identity, "contact_id": issued.contact_id, "grant_reader": read,
+            "authority_reader": lambda: self.scope, "provider": Provider("synthetic", "fixture", generate),
+            "clock": lambda: self.now,
+        }
+        self.assertEqual(await execute_external(raw, **options), Failure.POLICY_BLOCKED)
+        self.assertEqual(await execute_external(raw, **options), Failure.POLICY_BLOCKED)
+        self.assertEqual(calls, ["reply"])
+        self.assertTrue(self.registry.revoke(issued))
+        self.assertIsNone(self.registry.audit_snapshot()[-1].at)
+        self.now = NOW + timedelta(seconds=5)
+        self.assertIsNone(read())

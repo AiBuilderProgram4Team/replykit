@@ -49,15 +49,21 @@ class LocalAgentConsent:
         self._owner_id = owner_id
         self._max_grants = max_grants
         self._clock = clock
+        self._latest_observed_at: datetime | None = None
         self._grants: dict[tuple[ExternalAgentIdentity, str], ExternalAgentGrant] = {}
         self._audit: deque[ConsentAuditEvent] = deque(maxlen=max_audit_events)
         self._lock = Lock()
 
-    def _now(self) -> datetime | None:
+    def _observe_clock(self) -> datetime | None:
         try:
-            return _as_utc(self._clock())
+            now = _as_utc(self._clock())
         except Exception:
             return None
+        latest = self._latest_observed_at
+        if now is None or (latest is not None and now < latest):
+            return None
+        self._latest_observed_at = now
+        return now
 
     def _key(
         self, identity: ExternalAgentIdentity, contact_id: str, binding: ContextBinding, context_digest: bytes,
@@ -93,7 +99,7 @@ class LocalAgentConsent:
         ):
             return None
         with self._lock:
-            now = self._now()
+            now = self._observe_clock()
             if now is None or now >= expiry:
                 return None
             expired = [scope for scope, current in self._grants.items() if now >= current.expires_at]
@@ -120,7 +126,7 @@ class LocalAgentConsent:
             if key is None:
                 return None
             with self._lock:
-                now = self._now()
+                now = self._observe_clock()
                 grant = self._grants.get(key)
                 if grant is None or now is None:
                     return None
@@ -143,7 +149,7 @@ class LocalAgentConsent:
             if self._grants.get(key) != grant:
                 return False
             del self._grants[key]
-            self._audit.append(ConsentAuditEvent("revoked", self._now()))
+            self._audit.append(ConsentAuditEvent("revoked", self._observe_clock()))
             return True
 
     def audit_snapshot(self) -> tuple[ConsentAuditEvent, ...]:
