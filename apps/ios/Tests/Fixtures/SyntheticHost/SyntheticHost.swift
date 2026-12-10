@@ -5,6 +5,10 @@ import UIKit
 struct SyntheticHost: App {
     @State private var message = ""
     @State private var otherMessage = ""
+    @State private var screenshotToShare: URL?
+    @State private var screenshotShareFinished = false
+
+    private let screenshotShareFixture = ProcessInfo.processInfo.arguments.contains("--prepare-share-reply-fixture")
 
     init() {
         if ProcessInfo.processInfo.arguments.contains("--prepare-import-fixture") {
@@ -57,14 +61,89 @@ struct SyntheticHost: App {
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("otherSyntheticComposer")
                 }
-                TextField("Synthetic composer", text: $message)
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("syntheticComposer")
+                if screenshotShareFixture {
+                    ScreenshotReplyComposer().frame(height: 44)
+                    Button("分享聊天截圖") { screenshotToShare = makeScreenshot() }
+                        .accessibilityIdentifier("shareChatScreenshot")
+                    if screenshotShareFinished {
+                        Text("已回到同一則對話").accessibilityIdentifier("sameChatAfterShare")
+                    }
+                } else {
+                    TextField("Synthetic composer", text: $message)
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("syntheticComposer")
+                }
                 Spacer()
             }
             .padding(26)
+            .sheet(isPresented: Binding(
+                get: { screenshotToShare != nil },
+                set: { if !$0 { screenshotToShare = nil } }
+            )) {
+                if let screenshotToShare {
+                    ScreenshotActivity(url: screenshotToShare) { completed in
+                        screenshotShareFinished = completed
+                        self.screenshotToShare = nil
+                    }
+                }
+            }
         }
     }
+
+    private func makeScreenshot() -> URL {
+        let size = CGSize(width: 640, height: 260)
+        let png = UIGraphicsImageRenderer(size: size).pngData { canvas in
+            UIColor.white.setFill()
+            canvas.fill(CGRect(origin: .zero, size: size))
+            ("MEET AT THREE?" as NSString).draw(
+                at: CGPoint(x: 40, y: 40),
+                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 44), .foregroundColor: UIColor.black]
+            )
+        }
+        let url = URL.temporaryDirectory.appending(path: "Screenshot Reply Context.png")
+        do {
+            try png.write(to: url, options: .atomic)
+            return url
+        } catch {
+            fatalError("Could not create the screenshot reply fixture.")
+        }
+    }
+}
+
+private struct ScreenshotReplyComposer: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIStackView {
+        let field = UITextField()
+        field.borderStyle = .roundedRect
+        field.text = "Hold this draft"
+        field.accessibilityIdentifier = "syntheticComposer"
+        field.pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+
+        let configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .iconOnly
+        let paste = UIPasteControl(configuration: configuration)
+        paste.target = field
+        paste.accessibilityIdentifier = "pasteScreenshotReply"
+        paste.widthAnchor.constraint(equalToConstant: 44).isActive = true
+
+        let row = UIStackView(arrangedSubviews: [field, paste])
+        row.spacing = 8
+        return row
+    }
+
+    func updateUIView(_ uiView: UIStackView, context: Context) {}
+}
+
+private struct ScreenshotActivity: UIViewControllerRepresentable {
+    let url: URL
+    let onCompletion: (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, completed, _, _ in onCompletion(completed) }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

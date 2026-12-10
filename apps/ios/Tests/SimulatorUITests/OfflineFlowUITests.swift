@@ -6,6 +6,117 @@ final class OfflineFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testScreenshotActionReviewsEditsAndReturnsPickedReply() throws {
+        let replyKit = XCUIApplication()
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-share-reply-fixture"]
+        host.launch()
+
+        let composer = host.textFields["syntheticComposer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "Hold this draft")
+        host.buttons["shareChatScreenshot"].tap()
+
+        let actionName = "ReplyKit 截圖助理"
+        let action = host.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", actionName)
+        ).firstMatch
+        for _ in 0..<5 {
+            if action.isHittable { break }
+            host.swipeUp()
+        }
+        if !action.exists && host.buttons["editButton"].exists {
+            host.buttons["editButton"].tap()
+            let row = host.cells.containing(.staticText, identifier: actionName).firstMatch
+            if row.waitForExistence(timeout: 4), row.switches.firstMatch.value as? String == "0" {
+                row.switches.firstMatch.tap()
+            }
+            host.buttons["Done"].tap()
+        }
+        guard action.waitForExistence(timeout: 5) else {
+            XCTFail("ReplyKit screenshot action is unavailable in the system share sheet.")
+            return
+        }
+        action.tap()
+
+        let excerpt = host.textViews["screenshotExcerpt"]
+        XCTAssertTrue(excerpt.waitForExistence(timeout: 10))
+        let question = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                (excerpt.value as? String)?.folding(options: .widthInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+                    .contains("MEET AT THREE?") == true
+            },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [question], timeout: 10), .completed)
+
+        let primary = host.buttons["screenshotCopyPrimary"]
+        let alternate = host.buttons["screenshotCopyAlternate"]
+        XCTAssertFalse(primary.exists)
+        XCTAssertFalse(alternate.exists)
+        excerpt.tap()
+        excerpt.typeText(" TODAY")
+        XCTAssertTrue((excerpt.value as? String)?.contains("TODAY") == true)
+        let confirm = host.buttons["screenshotConfirm"]
+        scrollTo(confirm, in: host, upwards: true)
+        confirm.tap()
+
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        XCTAssertTrue(alternate.exists)
+        XCTAssertTrue(primary.label.contains("Let me check and get back to you."))
+        XCTAssertTrue(alternate.label.contains("Is there anything you need me to confirm?"))
+        XCTAssertNotEqual(replyKit.state, .runningForeground)
+
+        host.buttons["screenshotModeUnderstand"].tap()
+        let understanding = host.staticTexts["screenshotUnderstanding"]
+        XCTAssertTrue(understanding.waitForExistence(timeout: 5))
+        XCTAssertTrue(understanding.label.contains("意圖"))
+        XCTAssertTrue(understanding.label.contains("不確定"))
+
+        host.buttons["screenshotModeReview"].tap()
+        let draft = host.textViews["screenshotDraft"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        draft.tap()
+        draft.typeText("Reply right now.")
+        let review = host.buttons["screenshotReviewDraft"]
+        scrollTo(review, in: host, upwards: true)
+        review.tap()
+        let tone = host.staticTexts["screenshotToneResult"]
+        XCTAssertTrue(tone.waitForExistence(timeout: 5))
+        XCTAssertTrue(tone.label.contains("催促"))
+
+        let askMode = host.buttons["screenshotModeAsk"]
+        scrollTo(askMode, in: host, upwards: false)
+        askMode.tap()
+        let unavailable = host.staticTexts["screenshotAskUnavailable"]
+        let ask = host.buttons["screenshotAsk"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5) || ask.exists)
+        if unavailable.exists {
+            XCTAssertFalse(ask.exists && ask.isEnabled)
+        } else {
+            XCTAssertTrue(host.textViews["screenshotQuestion"].exists)
+            XCTAssertFalse(ask.isEnabled)
+        }
+
+        host.buttons["screenshotModeReply"].tap()
+        let chosen = "Let me check and get back to you."
+        scrollTo(primary, in: host, upwards: true)
+        primary.tap()
+
+        XCTAssertTrue(host.staticTexts["sameChatAfterShare"].waitForExistence(timeout: 10))
+        XCTAssertEqual(host.state, .runningForeground)
+        XCTAssertNotEqual(replyKit.state, .runningForeground)
+        XCTAssertEqual(composer.value as? String, "Hold this draft")
+        composer.tap()
+        let systemPaste = host.buttons["pasteScreenshotReply"]
+        XCTAssertTrue(systemPaste.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        systemPaste.tap()
+        let allowPaste = host.buttons["Allow Paste"].firstMatch
+        if allowPaste.waitForExistence(timeout: 2) { allowPaste.tap() }
+        XCTAssertEqual(composer.value as? String, "Hold this draft " + chosen)
+        XCTAssertNotEqual(replyKit.state, .runningForeground)
+    }
+
     func testModelReplyNeedsSharingApprovalAndExplicitCopy() {
         let app = XCUIApplication()
         app.launchArguments = ["--synthetic-openrouter-reply-flow"]
