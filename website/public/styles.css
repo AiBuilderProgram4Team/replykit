@@ -324,7 +324,6 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, [tabindex="0"]:fo
 .phone-content {
   min-height: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: #97b59f transparent;
   color: var(--ink);
@@ -336,7 +335,7 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, [tabindex="0"]:fo
   grid-template-rows: auto auto minmax(0, 1fr);
   overflow: hidden;
 }
-.phone-content button:focus-visible, .phone-content textarea:focus-visible, .tab-panel:focus-visible {
+.phone-content button:focus-visible, .phone-content input:focus-visible, .phone-content textarea:focus-visible, .tab-panel:focus-visible {
   outline-offset: -2px;
 }
 .conversation-head {
@@ -421,7 +420,7 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, [tabindex="0"]:fo
 .excerpt p + p { margin-top: 7px; }
 .excerpt b { color: var(--green); display: inline-block; margin-right: 3px; }
 .phone-tip { color: var(--muted); font-size: .71rem; margin: 8px 0; }
-.tab-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 6px 8px; }
+.tab-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 6px 8px; }
 .tab-list button {
   min-height: 40px;
   border-radius: 8px;
@@ -444,9 +443,11 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, [tabindex="0"]:fo
 }
 .result-card h3 { color: var(--green); font-weight: 800; font-size: .76rem; margin-bottom: 3px; }
 .result-card p { color: var(--muted); }
-.result-card .suggested-text { color: var(--ink); font-size: .77rem; font-weight: 700; }
-.result-card .reaction { color: var(--muted); margin-top: 5px; font-size: .69rem; }
-.reaction b { color: var(--green); }
+.result-card .suggested-text, .result-card .reading-text { color: var(--ink); font-size: .77rem; font-weight: 650; }
+.result-notes { margin: 7px 0 0; display: grid; gap: 4px; color: var(--muted); font-size: .69rem; }
+.result-notes > div { display: grid; grid-template-columns: 5.25em 1fr; gap: 3px; }
+.result-notes dt { color: var(--green); font-weight: 750; }
+.result-notes dd { margin: 0; }
 .small-button {
   min-height: 40px;
   margin-top: 6px;
@@ -459,10 +460,25 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, [tabindex="0"]:fo
   font-weight: 750;
 }
 .small-button:hover { background: #ddeed4; }
-.draft-card .phone-tip { margin-bottom: 0; }
-.reading-tip { margin-top: 2px; }
-.follow-up-thread { display: grid; gap: 6px; max-height: 145px; overflow-y: auto; }
+#panel-ask:not([hidden]) { display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; }
+.ask-scroll { overflow-y: auto; scrollbar-width: thin; }
+.ask-tip { margin-top: 2px; }
+.follow-up-thread { display: grid; gap: 6px; }
 .follow-up-questions { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.follow-up-questions .small-button { min-height: 34px; }
+.ask-compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 5px; padding-top: 6px; }
+.ask-compose input {
+  width: 100%;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid #b9cdb1;
+  border-radius: 8px;
+  color: var(--ink);
+  background: #fff;
+  font-size: .76rem;
+}
+.ask-compose button { padding-inline: 10px; }
+.ask-compose button:disabled { background: #e6eee2; color: var(--muted); cursor: default; }
 .demo-caption {
   display: flex;
   align-items: center;

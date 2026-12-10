@@ -3,13 +3,13 @@ const scenes = {
     title: "週末小聚", contact: "你和 Mina", avatar: "M", color: "mint",
     messages: ["週六還要一起去看展嗎？", "我可以！你想先訂票嗎？", "都可以，你決定就好。"],
     replies: [
-      { title: "幫忙把事情定下來", text: "那我先看週六下午的票，找到合適的時間再傳給你。", reaction: "對方知道你會接下安排，又保留確認的空間。" },
-      { title: "留一點空間給對方", text: "好呀，我先選一個時段。你如果有比較想去的時間，也跟我說！", reaction: "對方會有機會補充偏好，聽起來比較像一起決定。" },
-      { title: "先確認時間再買票", text: "我來看看票。週六下午對你方便嗎？你說 OK 我再訂。", reaction: "讓對方清楚知道你會等確認後才買票。" },
+      { title: "你想先把行程推進", text: "那我先找週六下午的票，找到合適的時段再傳給你。", reaction: "放心把找票交給你。", tradeoff: "先開始找票，時間仍要再確認。" },
+      { title: "你想一起選時段", text: "我先找兩個時段給你選，好嗎？", reaction: "覺得還有說出偏好的空間。", tradeoff: "比較有參與感，但要多來回一次。" },
+      { title: "你想確認後再訂票", text: "週六下午你方便嗎？你確認後我再訂。", reaction: "覺得自己有最後決定權。", tradeoff: "避免訂錯時間，但你要等對方回訊。" },
     ],
     readings: [
-      { title: "對方可能真的都可以", text: "「你決定就好」把選擇交給你，暫時沒有對時間或訂票提出條件。" },
-      { title: "也可能只是還沒想好", text: "對方沒有選時段。你可以先提一個選項，讓對方更容易表達偏好。" },
+      { title: "對方願意讓你安排", text: "對方可能對選哪個時段很有彈性。", basis: "「你決定就好」明確把選擇交給你。", uncertainty: "還沒確認他整個下午都有空。" },
+      { title: "對方可能還沒想好", text: "有了具體時段之後，對方可能比較容易表達偏好。", basis: "有答應看展，但尚未提到時間。", uncertainty: "看不出對方是否希望你直接買票。" },
     ],
     followUps: [
       { question: "我會不會太快做決定？", answer: "可以先提出週六下午，把訂票留到對方確認之後。這樣有進度，也留了調整的空間。" },
@@ -20,12 +20,12 @@ const scenes = {
     title: "提案討論", contact: "你和 Alex", avatar: "A", color: "lavender",
     messages: ["我把更新版提案放到資料夾了。", "收到，我晚一點看。", "這份先不用改，明天我們再碰一下。"],
     replies: [
-      { title: "簡單確認收到", text: "收到，我先保留目前版本，明天再一起確認。", reaction: "對方可以放心你會先停在目前版本。" },
-      { title: "先釐清明天的準備", text: "好，我先暫停修改。明天討論前，有需要我先整理的資料嗎？", reaction: "顯得有準備，也讓對方容易補充期望。" },
+      { title: "你只需要回報進度", text: "收到，我先保留目前版本，明天再一起確認。", reaction: "放心你已經收到新的安排。", tradeoff: "一句就夠，明天要準備什麼仍未確認。" },
+      { title: "你想先釐清會前準備", text: "好，我先暫停修改。明天討論前，有需要我先整理的資料嗎？", reaction: "覺得你有在準備，也可以直接交代重點。", tradeoff: "多一個問題，但有助於安排今天的工作。" },
     ],
     readings: [
-      { title: "很可能是調整工作順序", text: "「先」和「明天」都指向時程，訊息沒有評價提案內容。" },
-      { title: "對方可能想先對齊方向", text: "提到要「碰一下」，可能是希望一起討論後再修改。具體要改什麼還不知道。" },
+      { title: "工作順序變了", text: "對方可能只是請你把修改往後排。", basis: "「先不用改」和「明天」都指向時程。", uncertainty: "訊息裡沒有對提案內容做評價。" },
+      { title: "想先對齊方向再動手", text: "對方可能希望一起討論過後才改。", basis: "對方主動提出明天要「碰一下」。", uncertainty: "不知道明天要談哪個部分。" },
     ],
     followUps: [
       { question: "要現在追問原因嗎？", answer: "如果不影響今天的工作，先回覆你收到並暫停修改就夠了。如果有截止時間，補問哪個項目要優先處理即可。" },
@@ -36,12 +36,13 @@ const scenes = {
     title: "夜晚閒聊", contact: "你和小宇", avatar: "宇", color: "peach",
     messages: ["今天還有空打電話嗎？", "我可能會晚一點，還在忙。", "沒事啦，你忙你的。"],
     replies: [
-      { title: "溫柔地接住對方", text: "謝謝你等我。今天可能會有點晚，如果你想休息，我們明天再聊也可以。", reaction: "對方可能感受到你有在意，也可以自在地選時間。" },
-      { title: "給一個明確的替代時間", text: "我今天會晚一點。明天晚上八點有空嗎？我想好好跟你聊。", reaction: "對方知道你還想聊，並有具體時間可以回應。" },
+      { title: "今晚還想聊，但時間未定", text: "謝啦，我忙完再傳訊息問你還醒不醒著。你想先休息也沒關係。", reaction: "感受到你還想聊，也可以先去休息。", tradeoff: "保留今晚的可能，時間還沒有定。" },
+      { title: "今晚不行，但想約好下次", text: "我今晚可能趕不上了。你明晚八點有空嗎？我想留點時間跟你聊。", reaction: "感受到你有把通話放在心上。", tradeoff: "有清楚的下次時間，前提是你明晚真的有空。" },
+      { title: "你今天太累，想先休息", text: "謝謝你體諒。我今天可能沒力氣講電話，改天我們再聊，好嗎？", reaction: "理解你需要休息，也可能會想知道下次是何時。", tradeoff: "清楚說出自己的狀態，通話時間仍待安排。" },
     ],
     readings: [
-      { title: "對方可能是在體諒你", text: "從字面看，「你忙你的」是讓你先處理手上的事。" },
-      { title: "對方也可能有一點失落", text: "對方原本主動約電話。這個解讀有可能，但單靠這句話看不出確切情緒。" },
+      { title: "對方在體諒你", text: "對方可能只是怕你分心，想讓你先把事做完。", basis: "「沒事啦，你忙你的」字面上是接受你還在忙。", uncertainty: "看不出他還打不打算等你。" },
+      { title: "也可能有一點失落", text: "對方或許還想通話，只是沒繼續催你。", basis: "他原本先問你今天還有沒有空打電話。", uncertainty: "單靠這句話看不出他真的失望或不開心。" },
     ],
     followUps: [
       { question: "怎麼回才不會像在敷衍？", answer: "把「我還想跟你聊」說清楚，再給一個能做到的替代時間。比只回「等等再說」更有方向。" },
@@ -53,7 +54,6 @@ const scenes = {
 const tabs = [
   { id: "reply", label: "回覆" },
   { id: "read", label: "理解" },
-  { id: "draft", label: "草稿" },
   { id: "ask", label: "追問" },
 ];
 
@@ -67,6 +67,7 @@ let currentTab = "reply";
 let copied = "";
 let pasted = "";
 let asked = [];
+let questionDraft = "";
 
 function announce(message) {
   announcer.textContent = message;
@@ -120,43 +121,46 @@ function replyCards() {
     <article class="result-card">
       <h3>${reply.title}</h3>
       <p class="suggested-text">${reply.text}</p>
-      <p class="reaction"><b>對方可能會覺得</b> ${reply.reaction}</p>
+      <dl class="result-notes">
+        <div><dt>可能的感受</dt><dd>${reply.reaction}</dd></div>
+        <div><dt>取捨</dt><dd>${reply.tradeoff}</dd></div>
+      </dl>
       <button class="small-button" type="button" data-action="copy" data-index="${index}" aria-label="複製並返回：${reply.title}">複製並返回</button>
     </article>`).join("")}</div>`;
 }
 
 function readingCards() {
-  return `<p class="phone-tip reading-tip">這些是可能的解讀，真正的意思仍需要確認。</p>
-    <div class="result-stack">${scene.readings.map((reading) => `
+  return `<div class="result-stack">${scene.readings.map((reading) => `
       <article class="result-card">
         <h3>${reading.title}</h3>
-        <p>${reading.text}</p>
+        <p class="reading-text">${reading.text}</p>
+        <dl class="result-notes">
+          <div><dt>文字線索</dt><dd>${reading.basis}</dd></div>
+          <div><dt>還不確定</dt><dd>${reading.uncertainty}</dd></div>
+        </dl>
       </article>`).join("")}</div>`;
-}
-
-function draftCard() {
-  return `<article class="result-card draft-card">
-    <h3>可直接貼上的草稿</h3>
-    <p class="suggested-text">${scene.replies[0].text}</p>
-    <button class="small-button" type="button" data-action="copy" data-index="0">複製並返回</button>
-    <p class="phone-tip">回到聊天室後，可以改成自己的語氣。</p>
-  </article>`;
 }
 
 function followUpChat() {
   return `
-    <p class="phone-tip">點一個範例問題，預覽與助理來回討論。</p>
-    ${asked.length ? `<div class="follow-up-thread">
-      ${asked.map((index) => `<p class="message message-outgoing">${scene.followUps[index].question}</p><p class="message message-incoming">${scene.followUps[index].answer}</p>`).join("")}
-    </div>` : ""}
-    <div class="follow-up-questions" aria-label="範例追問">
-      ${scene.followUps.map(({ question }, index) => !asked.includes(index) ? `<button class="small-button" type="button" data-action="ask" data-index="${index}">${question} <span aria-hidden="true">↗</span></button>` : "").join("")}
-    </div>`;
+    <div class="ask-scroll">
+      <p class="phone-tip ask-tip">這裡預覽對話介面。範例問題有示範回答。</p>
+      <div class="follow-up-thread" aria-label="追問對話"></div>
+      <div class="follow-up-questions" aria-label="範例追問">
+        ${scene.followUps.map(({ question }, index) => !asked.some((turn) => turn.example === index)
+          ? `<button class="small-button" type="button" data-action="suggest" data-question-index="${index}">${question}</button>` : "").join("")}
+      </div>
+    </div>
+    <form class="ask-compose">
+      <label class="sr-only" for="question">輸入你想問的問題</label>
+      <input id="question" type="text" maxlength="160" autocomplete="off" placeholder="問問這段對話…" required>
+      <button class="phone-button" type="submit" ${questionDraft.trim() ? "" : "disabled"}>送出</button>
+    </form>`;
 }
 
 function workspaceScreen() {
   return `
-    ${header("ReplyKit 助理", "back")}
+    ${header(scene.title, "back")}
     <div class="tab-list" role="tablist" aria-label="助理功能">
       ${tabs.map(({ id, label }) => `
         <button id="tab-${id}" type="button" role="tab" aria-selected="${id === currentTab}"
@@ -164,7 +168,7 @@ function workspaceScreen() {
     </div>
     ${tabs.map(({ id }) => `<div class="tab-panel" id="panel-${id}" role="tabpanel"
       aria-labelledby="tab-${id}" tabindex="0" ${id !== currentTab ? "hidden" : ""}>${id === currentTab ?
-        ({ reply: replyCards, read: readingCards, draft: draftCard, ask: followUpChat }[id])() : ""}</div>`).join("")}
+        ({ reply: replyCards, read: readingCards, ask: followUpChat }[id])() : ""}</div>`).join("")}
   `;
 }
 
@@ -172,6 +176,21 @@ function render(focusTarget) {
   phone.dataset.screen = screen;
   phone.innerHTML = { chat: chatScreen, review: reviewScreen, workspace: workspaceScreen }[screen]();
   phone.scrollTop = 0;
+  if (screen === "workspace" && currentTab === "ask") {
+    phone.querySelector("#question").value = questionDraft;
+    const thread = phone.querySelector(".follow-up-thread");
+    for (const { question, answer } of asked) {
+      const outgoing = document.createElement("p");
+      outgoing.className = "message message-outgoing";
+      outgoing.textContent = question;
+      const incoming = document.createElement("p");
+      incoming.className = "message message-incoming";
+      incoming.textContent = answer;
+      thread.append(outgoing, incoming);
+    }
+    const area = phone.querySelector(".ask-scroll");
+    area.scrollTop = area.scrollHeight;
+  }
   const focus = focusTarget && phone.querySelector(focusTarget);
   if (focus) focus.focus({ preventScroll: true });
 }
@@ -182,6 +201,7 @@ function reset() {
   copied = "";
   pasted = "";
   asked = [];
+  questionDraft = "";
 }
 
 function selectTab(id) {
@@ -203,21 +223,19 @@ phone.addEventListener("click", (event) => {
       screen = "workspace";
       currentTab = "reply";
       asked = [];
+      questionDraft = "";
       render("#tab-reply");
-      announce("已確認範例對話。可以切換回覆、理解、草稿和追問。");
+      announce("已確認範例對話。可以切換回覆、理解和追問。");
       break;
     case "tab":
       selectTab(tab);
       break;
-    case "ask": {
-      const question = Number(index);
-      if (!scene.followUps[question] || asked.includes(question)) return;
-      asked.push(question);
-      render("#panel-ask");
-      phone.querySelector(".follow-up-thread").scrollTop = phone.querySelector(".follow-up-thread").scrollHeight;
-      announce("已顯示範例追問回覆。");
+    case "suggest":
+      questionDraft = scene.followUps[Number(control.dataset.questionIndex)].question;
+      phone.querySelector("#question").value = questionDraft;
+      phone.querySelector(".ask-compose button").disabled = false;
+      phone.querySelector("#question").focus();
       break;
-    }
     case "copy": {
       const reply = scene.replies[Number(index)];
       if (!reply) return;
@@ -243,6 +261,26 @@ phone.addEventListener("click", (event) => {
       render('[data-action="review"]');
       break;
   }
+});
+
+phone.addEventListener("input", (event) => {
+  if (event.target.id !== "question") return;
+  questionDraft = event.target.value;
+  phone.querySelector(".ask-compose button").disabled = !questionDraft.trim();
+});
+
+phone.addEventListener("submit", (event) => {
+  if (!event.target.matches(".ask-compose")) return;
+  event.preventDefault();
+  const question = questionDraft.trim();
+  if (!question || question.length > 160) return;
+  const example = scene.followUps.findIndex((item) => question === item.question);
+  const answer = scene.followUps[example]?.answer
+    ?? "這個問題沒有範例回答。你可以點一個範例問題，試試在同一段對話裡繼續問。";
+  asked.push({ question, answer, example });
+  questionDraft = "";
+  render("#question");
+  announce(answer);
 });
 
 phone.addEventListener("keydown", (event) => {
