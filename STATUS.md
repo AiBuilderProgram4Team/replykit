@@ -24,7 +24,7 @@
 
 ## Full product execution
 
-U13 remains the MVP release milestone. [U14–U49](units/index.json) cover the core Agent, Skills, native interfaces, provider modes, production acceptance and external interoperability. Current checkpoints include [rectangular screenshot OCR and confirmed overlap](evidence/U14.md), [scoped memory and explicit preference conflicts](evidence/U15.md), [pinned AnyJev batch mapping](evidence/U18.md), [exact skill installation selection and permission review](evidence/U23.md) and [a deterministic Python lockfile SBOM](evidence/U37.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready or resumable work and `./dev status` for waiting dependencies and external blockers.
+U13 remains the MVP release milestone. [U14–U49](units/index.json) cover the core Agent, Skills, native interfaces, provider modes, production acceptance and external interoperability. Current checkpoints include [Assistant paste, screenshot OCR and explicit reply handoff](evidence/U14.md), [scoped memory and explicit preference conflicts](evidence/U15.md), [pinned AnyJev batch mapping](evidence/U18.md), [exact skill installation selection and permission review](evidence/U23.md) and [a deterministic Python lockfile SBOM](evidence/U37.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready or resumable work and `./dev status` for waiting dependencies and external blockers.
 
 | Surface | Verified today | Release dependency |
 |---|---|---|

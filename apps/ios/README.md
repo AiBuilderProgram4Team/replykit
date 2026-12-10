@@ -2,7 +2,7 @@
 
 ReplyKit includes a SwiftUI reply workspace, a UIKit keyboard extension, and encrypted per-conversation memory. It stages explicitly entered text for up to five minutes. The keyboard supports basic local input with Full Access off. To transfer staged text, copy it from the app and confirm the destination before pasting. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
 
-Use **助理** to confirm an excerpt. The keyboard shows the chosen excerpt and its expiry. Select a reply and tap **複製回覆**. Confirm the recipient and paste in the same chat app. If the keyboard cannot confirm the pasteboard write, use **ReplyKit → 助理 → 選擇並複製回覆** and pick the same number. The keyboard supports this flow with Full Access off in the verified Simulator configuration.
+In **助理**, paste text from the system clipboard or choose **匯入聊天截圖**. Review the excerpt and tap **確認這段對話**. The keyboard shows the chosen excerpt and its expiry. Select a reply and tap **複製回覆**. Confirm the recipient and paste in the same chat app. If the keyboard cannot confirm the pasteboard write, use **ReplyKit → 助理 → 選擇並複製回覆** and pick the same number. The keyboard supports this flow with Full Access off in the verified Simulator configuration.
 
 The keyboard's **Agent** tab can check whether a confirmed sentence sounds too direct. Confirm just the sentence you want checked. The result includes advice, an observed reason, and a tradeoff. **設定 → 模型與連線** shows local, self-hosted and managed status. The Debug Simulator can explicitly check the local gateway at `127.0.0.1:8765` without running inference.
 
@@ -89,7 +89,7 @@ On a Debug iPhone build, stage a synthetic question and tap **擬回覆** in **�
 
 **對話整理** keeps manually selected lines in memory for up to five minutes. New segments stay separate until you confirm and match an older or newer overlap. Tap a line to correct its text or speaker. Stopping the session discards it.
 
-In a Session, choose **截圖辨識範圍**, then open the system Files picker for a PNG, JPEG or HEIC file. ReplyKit runs OCR locally on the whole image, a half, or a custom rectangle. Review the uncertainty labels and confirm the room before selecting **另存一段**. To join the last segment, choose a direction and overlap count, compare the two sets of boundary lines, then select **確認重疊並加入**. Adjust the selection or save a separate segment if the boundaries differ. Choose **取消** when the room is uncertain.
+In a Session, choose **截圖辨識範圍**, then open the system Files picker for a PNG, JPEG or HEIC file. ReplyKit runs OCR locally on the whole image, a half, or a custom rectangle. Review the uncertainty labels and confirm the room before selecting **另存一段**. To join the last segment, choose a direction and overlap count, compare the two sets of boundary lines, then select **確認重疊並加入**. Adjust the selection or save a separate segment if the boundaries differ. Choose **取消** when the room is uncertain. To use one saved segment for a reply, tap **用這段對話回覆**. Check the text in **助理** and confirm it before using the keyboard.
 
 In **本機記憶**, search the selected conversation's preferences and their evidence. **更正這項偏好的依據** previews an edit. Confirming retires the former evidence and preferences derived from it, then saves the one preference confirmed in the dialog with its original expiry.
 
