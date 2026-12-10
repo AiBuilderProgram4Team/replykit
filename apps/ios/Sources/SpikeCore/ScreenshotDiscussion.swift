@@ -29,6 +29,7 @@ struct ScreenshotDiscussion {
         let text: String
         let excerpt: String
         let history: [Turn]
+        let includeDraft: Bool
     }
 
     struct ClipboardReply {
@@ -87,11 +88,11 @@ struct ScreenshotDiscussion {
         return OfflineToneReview(snapshot: snapshot, at: now)
     }
 
-    mutating func beginQuestion(_ text: String, at now: Date) -> Question? {
+    mutating func beginQuestion(_ text: String, includeDraft: Bool = false, at now: Date) -> Question? {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let excerpt = currentExcerpt(at: now), session?.pending == nil, turns.count < Self.maxQuestions,
               !prompt.isEmpty, prompt.utf8.count <= Self.maxQuestionBytes else { return nil }
-        let question = Question(id: UUID(), text: prompt, excerpt: excerpt.text, history: turns)
+        let question = Question(id: UUID(), text: prompt, excerpt: excerpt.text, history: turns, includeDraft: includeDraft)
         session?.pending = question
         return question
     }
@@ -100,8 +101,9 @@ struct ScreenshotDiscussion {
     mutating func accept(_ response: Response, for question: Question, at now: Date) -> Bool {
         guard session?.pending?.id == question.id else { return false }
         cancelQuestion(question)
-        guard currentExcerpt(at: now) != nil, response.isValid else { return false }
-        session?.turns.append(Turn(id: question.id, question: question.text, response: response))
+        let approved = Response(answer: response.answer, replyDraft: question.includeDraft ? response.replyDraft : nil)
+        guard currentExcerpt(at: now) != nil, approved.isValid else { return false }
+        session?.turns.append(Turn(id: question.id, question: question.text, response: approved))
         return true
     }
 

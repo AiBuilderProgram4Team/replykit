@@ -158,6 +158,7 @@ final class ScreenshotPanelModel: ObservableObject {
         didSet { tone = nil }
     }
     @Published var question = ""
+    @Published var includeDraft = false
 
     private let capturedAt = Date()
     private var expiryTask: Task<Void, Never>?
@@ -228,7 +229,7 @@ final class ScreenshotPanelModel: ObservableObject {
               ScreenshotOnDeviceModel.isAvailable else {
             return
         }
-        guard let request = discussion.beginQuestion(question, at: now) else {
+        guard let request = discussion.beginQuestion(question, includeDraft: includeDraft, at: now) else {
             notice = "請縮短問題，或重新分享截圖開始新的討論。"
             return
         }
@@ -242,6 +243,7 @@ final class ScreenshotPanelModel: ObservableObject {
                 guard !Task.isCancelled, let self, let now = activeTime() else { return }
                 if discussion.accept(response, for: request, at: now) {
                     question = ""
+                    includeDraft = false
                 } else {
                     notice = "這次沒有收到可用的回覆，可以再試一次。"
                 }
@@ -318,6 +320,7 @@ final class ScreenshotPanelModel: ObservableObject {
         discussion.clear()
         draft = ""
         question = ""
+        includeDraft = false
         notice = nil
     }
 }

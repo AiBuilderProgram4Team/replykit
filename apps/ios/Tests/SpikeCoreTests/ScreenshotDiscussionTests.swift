@@ -38,7 +38,7 @@ final class ScreenshotDiscussionTests: XCTestCase {
         XCTAssertNil(discussion.beginQuestion("再問一題", at: now))
         XCTAssertFalse(discussion.accept(.init(answer: " ", replyDraft: nil), for: first, at: now))
 
-        let retry = try XCTUnwrap(discussion.beginQuestion("怎麼回？", at: now))
+        let retry = try XCTUnwrap(discussion.beginQuestion("怎麼回？", includeDraft: true, at: now))
         XCTAssertFalse(discussion.accept(.init(answer: "已取消的答案", replyDraft: nil), for: first, at: now))
         XCTAssertTrue(discussion.accept(.init(answer: "可以先說會確認。", replyDraft: "我確認後跟你說。"), for: retry, at: now))
         let turn = try XCTUnwrap(discussion.turns.first)
@@ -96,6 +96,7 @@ final class ScreenshotDiscussionTests: XCTestCase {
         XCTAssertEqual(decoded["approvedExcerpt"] as? String, approved)
         XCTAssertEqual(decoded["latestQuestion"] as? String, "請再說明。")
         XCTAssertEqual((decoded["recentTurns"] as? [[String: String]])?.first?["answer"], "只有截圖證據。")
+        XCTAssertEqual(decoded["includeReplyDraft"] as? Bool, false)
 
         XCTAssertTrue(discussion.confirm(String(repeating: "字", count: 1_000), capturedAt: now, at: now))
         let long = try XCTUnwrap(discussion.beginQuestion("請再說明。", at: now))
@@ -103,5 +104,16 @@ final class ScreenshotDiscussionTests: XCTestCase {
         XCTAssertThrowsError(try ScreenshotOnDeviceModel.prompt(for: long)) { error in
             XCTAssertEqual(error as? ScreenshotOnDeviceModel.Failure, .excerptTooLong)
         }
+    }
+
+    func testAQuestionWithoutDraftApprovalIgnoresAnUnsolicitedModelDraft() throws {
+        var discussion = ScreenshotDiscussion()
+        XCTAssertTrue(discussion.confirm("明天下午三點方便嗎？", capturedAt: now, at: now))
+        let question = try XCTUnwrap(discussion.beginQuestion("畫面裡提到幾點？", at: now))
+        XCTAssertTrue(discussion.accept(.init(answer: "三點。", replyDraft: "三點。"), for: question, at: now))
+        let turn = try XCTUnwrap(discussion.turns.first)
+        XCTAssertEqual(turn.response.answer, "三點。")
+        XCTAssertNil(turn.response.replyDraft)
+        XCTAssertNil(discussion.copyDraft(for: turn, at: now))
     }
 }

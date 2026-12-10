@@ -247,6 +247,10 @@ struct ScreenshotPanel: View {
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 }
                 if model.discussion.turns.count < ScreenshotDiscussion.maxQuestions {
+                    Toggle("附上回覆草稿", isOn: $model.includeDraft)
+                        .font(.subheadline)
+                        .disabled(model.isAsking || model.isStopping)
+                        .accessibilityIdentifier("screenshotIncludeDraft")
                     editor("例如：對方在問什麼？", text: $model.question, id: "screenshotQuestion", height: 86)
                     if model.isAsking {
                         ProgressView("正在回答…")
