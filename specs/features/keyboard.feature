@@ -5,6 +5,16 @@ Feature: Safe keyboard interaction
     When the keyboard opens
     Then basic offline input and keyboard switching work
     And cloud AI is not invoked
+  Scenario: Import selected chat text through the keyboard's system paste control
+    Given the user has copied a chat excerpt in the host app
+    When the user explicitly pastes it into ReplyKit's keyboard
+    Then the keyboard shows the excerpt for local assistance
+    And the host composer stays unchanged until the user pastes a chosen reply there
+    And the excerpt remains temporary to that keyboard document
+  Scenario: A late keyboard paste must not enter another draft
+    Given the keyboard is receiving an excerpt for the current document
+    When the document changes or the keyboard closes before delivery
+    Then the late excerpt cannot provide suggestions
   Scenario: Stale reply
     Given a suggestion is bound to conversation A version 3
     When conversation B becomes active

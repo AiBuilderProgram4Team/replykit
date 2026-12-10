@@ -2,6 +2,8 @@
 
 ReplyKit includes a SwiftUI reply workspace, a UIKit keyboard extension, and encrypted per-conversation memory. It stages explicitly entered text for up to five minutes. The keyboard supports basic local input with Full Access off. To transfer staged text, copy it from the app and confirm the destination before pasting. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
 
+To stay in a chat, copy the desired message, switch to the ReplyKit keyboard and tap **貼上聊天紀錄**. Review the excerpt, then tap **回覆** for local suggestions or **Agent** for a tone check. Select a suggestion, tap **複製回覆**, confirm the recipient and paste manually. The pasted excerpt stays in the current keyboard input session for at most five minutes. The Simulator replay used Full Access off.
+
 In **助理**, paste text from the system clipboard or choose **匯入聊天截圖**. Review the excerpt and tap **確認這段對話**. The keyboard shows the chosen excerpt and its expiry. Select a reply and tap **複製回覆**. Confirm the recipient and paste in the same chat app. If the keyboard cannot confirm the pasteboard write, use **ReplyKit → 助理 → 選擇並複製回覆** and pick the same number. The keyboard supports this flow with Full Access off in the verified Simulator configuration.
 
 The keyboard's **Agent** tab can check whether a confirmed sentence sounds too direct. Confirm just the sentence you want checked. The result includes advice, an observed reason, and a tradeoff. **設定 → 模型與連線** shows local, self-hosted and managed status. The Debug Simulator can explicitly check the local gateway at `127.0.0.1:8765` without running inference.
