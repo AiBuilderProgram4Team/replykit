@@ -435,6 +435,7 @@ private struct ManualContextView: View {
                     .padding(.vertical, 14)
                     .frame(maxWidth: .infinity)
                 }
+                .onDisappear { discardPendingPaste() }
             }
             .scrollDismissesKeyboard(.interactively)
             .background(palette.canvas)
@@ -451,12 +452,11 @@ private struct ManualContextView: View {
                 Text("剪貼簿的文字會取代尚未確認的內容。")
             }
             .onAppear { if isCurrent { refresh() } }
-            .onDisappear { pasteRequestID = nil }
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active {
                     refresh()
                 } else {
-                    pasteRequestID = nil
+                    discardPendingPaste()
                     clearAssistance()
                 }
             }
@@ -464,6 +464,7 @@ private struct ManualContextView: View {
                 if isCurrent {
                     refresh()
                 } else {
+                    discardPendingPaste()
                     isStagingText = false
                     clearAssistance()
                 }
@@ -807,6 +808,11 @@ private struct ManualContextView: View {
                 }
             }
         }
+    }
+
+    private func discardPendingPaste() {
+        pasteRequestID = nil
+        pendingPaste = nil
     }
 
     private func adoptConversation(_ text: String) -> Bool {
