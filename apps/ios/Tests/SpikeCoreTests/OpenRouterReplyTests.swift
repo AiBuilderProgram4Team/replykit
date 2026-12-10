@@ -155,6 +155,95 @@ final class OpenRouterReplyTests: XCTestCase {
         }
     }
 
+    func testDiscussionSendsOnlyTheApprovedJSONToThePinnedRoute() async throws {
+        let payload = #"{"approvedExcerpt":"明天下午可以嗎？","latestQuestion":"怎麼回覆？","recentTurns":[{"question":"第一句？","answer":"簡短回答"}],"includeReplyDraft":true}"#
+        let completion = try FixtureTransport.completion(messageChanges: [
+            "content": #"{"answer":"回答時可先確認時間。","replyDraft":"我下午兩點可以。"}"#,
+        ])
+        let transport = FixtureTransport(completion: completion)
+        let client = OpenRouterReplyClient(transport: transport.handler)
+        let response = try await client.discuss(approvedPayload: payload, key: key, allowDispatch: { true })
+        XCTAssertEqual(response, .init(answer: "回答時可先確認時間。", replyDraft: "我下午兩點可以。"))
+
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map { $0.url?.path }, ["/api/v1/key", "/api/v1/endpoints/zdr", "/api/v1/chat/completions"])
+        XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "POST"])
+        XCTAssertTrue(requests.prefix(2).allSatisfy { $0.httpBody == nil })
+        let body = try XCTUnwrap(requests.last?.httpBody)
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let messages = try XCTUnwrap(wire["messages"] as? [[String: String]])
+        XCTAssertEqual(messages.map { $0["role"] }, ["system", "user"])
+        XCTAssertEqual(messages.last?["content"], payload)
+        XCTAssertEqual(wire["model"] as? String, "openai/gpt-5.4-mini-20260317")
+        XCTAssertEqual(wire["max_completion_tokens"] as? Int, 512)
+        XCTAssertNil(wire["tools"])
+        let provider = try XCTUnwrap(wire["provider"] as? [String: Any])
+        XCTAssertEqual(provider["only"] as? [String], ["azure"])
+        XCTAssertEqual(provider["data_collection"] as? String, "deny")
+        XCTAssertEqual(provider["allow_fallbacks"] as? Bool, false)
+        XCTAssertEqual(provider["zdr"] as? Bool, true)
+        let format = try XCTUnwrap(wire["response_format"] as? [String: Any])
+        let contract = try XCTUnwrap(format["json_schema"] as? [String: Any])
+        XCTAssertEqual(contract["strict"] as? Bool, true)
+        let schema = try XCTUnwrap(contract["schema"] as? [String: Any])
+        XCTAssertEqual(Set(try XCTUnwrap(schema["required"] as? [String])), ["answer", "replyDraft"])
+        XCTAssertEqual(schema["additionalProperties"] as? Bool, false)
+    }
+
+    func testDiscussionRevocationAndInvalidPayloadDoNotSendACompletion() async {
+        let payload = #"{"approvedExcerpt":"明天下午可以嗎？","latestQuestion":"怎麼回覆？","recentTurns":[],"includeReplyDraft":false}"#
+        let transport = FixtureTransport()
+        let client = OpenRouterReplyClient(transport: transport.handler)
+        let scope = ScopeCheck()
+        await assertFailure(.notAuthorized) {
+            _ = try await client.discuss(approvedPayload: payload, key: self.key, allowDispatch: { await scope.check() })
+        }
+        let paths = await transport.requests.compactMap { $0.url?.path }
+        XCTAssertEqual(paths, ["/api/v1/key", "/api/v1/endpoints/zdr"])
+
+        let unused = FixtureTransport()
+        let unusedClient = OpenRouterReplyClient(transport: unused.handler)
+        await assertFailure(.notAuthorized) {
+            _ = try await unusedClient.discuss(approvedPayload: payload, key: self.key, allowDispatch: { false })
+        }
+        for invalid in ["Not JSON", payload.dropLast() + #", "screenshotData": "sensitive"}"#,
+                        payload.replacingOccurrences(of: "false", with: "1"),
+                        payload.replacingOccurrences(of: "怎麼回覆？", with: "   "),
+                        payload.replacingOccurrences(of: "明天下午可以嗎？", with: String(repeating: "字", count: 2048))] {
+            await assertFailure(.invalidContext) {
+                _ = try await unusedClient.discuss(approvedPayload: invalid, key: self.key, allowDispatch: { true })
+            }
+        }
+        let calls = await unused.requests.count
+        XCTAssertEqual(calls, 0)
+    }
+
+    func testDiscussionAcceptsNullDraftAndRejectsInvalidOutputOrProviders() async throws {
+        let payload = #"{"approvedExcerpt":"Hello.","latestQuestion":"What happened?","recentTurns":[],"includeReplyDraft":false}"#
+        let safeContent = #"{"answer":"They greeted someone.","replyDraft":null}"#
+        let valid = FixtureTransport(completion: try FixtureTransport.completion(messageChanges: ["content": safeContent]))
+        let response = try await OpenRouterReplyClient(transport: valid.handler)
+            .discuss(approvedPayload: payload, key: key, allowDispatch: { true })
+        XCTAssertEqual(response, .init(answer: "They greeted someone.", replyDraft: nil))
+
+        for completion in [
+            try FixtureTransport.completion(changes: ["provider": "OpenAI"], messageChanges: ["content": safeContent]),
+            try FixtureTransport.completion(usageChanges: ["cost": 0.02], messageChanges: ["content": safeContent]),
+            try FixtureTransport.completion(messageChanges: ["tool_calls": [["id": "tool"]], "content": safeContent]),
+            try FixtureTransport.completion(messageChanges: ["content": #"{"answer":" ","replyDraft":null}"#]),
+            try FixtureTransport.completion(messageChanges: ["content": #"{"answer":"Hi","replyDraft":false}"#]),
+            try FixtureTransport.completion(messageChanges: ["content": #"{"answer":"Hi"}"#]),
+            try FixtureTransport.completion(messageChanges: ["content": #"{"answer":"Hi","replyDraft":null,"extra":"no"}"#]),
+            try FixtureTransport.completion(messageChanges: ["content": #"{"answer":"Hi","replyDraft":" "}"#]),
+        ] {
+            let invalid = FixtureTransport(completion: completion)
+            await assertFailure(.invalidResult) {
+                _ = try await OpenRouterReplyClient(transport: invalid.handler)
+                    .discuss(approvedPayload: payload, key: self.key, allowDispatch: { true })
+            }
+        }
+    }
+
     private func assertFailure(_ expected: OpenRouterReplyClient.Failure, action: () async throws -> Void) async {
         do {
             try await action()

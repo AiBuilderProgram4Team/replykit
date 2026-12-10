@@ -75,8 +75,8 @@ enum ScreenshotOnDeviceModel {
         throw Failure.unavailable
     }
 
-    private struct Prompt: Encodable {
-        struct Turn: Encodable {
+    struct Prompt: Codable, Sendable {
+        struct Turn: Codable, Sendable {
             let question: String
             let answer: String
             let draft: String?
@@ -88,7 +88,7 @@ enum ScreenshotOnDeviceModel {
         let includeReplyDraft: Bool
     }
 
-    nonisolated static func prompt(for question: ScreenshotDiscussion.Question) throws -> String {
+    nonisolated static func prompt(for question: ScreenshotDiscussion.Question, maxBytes: Int = 3_300) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         var prompt = Prompt(
@@ -96,7 +96,7 @@ enum ScreenshotOnDeviceModel {
             includeReplyDraft: question.includeDraft
         )
         var encoded = try encoder.encode(prompt)
-        guard encoded.count <= 2_800 else { throw Failure.excerptTooLong }
+        guard encoded.count <= min(2_800, maxBytes) else { throw Failure.excerptTooLong }
         for turn in question.history.suffix(2).reversed() {
             prompt.recentTurns.insert(.init(
                 question: String(turn.question.prefix(90)),
@@ -104,7 +104,7 @@ enum ScreenshotOnDeviceModel {
                 draft: turn.response.replyDraft.map { String($0.prefix(100)) }
             ), at: 0)
             let candidate = try encoder.encode(prompt)
-            guard candidate.count <= 3_300 else { break }
+            guard candidate.count <= maxBytes else { break }
             encoded = candidate
         }
         return String(decoding: encoded, as: UTF8.self)

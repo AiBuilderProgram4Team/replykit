@@ -7,8 +7,33 @@ struct ScreenshotPanel: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var isEditing: Bool
+    #if DEBUG
+    @State private var showsCloudSettings = false
+    #endif
 
     var body: some View {
+        #if DEBUG
+        panel
+            .sheet(isPresented: $showsCloudSettings) {
+                ScreenshotCloudSettings(model: model)
+                    .presentationDetents([.large])
+                    .presentationCompactAdaptation(.none)
+            }
+            .sheet(item: Binding(
+                get: { model.cloudApproval },
+                set: { if $0 == nil { model.cancelCloudApproval() } }
+            )) { approval in
+                ScreenshotCloudReview(approval: approval, confirm: model.approveCloudRequest, cancel: model.cancelCloudApproval)
+                    .presentationDetents([.large])
+                    .presentationCompactAdaptation(.none)
+            }
+        #else
+        panel
+        #endif
+    }
+
+    @ViewBuilder
+    private var panel: some View {
         switch model.phase {
         case .closed:
             Color(uiColor: .systemBackground)
@@ -30,7 +55,7 @@ struct ScreenshotPanel: View {
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                if case .ready = model.phase, model.mode == .ask, ScreenshotOnDeviceModel.isAvailable,
+                if case .ready = model.phase, model.mode == .ask, hasDiscussionModel,
                    model.discussion.turns.count < ScreenshotDiscussion.maxQuestions {
                     Divider()
                     questionControls
@@ -50,11 +75,23 @@ struct ScreenshotPanel: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("截圖助理").font(.headline).accessibilityAddTraits(.isHeader)
-                Label("僅此裝置", systemImage: "lock")
+                Label("本機辨識", systemImage: "lock")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
+            #if DEBUG
+            if case .ready = model.phase, model.hasCloudCredential {
+                Button(action: openCloudSettings) {
+                    Image(systemName: "gearshape")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("OpenRouter 設定")
+                .accessibilityIdentifier("screenshotCloudSettings")
+                .disabled(model.isAsking || model.isStopping || model.isCloudBusy)
+            }
+            #endif
             Button(action: cancel) {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
@@ -172,29 +209,87 @@ struct ScreenshotPanel: View {
 
     private var replies: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionTitle("回覆建議")
+            #if DEBUG
+            cloudReplyTools
+            #endif
+            sectionTitle("本機回覆建議")
             ForEach(Array(model.discussion.replies(at: Date()).enumerated()), id: \.element.id) { index, reply in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(reply.strategy).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
-                    Text(reply.text).font(.body.weight(.medium))
-                    Text(reply.tradeoff).font(.footnote).foregroundStyle(.secondary)
-                    Button {
-                        model.copy(reply, write: copy)
-                    } label: {
-                        Label("複製並返回", systemImage: "document.on.document")
-                            .frame(minHeight: 38)
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("複製並返回，\(reply.text)")
-                    .accessibilityIdentifier(index == 0 ? "screenshotCopyPrimary" : "screenshotCopyAlternate")
+                replyCard(
+                    strategy: reply.strategy, text: reply.text, tradeoff: reply.tradeoff,
+                    copyID: index == 0 ? "screenshotCopyPrimary" : "screenshotCopyAlternate"
+                ) {
+                    model.copy(reply, write: copy)
                 }
-                .padding(13)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
             }
             Text("關閉截圖預覽後，在原聊天室貼上回覆。")
                 .font(.footnote).foregroundStyle(.secondary)
         }
+    }
+
+    #if DEBUG
+    @ViewBuilder
+    private var cloudReplyTools: some View {
+        if model.isCloudBusy {
+            HStack {
+                ProgressView("OpenRouter 處理中…")
+                Spacer()
+                Button("停止", action: model.stopCloudRequest).buttonStyle(.bordered)
+            }
+        } else if model.hasCloudCredential {
+            Button("用 OpenRouter 生成回覆", action: model.prepareCloudReply)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(model.isAsking || model.isStopping)
+                .accessibilityIdentifier("screenshotPrepareCloudReply")
+        } else {
+            cloudSetupButton
+        }
+
+        if !model.cloudReplies.isEmpty {
+            sectionTitle("OpenRouter 回覆")
+            ForEach(Array(model.cloudReplies.enumerated()), id: \.element.id) { index, reply in
+                replyCard(
+                    strategy: reply.strategy, text: reply.text, tradeoff: reply.tradeoff,
+                    copyID: index == 0 ? "screenshotCopyCloudPrimary" : "screenshotCopyCloudAlternate"
+                ) {
+                    model.copyCloudReply(reply, write: copy)
+                }
+            }
+        }
+    }
+
+    private var cloudSetupButton: some View {
+        Button(action: openCloudSettings) {
+            Label("設定 OpenRouter", systemImage: "sparkles")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(model.isAsking || model.isStopping || model.isCloudBusy)
+        .accessibilityIdentifier("screenshotConfigureCloud")
+    }
+
+    private func openCloudSettings() {
+        isEditing = false
+        showsCloudSettings = true
+    }
+    #endif
+
+    private func replyCard(strategy: String, text: String, tradeoff: String, copyID: String, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: strategy).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+            Text(verbatim: text).font(.body.weight(.medium))
+            Text(verbatim: tradeoff).font(.footnote).foregroundStyle(.secondary)
+            Button(action: action) {
+                Label("複製並返回", systemImage: "document.on.document")
+                    .frame(minHeight: 38)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("複製並返回，\(text)")
+            .accessibilityIdentifier(copyID)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     @ViewBuilder
@@ -240,8 +335,17 @@ struct ScreenshotPanel: View {
     private var questions: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("追問這段對話")
-            if ScreenshotOnDeviceModel.isAvailable {
-                Text("由裝置端 AI 回答。").font(.footnote).foregroundStyle(.secondary)
+            if !ScreenshotOnDeviceModel.isAvailable {
+                Text("這部裝置目前無法使用 Apple 裝置端 AI。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("screenshotAskUnavailable")
+            }
+            #if DEBUG
+            if !model.hasCloudCredential {
+                cloudSetupButton
+            }
+            #endif
+            if hasDiscussionModel {
                 ForEach(model.discussion.turns) { turn in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(verbatim: turn.question).font(.subheadline.weight(.semibold))
@@ -266,25 +370,49 @@ struct ScreenshotPanel: View {
                     Text("本次追問已結束。可重新分享截圖開始討論。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-            } else {
-                Text("這部裝置目前無法使用裝置端 AI。你仍可查看建議、理解對話或檢查草稿。")
-                    .accessibilityIdentifier("screenshotAskUnavailable")
             }
         }
     }
 
+    private var hasDiscussionModel: Bool {
+        #if DEBUG
+        ScreenshotOnDeviceModel.isAvailable || model.hasCloudCredential
+        #else
+        ScreenshotOnDeviceModel.isAvailable
+        #endif
+    }
+
     @ViewBuilder
     private var questionControls: some View {
-        if model.isAsking {
+        if model.isAsking || isCloudAnswering {
             HStack {
-                ProgressView("正在回答…")
+                ProgressView(isCloudAnswering ? "OpenRouter 處理中…" : "正在回答…")
                 Spacer()
-                Button("停止回答", action: model.stopAsking).buttonStyle(.bordered)
+                Button("停止回答", action: stopQuestion).buttonStyle(.bordered)
             }
         } else if model.isStopping {
             Text("正在停止前一次回答…")
                 .font(.footnote).foregroundStyle(.secondary)
         } else {
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 8) { questionButtons }
+            } else {
+                HStack(spacing: 8) { questionButtons }
+            }
+        }
+    }
+
+    private var isCloudAnswering: Bool {
+        #if DEBUG
+        model.isCloudBusy
+        #else
+        false
+        #endif
+    }
+
+    @ViewBuilder
+    private var questionButtons: some View {
+        if ScreenshotOnDeviceModel.isAvailable {
             Button {
                 isEditing = false
                 model.ask()
@@ -296,6 +424,30 @@ struct ScreenshotPanel: View {
             .disabled(!model.canAsk)
             .accessibilityIdentifier("screenshotAsk")
         }
+        #if DEBUG
+        if model.hasCloudCredential {
+            Button {
+                isEditing = false
+                model.prepareCloudQuestion()
+            } label: {
+                Text("詢問 OpenRouter").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!model.canAsk || model.isCloudBusy)
+            .accessibilityIdentifier("screenshotPrepareCloudQuestion")
+        }
+        #endif
+    }
+
+    private func stopQuestion() {
+        #if DEBUG
+        if model.isCloudBusy {
+            model.stopCloudRequest()
+            return
+        }
+        #endif
+        model.stopAsking()
     }
 
     private func editor(_ title: String, text: Binding<String>, id: String, height: CGFloat) -> some View {
@@ -326,3 +478,157 @@ struct ScreenshotPanel: View {
         }
     }
 }
+
+#if DEBUG
+private struct ScreenshotCloudSettings: View {
+    @ObservedObject var model: ScreenshotPanelModel
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focusesKey: Bool
+    @State private var key = ""
+    @State private var workspaceConfirmed = false
+    @State private var dedicatedKeyConfirmed = false
+    @State private var confirmsRemoval = false
+
+    private var enteredKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("OpenRouter · Azure") {
+                    Text(model.hasCloudCredential ? "已設定截圖助理金鑰" : "尚未設定截圖助理金鑰")
+                        .accessibilityIdentifier("screenshotCloudCredentialStatus")
+                    Text("每次都會先顯示要分享的文字。你確認後，才會透過 OpenRouter 傳送給 Azure 上的 GPT‑5.4 mini，並使用你的額度。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("截圖助理專用 API 金鑰") {
+                    SecureField("輸入 OpenRouter 金鑰", text: $key)
+                        .focused($focusesKey)
+                        .keyboardType(.asciiCapable)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { focusesKey = false }
+                        .privacySensitive()
+                        .accessibilityIdentifier("screenshotCloudAPIKey")
+                    Toggle("工作區僅允許 ZDR，且已關閉記錄與資料廣播", isOn: $workspaceConfirmed)
+                        .accessibilityIdentifier("screenshotCloudWorkspaceConfirmed")
+                    Toggle("專用金鑰已限額，工作區未連接自備 Azure", isOn: $dedicatedKeyConfirmed)
+                        .accessibilityIdentifier("screenshotCloudDedicatedKeyConfirmed")
+                    Button(model.hasCloudCredential ? "更換金鑰" : "儲存金鑰", action: save)
+                        .disabled(!workspaceConfirmed || !dedicatedKeyConfirmed || enteredKey.isEmpty)
+                        .accessibilityIdentifier("screenshotCloudSaveKey")
+                }
+                if model.hasCloudCredential {
+                    Section {
+                        if confirmsRemoval {
+                            Text("移除後，截圖助理需要重新設定才能使用 OpenRouter。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Button(role: .destructive) {
+                                if model.removeCloudCredential() { clearForm() }
+                            } label: {
+                                Text("確認移除金鑰")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("screenshotCloudConfirmRemoveKey")
+                            Button("取消") { confirmsRemoval = false }
+                        } else {
+                            Button(role: .destructive) {
+                                confirmsRemoval = true
+                            } label: {
+                                Text("移除金鑰")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("screenshotCloudRemoveKey")
+                        }
+                    }
+                }
+                if let notice = model.notice {
+                    Section {
+                        Text(notice).accessibilityIdentifier("screenshotCloudSettingsNotice")
+                    }
+                }
+            }
+            .navigationTitle("截圖助理的 OpenRouter")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("關閉") { dismiss() }
+                        .accessibilityIdentifier("screenshotCloudCloseSettings")
+                }
+            }
+        }
+        .onDisappear(perform: clearForm)
+    }
+
+    private func save() {
+        if model.saveCloudCredential(enteredKey, workspaceConfirmed: workspaceConfirmed, dedicatedKeyConfirmed: dedicatedKeyConfirmed) {
+            clearForm()
+            dismiss()
+        }
+    }
+
+    private func clearForm() {
+        focusesKey = false
+        key = ""
+        workspaceConfirmed = false
+        dedicatedKeyConfirmed = false
+        confirmsRemoval = false
+    }
+}
+
+private struct ScreenshotCloudReview: View {
+    let approval: ScreenshotCloudApproval
+    let confirm: (UUID) -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("模型及費用") {
+                    Text("GPT‑5.4 mini")
+                    Text("以下文字將透過 OpenRouter 傳送給 Azure。單次費用上限 US$0.006。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("這次分享的對話片段") {
+                    Text(verbatim: approval.excerpt)
+                        .accessibilityIdentifier("screenshotCloudApprovedExcerpt")
+                }
+                if let question = approval.question {
+                    if !approval.history.isEmpty {
+                        Section("這次一併分享的追問紀錄") {
+                            ForEach(Array(approval.history.enumerated()), id: \.offset) { _, turn in
+                                VStack(alignment: .leading, spacing: 7) {
+                                    Text(verbatim: turn.question).font(.subheadline.weight(.semibold))
+                                    Text(verbatim: turn.answer)
+                                    if let draft = turn.draft { Text(verbatim: draft).foregroundStyle(.secondary) }
+                                }
+                            }
+                        }
+                    }
+                    Section("這次的問題") {
+                        Text(verbatim: question)
+                            .accessibilityIdentifier("screenshotCloudApprovedQuestion")
+                        if approval.includeDraft {
+                            Text("請模型附上回覆草稿").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section {
+                    Button("確認傳送給 OpenRouter") { confirm(approval.id) }
+                        .accessibilityIdentifier("screenshotCloudConfirmRequest")
+                }
+            }
+            .navigationTitle("確認分享文字")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: cancel)
+                        .accessibilityIdentifier("screenshotCloudCancelRequest")
+                }
+            }
+        }
+    }
+}
+#endif

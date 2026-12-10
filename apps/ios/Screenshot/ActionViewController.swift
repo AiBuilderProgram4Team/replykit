@@ -159,6 +159,17 @@ final class ScreenshotPanelModel: ObservableObject {
     }
     @Published var question = ""
     @Published var includeDraft = false
+    #if DEBUG
+    @Published private(set) var hasCloudCredential = false
+    @Published private(set) var cloudApproval: ScreenshotCloudApproval?
+    @Published private(set) var cloudReplies: [ScreenshotCloudReply] = []
+    @Published private var cloudTask: Task<Void, Never>?
+    private var cloudTimeout: Task<Void, Never>?
+    private var runningCloudApproval: ScreenshotCloudApproval?
+    private var cloudTurnCredentials: [UUID: UUID] = [:]
+    private let cloudCredentials = ScreenshotCloudCredentialStore()
+    var isCloudBusy: Bool { cloudTask != nil }
+    #endif
 
     private let capturedAt = Date()
     private var expiryTask: Task<Void, Never>?
@@ -176,13 +187,23 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     var canAsk: Bool {
-        questionTask == nil && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canStartModel && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && question.utf8.count <= ScreenshotDiscussion.maxQuestionBytes
     }
 
     var isStopping: Bool { !isAsking && questionTask != nil }
 
+    private var canStartModel: Bool {
+        #if DEBUG
+        guard cloudTask == nil, cloudApproval == nil else { return false }
+        #endif
+        return questionTask == nil
+    }
+
     func beginExpiryTimer() {
+        #if DEBUG
+        hasCloudCredential = (try? cloudCredentials.read()) != nil
+        #endif
         expiryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(ManualSnapshot.lifetime))
             guard !Task.isCancelled else { return }
@@ -225,10 +246,13 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     func ask() {
-        guard case .ready = phase, let now = activeTime(), questionTask == nil,
+        guard case .ready = phase, let now = activeTime(), canStartModel,
               ScreenshotOnDeviceModel.isAvailable else {
             return
         }
+        #if DEBUG
+        discardCloudIfKeyChanged()
+        #endif
         guard let request = discussion.beginQuestion(question, includeDraft: includeDraft, at: now) else {
             notice = "請縮短問題，或重新分享截圖開始新的討論。"
             return
@@ -278,6 +302,9 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     func copyDraft(for turn: ScreenshotDiscussion.Turn, write: (String, Date) -> Bool) {
+        #if DEBUG
+        discardCloudIfKeyChanged()
+        #endif
         guard case .ready = phase, let now = activeTime(),
               let result = discussion.copyDraft(for: turn, at: now) else { return }
         if !write(result.text, result.expiresAt) { notice = "未能複製，請再試一次。" }
@@ -316,6 +343,9 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     private func clearDiscussion() {
+        #if DEBUG
+        clearCloudState()
+        #endif
         stopAsking()
         discussion.clear()
         draft = ""
@@ -323,4 +353,208 @@ final class ScreenshotPanelModel: ObservableObject {
         includeDraft = false
         notice = nil
     }
+
+    #if DEBUG
+    func saveCloudCredential(_ key: String, workspaceConfirmed: Bool, dedicatedKeyConfirmed: Bool) -> Bool {
+        guard case .ready = phase, activeTime() != nil else {
+            notice = "這次截圖已失效，請重新分享。"
+            return false
+        }
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard OpenRouterReplyClient.validateKey(key) else {
+            notice = "金鑰格式不正確，請檢查 OpenRouter 專用金鑰。"
+            return false
+        }
+        clearCloudState()
+        stopAsking()
+        discussion.resetQuestions()
+        do {
+            try cloudCredentials.save(
+                key,
+                workspaceConfirmed: workspaceConfirmed, dedicatedKeyConfirmed: dedicatedKeyConfirmed
+            )
+            hasCloudCredential = true
+            notice = nil
+            return true
+        } catch {
+            notice = "無法儲存金鑰，請解鎖 iPhone 後重試。"
+            return false
+        }
+    }
+
+    func removeCloudCredential() -> Bool {
+        clearCloudState()
+        stopAsking()
+        discussion.resetQuestions()
+        do {
+            try cloudCredentials.remove()
+            hasCloudCredential = false
+            notice = nil
+            return true
+        } catch {
+            notice = "無法移除金鑰，請解鎖 iPhone 後重試。"
+            return false
+        }
+    }
+
+    func prepareCloudReply() {
+        guard let scope = cloudScope(), let excerpt = discussion.confirmedText(at: scope.now) else { return }
+        guard excerpt.utf8.count <= OpenRouterReplyClient.maxContextBytes else {
+            notice = "請編輯片段，只留下要交給模型的文字。"
+            return
+        }
+        cloudApproval = .init(
+            excerptRevision: scope.excerpt, credentialRevision: scope.credential, operation: .reply(excerpt)
+        )
+    }
+
+    func prepareCloudQuestion() {
+        guard let scope = cloudScope(),
+              let request = discussion.beginQuestion(question, includeDraft: includeDraft, at: scope.now) else { return }
+        do {
+            let payload = try ScreenshotOnDeviceModel.prompt(for: request, maxBytes: OpenRouterReplyClient.maxDiscussionPayloadBytes)
+            let preview = try JSONDecoder().decode(ScreenshotOnDeviceModel.Prompt.self, from: Data(payload.utf8))
+            cloudApproval = .init(
+                excerptRevision: scope.excerpt, credentialRevision: scope.credential,
+                operation: .discussion(request, payload, preview)
+            )
+        } catch {
+            discussion.cancelQuestion(request)
+            notice = "請縮短已確認的片段或問題，再準備雲端追問。"
+        }
+    }
+
+    func cancelCloudApproval() {
+        if case let .discussion(question, _, _)? = cloudApproval?.operation {
+            discussion.cancelQuestion(question)
+        }
+        cloudApproval = nil
+    }
+
+    func approveCloudRequest(id: UUID) {
+        guard case .ready = phase, let approval = cloudApproval, approval.id == id, let now = activeTime(),
+              discussion.confirmedRevision(at: now) == approval.excerptRevision,
+              let credential = try? cloudCredentials.read(), credential.revision == approval.credentialRevision else {
+            cancelCloudApproval()
+            notice = "片段或金鑰已變更，請重新確認。"
+            return
+        }
+        cloudApproval = nil
+        runningCloudApproval = approval
+        notice = nil
+        cloudTask = Task { [weak self] in
+            defer { self?.finishCloudTask(approval) }
+            let client = OpenRouterReplyClient()
+            let allowed: @Sendable () async -> Bool = { [weak self] in
+                await self?.maySendCloud(approval) == true
+            }
+            do {
+                switch approval.operation {
+                case let .reply(excerpt):
+                    let replies = try await client.reply(to: excerpt, key: credential.key, allowDispatch: allowed)
+                    guard let self, maySendCloud(approval), !Task.isCancelled else { return }
+                    cloudReplies = replies.map {
+                        ScreenshotCloudReply(
+                            reply: $0, excerptRevision: approval.excerptRevision,
+                            credentialRevision: approval.credentialRevision
+                        )
+                    }
+                case let .discussion(request, payload, _):
+                    let response = try await client.discuss(approvedPayload: payload, key: credential.key, allowDispatch: allowed)
+                    guard let self, maySendCloud(approval), !Task.isCancelled, let now = activeTime() else { return }
+                    if discussion.accept(.init(answer: response.answer, replyDraft: response.replyDraft), for: request, at: now) {
+                        if let turn = discussion.turns.last {
+                            cloudTurnCredentials[turn.id] = approval.credentialRevision
+                        }
+                        question = ""
+                        includeDraft = false
+                    } else {
+                        notice = "OpenRouter 的回答無法使用。你可以改用本機工具。"
+                    }
+                }
+            } catch {
+                guard let self, !Task.isCancelled, maySendCloud(approval) else { return }
+                switch error as? OpenRouterReplyClient.Failure {
+                case .ineligibleKey:
+                    notice = "OpenRouter 金鑰或帳戶額度不符。請檢查專用金鑰與限額。"
+                case .ineligibleRoute:
+                    notice = "目前找不到符合設定的 OpenRouter 模型路徑。"
+                case .invalidContext:
+                    notice = "要分享的文字太長，請縮短後重新確認。"
+                default:
+                    notice = "OpenRouter 目前無法完成這次請求。你仍可使用本機工具。"
+                }
+            }
+        }
+        cloudTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(24))
+            guard !Task.isCancelled, let self, runningCloudApproval?.id == approval.id else { return }
+            stopCloudRequest()
+            notice = "OpenRouter 請求逾時。"
+        }
+    }
+
+    func stopCloudRequest() {
+        cloudTask?.cancel()
+        cloudTimeout?.cancel()
+        cloudTimeout = nil
+        if case let .discussion(question, _, _)? = runningCloudApproval?.operation {
+            discussion.cancelQuestion(question)
+        }
+        runningCloudApproval = nil
+    }
+
+    func copyCloudReply(_ reply: ScreenshotCloudReply, write: (String, Date) -> Bool) {
+        guard case .ready = phase, let now = activeTime(),
+              cloudReplies.contains(where: { $0.id == reply.id }),
+              discussion.confirmedRevision(at: now) == reply.excerptRevision,
+              let expiry = discussion.confirmedExpiry(at: now),
+              (try? cloudCredentials.read())?.revision == reply.credentialRevision else { return }
+        if !write(reply.text, min(expiry, now.addingTimeInterval(120))) {
+            notice = "未能複製，請再試一次。"
+        }
+    }
+
+    private func cloudScope() -> (now: Date, excerpt: UUID, credential: UUID)? {
+        guard case .ready = phase, let now = activeTime(), canStartModel,
+              let excerpt = discussion.confirmedRevision(at: now) else { return nil }
+        discardCloudIfKeyChanged()
+        guard let credential = try? cloudCredentials.read() else {
+            hasCloudCredential = false
+            notice = "請先設定截圖助理的 OpenRouter 金鑰。"
+            return nil
+        }
+        return (now, excerpt, credential.revision)
+    }
+
+    private func maySendCloud(_ approval: ScreenshotCloudApproval) -> Bool {
+        guard case .ready = phase, runningCloudApproval?.id == approval.id, let now = activeTime(),
+              discussion.confirmedRevision(at: now) == approval.excerptRevision else { return false }
+        return (try? cloudCredentials.read())?.revision == approval.credentialRevision
+    }
+
+    private func clearCloudState() {
+        cancelCloudApproval()
+        stopCloudRequest()
+        cloudReplies = []
+        cloudTurnCredentials.removeAll()
+    }
+
+    private func discardCloudIfKeyChanged() {
+        guard !cloudTurnCredentials.isEmpty || !cloudReplies.isEmpty else { return }
+        let current = (try? cloudCredentials.read())?.revision
+        if cloudTurnCredentials.values.contains(where: { $0 != current }) {
+            cloudTurnCredentials.removeAll()
+            discussion.resetQuestions()
+        }
+        if cloudReplies.contains(where: { $0.credentialRevision != current }) {
+            cloudReplies = []
+        }
+    }
+
+    private func finishCloudTask(_ approval: ScreenshotCloudApproval) {
+        if runningCloudApproval?.id == approval.id { stopCloudRequest() }
+        cloudTask = nil
+    }
+    #endif
 }

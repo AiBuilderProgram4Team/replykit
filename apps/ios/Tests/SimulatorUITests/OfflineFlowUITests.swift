@@ -8,6 +8,8 @@ final class OfflineFlowUITests: XCTestCase {
 
     func testScreenshotActionReviewsEditsAndReturnsPickedReply() throws {
         let replyKit = XCUIApplication()
+        replyKit.launch()
+        replyKit.terminate()
         let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
         host.launchArguments = ["--prepare-share-reply-fixture"]
         host.launch()
@@ -63,7 +65,8 @@ final class OfflineFlowUITests: XCTestCase {
 
         let confirmedExcerpt = host.staticTexts["screenshotConfirmedExcerpt"]
         XCTAssertTrue(confirmedExcerpt.waitForExistence(timeout: 5))
-        XCTAssertTrue(confirmedExcerpt.label.contains("TODAY"))
+        let approvedText = confirmedExcerpt.label
+        XCTAssertTrue(approvedText.contains("TODAY"))
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
         XCTAssertTrue(alternate.exists)
         XCTAssertTrue(primary.label.contains("Let me check and get back to you."))
@@ -102,6 +105,57 @@ final class OfflineFlowUITests: XCTestCase {
         }
 
         host.buttons["screenshotModeReply"].tap()
+        let cloudSetup = host.buttons["screenshotConfigureCloud"]
+        let cloudSettings = host.buttons["screenshotCloudSettings"]
+        (cloudSetup.exists ? cloudSetup : cloudSettings).tap()
+        let secureKey = host.secureTextFields["screenshotCloudAPIKey"]
+        XCTAssertTrue(secureKey.waitForExistence(timeout: 5))
+        XCTAssertFalse(host.buttons["screenshotCloudSaveKey"].isEnabled)
+        turnOn(host.switches["screenshotCloudWorkspaceConfirmed"])
+        turnOn(host.switches["screenshotCloudDedicatedKeyConfirmed"])
+        secureKey.tap()
+        secureKey.typeText("sk-or-fixture-not-an-openrouter-credential\n")
+        let saveCloud = host.buttons["screenshotCloudSaveKey"]
+        scrollTo(saveCloud, in: host, upwards: true)
+        XCTAssertTrue(saveCloud.isEnabled)
+        saveCloud.tap()
+
+        let prepareCloud = host.buttons["screenshotPrepareCloudReply"]
+        XCTAssertTrue(prepareCloud.waitForExistence(timeout: 5))
+        prepareCloud.tap()
+        let approvedExcerpt = host.staticTexts["screenshotCloudApprovedExcerpt"]
+        XCTAssertTrue(approvedExcerpt.waitForExistence(timeout: 5))
+        XCTAssertEqual(approvedExcerpt.label, approvedText)
+        XCTAssertTrue(host.buttons["screenshotCloudConfirmRequest"].exists)
+        host.buttons["screenshotCloudCancelRequest"].tap()
+        XCTAssertTrue(prepareCloud.waitForExistence(timeout: 5))
+        XCTAssertFalse(host.buttons["screenshotCopyCloudPrimary"].exists)
+
+        host.buttons["screenshotModeAsk"].tap()
+        let followup = host.textViews["screenshotQuestion"]
+        XCTAssertTrue(followup.waitForExistence(timeout: 5))
+        followup.tap()
+        followup.typeText("Is this a confirmed time?")
+        let prepareQuestion = host.buttons["screenshotPrepareCloudQuestion"]
+        scrollTo(prepareQuestion, in: host, upwards: true)
+        prepareQuestion.tap()
+        let approvedQuestion = host.staticTexts["screenshotCloudApprovedQuestion"]
+        XCTAssertTrue(approvedQuestion.waitForExistence(timeout: 5))
+        XCTAssertEqual(approvedQuestion.label, "Is this a confirmed time?")
+        host.buttons["screenshotCloudCancelRequest"].tap()
+
+        cloudSettings.tap()
+        let removeCloud = host.buttons["screenshotCloudRemoveKey"]
+        scrollTo(removeCloud, in: host, upwards: true)
+        removeCloud.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
+        let confirmRemoval = host.buttons["screenshotCloudConfirmRemoveKey"]
+        XCTAssertTrue(confirmRemoval.waitForExistence(timeout: 5))
+        confirmRemoval.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
+        XCTAssertTrue(host.staticTexts["screenshotCloudCredentialStatus"].label.contains("尚未設定"))
+        host.buttons["screenshotCloudCloseSettings"].tap()
+        host.buttons["screenshotModeReply"].tap()
+        XCTAssertTrue(cloudSetup.waitForExistence(timeout: 5))
+
         let chosen = "Let me check and get back to you."
         scrollTo(primary, in: host, upwards: true)
         primary.tap()

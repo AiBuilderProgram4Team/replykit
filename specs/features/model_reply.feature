@@ -1,5 +1,21 @@
 @FR-APP-003 @SEC-004 @SEC-011
 Feature: Explicit model reply for a confirmed excerpt
+  Scenario: Choose OpenRouter in the iOS screenshot panel
+    Given the user has separately set up a dedicated capped screenshot-assistant key
+    And they confirmed an edited excerpt in the screenshot panel
+    When the user requests an AI reply or a cloud follow-up
+    Then the panel previews the exact text and conversation turns that would be shared
+    And it identifies OpenRouter, the pinned Azure model, and the cost ceiling
+    When the user explicitly approves that request
+    Then the approved text uses the existing model privacy and budget checks
+    And dismissal, expiry, an excerpt edit, or a key change invalidates pending results and copies
+    And existing local tools remain available if the route fails
+
+  Scenario: Withhold cloud consent in the screenshot panel
+    Given the screenshot panel displays the exact material for review
+    When the user dismisses the confirmation or opens an on-device action instead
+    Then no cloud request sends the excerpt, question, or previous turns
+
   Scenario: A user approves one prompt
     Given the key is saved and a conversation excerpt remains current
     When the user opens AI Reply

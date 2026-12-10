@@ -5,7 +5,7 @@ struct ScreenshotDiscussion {
     static let maxQuestionBytes = 600
     static let maxDraftBytes = 1500
 
-    struct Response: Equatable {
+    struct Response: Equatable, Sendable {
         let answer: String
         let replyDraft: String?
 
@@ -18,13 +18,13 @@ struct ScreenshotDiscussion {
         }
     }
 
-    struct Turn: Identifiable, Equatable {
+    struct Turn: Identifiable, Equatable, Sendable {
         let id: UUID
         let question: String
         let response: Response
     }
 
-    struct Question: Equatable {
+    struct Question: Equatable, Sendable {
         fileprivate let id: UUID
         let text: String
         let excerpt: String
@@ -68,8 +68,21 @@ struct ScreenshotDiscussion {
         session = nil
     }
 
+    mutating func resetQuestions() {
+        session?.turns.removeAll()
+        session?.pending = nil
+    }
+
     func confirmedText(at now: Date) -> String? {
         currentExcerpt(at: now)?.text
+    }
+
+    func confirmedRevision(at now: Date) -> UUID? {
+        currentExcerpt(at: now)?.revision
+    }
+
+    func confirmedExpiry(at now: Date) -> Date? {
+        currentExcerpt(at: now)?.expiresAt
     }
 
     func replies(at now: Date) -> [ReplyCandidate] {

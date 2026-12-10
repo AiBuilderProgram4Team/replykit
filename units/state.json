@@ -15,7 +15,7 @@
   "U13": {"state": "BLOCKED", "reason": "Release awaits U12, an approved public privacy URL, owner/legal review, and consolidated signed-device acceptance."},
   "I01": {"state": "DONE"},
   "I02": {"state": "DONE"},
-  "I03": {"state": "IN_PROGRESS", "reason": "The synthetic Simulator handoff and the signed iPhone offline copy, expiry and revocation passed.", "external_blockers": ["Complete the signed model and keyboard replay and obtain a separately authorized paid request on the verified OpenRouter route."]},
+  "I03": {"state": "IN_PROGRESS", "reason": "The Debug screenshot assistant uses the existing OpenRouter adapter. The signed iPhone 13 Pro opened cloud setup from the screenshot share sheet.", "external_blockers": ["The signed screenshot provider replay needs a dedicated capped key and separately authorized live inference on the pinned route.", "The signed keyboard model replay and screenshot cloud release review remain pending."]},
   "U14": {"state": "IN_PROGRESS", "reason": "Manual sessions support confirmed screenshot overlaps. Signed iPhone build 12 passed the local share-sheet flow with a synthetic PNG. On-device follow-ups passed on Simulator.", "external_blockers": ["System capture authorization and immediate revocation require a supported signed iPhone replay.", "Handoff from the physical screenshot editor remains unverified.", "Device-model inference, quality and resource measurements require an Apple Intelligence-compatible signed iPhone."]},
   "U15": {"state": "IN_PROGRESS", "external_blockers": ["Encrypted store availability across device lock and unlock requires a signed iPhone replay."]},
   "U16": {"state": "NOT_STARTED"},
