@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 final class KeyboardViewController: UIInputViewController {
     private enum Panel: Equatable {
@@ -11,6 +12,8 @@ final class KeyboardViewController: UIInputViewController {
     private enum ToolPanel { case assistance, agent, modelReplies }
 
     private enum ReplySource { case offline, model }
+
+    private enum CopyState { case ready, copied, unavailable }
 
     private enum ReplyChoice: Int {
         case primary = 1
@@ -37,7 +40,10 @@ final class KeyboardViewController: UIInputViewController {
     private var refreshTask: Task<Void, Never>?
     private var assistance = OfflineAssistance()
     private var toneReview: OfflineToneReview?
-    private var selectedReply: ReplyChoice?
+    private var selectedReply: ReplyChoice? {
+        didSet { copyState = .ready }
+    }
+    private var copyState = CopyState.ready
     private var replyButtons: [ReplyChoice: UIButton] = [:]
     private var usesNumbers = false
     private var toolPanel = ToolPanel.assistance
@@ -83,6 +89,9 @@ final class KeyboardViewController: UIInputViewController {
         toolPanel = .modelReplies
         selectedReply = nil
         refreshStatus()
+    }
+    private lazy var copyReplyButton = button("複製回覆", identifier: "keyboardCopySelectedReply") { [weak self] in
+        self?.copySelectedReply()
     }
     private lazy var footerGlobe = globeButton()
 
@@ -148,9 +157,14 @@ final class KeyboardViewController: UIInputViewController {
         footer.alignment = .center
         footer.spacing = 6
         footer.setContentHuggingPriority(.required, for: .vertical)
-        for child in [footerGlobe, footerHint, modelRepliesButton, closePanel] {
+        for child in [footerGlobe, footerHint, copyReplyButton, modelRepliesButton, closePanel] {
             footer.addArrangedSubview(child)
         }
+        copyReplyButton.setContentHuggingPriority(.required, for: .horizontal)
+        copyReplyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let copyHeight = copyReplyButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        copyHeight.priority = .defaultHigh
+        copyHeight.isActive = true
         closePanel.setContentHuggingPriority(.required, for: .horizontal)
         footerGlobe.setContentHuggingPriority(.required, for: .horizontal)
         let globeWidth = footerGlobe.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -305,22 +319,48 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func selectReply(_ choice: ReplyChoice) {
-        let now = Date()
-        let snapshot = try? store?.read(at: now)
-        guard let suggestion = assistance.copy(snapshot: snapshot, at: now), suggestion.action == .reply else {
+        if validatedReplies(at: Date()) != nil {
+            selectedReply = choice
+        }
+        refreshStatus()
+    }
+
+    private func copySelectedReply() {
+        guard let selectedReply, let replies = validatedReplies(at: Date()) else {
             refreshStatus()
             return
         }
-        if toolPanel == .modelReplies {
-            guard case let .modelReplies(shown?) = renderedPanel,
-                  let snapshot, let current = try? store?.modelReplies(for: snapshot, at: now), shown == current
-            else {
-                refreshStatus()
-                return
-            }
-        }
-        selectedReply = choice
+
+        let reply = selectedReply == .primary ? replies.primary : replies.alternate
+        let pasteboard = UIPasteboard.general
+        let changeCount = pasteboard.changeCount
+        pasteboard.setItems(
+            [[UTType.plainText.identifier: reply.text]],
+            options: [.localOnly: true, .expirationDate: replies.expiresAt]
+        )
+        copyState = pasteboard.changeCount != changeCount ? .copied : .unavailable
         refreshStatus()
+    }
+
+    private func validatedReplies(at now: Date) -> (primary: OfflineReply, alternate: OfflineReply, expiresAt: Date)? {
+        guard let snapshot = try? store?.read(at: now),
+              let suggestion = assistance.copy(snapshot: snapshot, at: now), suggestion.action == .reply else {
+            return nil
+        }
+
+        if toolPanel == .modelReplies {
+            guard case let .modelReplies(shown?) = renderedPanel, shown.count == 2,
+                  let current = try? store?.modelReplies(for: snapshot, at: now), shown == current else {
+                return nil
+            }
+            return (current[0], current[1], snapshot.expiresAt)
+        }
+
+        guard toolPanel == .assistance, renderedPanel == .suggestion(suggestion.answer),
+              case let .reply(primary, alternate) = suggestion.answer else {
+            return nil
+        }
+        return (primary, alternate, suggestion.expiresAt)
     }
 
     private func refreshStatus() {
@@ -388,6 +428,7 @@ final class KeyboardViewController: UIInputViewController {
         footerHint.accessibilityLabel = nil
         footerHint.accessibilityIdentifier = "keyboardHandoffHint"
         modelRepliesButton.isHidden = true
+        copyReplyButton.isHidden = true
         details.arrangedSubviews.forEach { $0.removeFromSuperview() }
         replyButtons.removeAll()
         detailScroll.setContentOffset(.zero, animated: false)
@@ -457,18 +498,29 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateHandoff(primary: OfflineReply, alternate: OfflineReply, source: ReplySource) {
+        copyReplyButton.isHidden = selectedReply == nil
+        let sourceName = source == .model ? "AI 回覆" : "本機回覆"
         if let selectedReply {
             let strategy = selectedReply == .primary ? primary.strategy : alternate.strategy
+            let selection = "第 \(selectedReply.rawValue) 則「\(strategy)」"
             let destination = source == .model ? "「助理」的「AI 回覆」" : "「助理」"
-            let instructions = "切回 ReplyKit 的\(destination)，選 \(selectedReply.rawValue)「\(strategy)」複製，再回來貼上。"
-            footerHint.text = source == .model
-                ? "AI 回覆 · 選 \(selectedReply.rawValue) 複製"
-                : "到 ReplyKit 選 \(selectedReply.rawValue) 複製"
+            let instructions: String
+            switch copyState {
+            case .ready:
+                footerHint.text = "\(sourceName) · 已選 \(selectedReply.rawValue)"
+                instructions = "\(sourceName) \(selection)。點「複製回覆」後，在聊天輸入欄核對對象再貼上。"
+            case .copied:
+                footerHint.text = "已複製，請核對對象再貼上。"
+                instructions = "\(sourceName) \(selection)已複製，請在聊天輸入欄核對對象再貼上。"
+            case .unavailable:
+                footerHint.text = "請到 ReplyKit 複製"
+                instructions = "無法確認複製。請到 ReplyKit 的\(destination)選 \(selection)複製，再核對對象並貼上。"
+            }
             footerHint.accessibilityLabel = instructions
             handoffSteps.text = instructions
             handoffSteps.isHidden = false
         } else {
-            footerHint.text = source == .model ? "OpenRouter · 選一則複製" : "選一則，再到 ReplyKit 複製。"
+            footerHint.text = "\(sourceName) · 選一則回覆"
             footerHint.accessibilityLabel = nil
             handoffSteps.isHidden = true
         }

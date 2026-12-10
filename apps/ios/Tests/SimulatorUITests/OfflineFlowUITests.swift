@@ -1242,6 +1242,33 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "q")
     }
 
+    func testThirdPartyKeyboardCopiesSelectedReplyWithExplicitTap() {
+        let app = XCUIApplication()
+        app.launch()
+        stageContext(in: app)
+
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        let composer = activateReplyKitKeyboard(in: host)
+        let reply = host.buttons["Reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.tap()
+        let copy = host.buttons["keyboardCopySelectedReply"]
+        XCTAssertFalse(copy.exists)
+        let choice = host.buttons["keyboardSelectAlternate"]
+        if !choice.isHittable { host.swipeUp() }
+        choice.tap()
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "The selected reply should offer an explicit copy action")
+        copy.tap()
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+        XCTAssertTrue(host.staticTexts["keyboardHandoffHint"].label.contains("已複製"))
+
+        paste(in: host, composer: composer)
+        XCTAssertEqual(composer.value as? String, "Is there anything you need me to confirm?")
+        XCTAssertTrue(copy.waitForNonExistence(timeout: 5), "A draft change must dismiss the previous copy action")
+    }
+
     private func activateReplyKitKeyboard(in host: XCUIApplication) -> XCUIElement {
         addTeardownBlock { @MainActor in
             let settings = self.installedKeyboards()
