@@ -175,6 +175,14 @@ Feature: Product interfaces and runtime deployment
     And the same request contract is accepted by the managed gateway
 
   @FR-FULL-034
+  Scenario: Simulator gateway liveness does not enable model execution
+    Given the Debug Simulator settings show local assistance and a self-hosted gateway check
+    When the user explicitly checks the loopback gateway
+    Then the app sends a bodyless and credential-free GET to the documented health endpoint
+    And a valid health response marks the gateway reachable without enabling remote inference
+    And a redirect or invalid response leaves the gateway unavailable
+
+  @FR-FULL-034
   Scenario: Restore does not expand the retained data scope
     Given a backup contains allowed configuration and permitted state
     When it is restored in an isolated deployment

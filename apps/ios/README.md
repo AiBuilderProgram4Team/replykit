@@ -2,7 +2,9 @@
 
 ReplyKit includes a SwiftUI reply workspace, a UIKit keyboard extension, and encrypted per-conversation memory. It stages explicitly entered text for up to five minutes. The keyboard supports basic local input with Full Access off. To transfer staged text, copy it from the app and confirm the destination before pasting. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
 
-Use **助理** to stage text and compare replies, **對象** to open local conversations and manage memory, **技能** to inspect the available offline actions, and **設定** to review data handling or reopen the guide.
+Use **助理** to confirm an excerpt. The keyboard shows the chosen excerpt and its expiry. Pick a reply number, switch to **ReplyKit → 助理 → 選擇並複製回覆**, and pick the same number to copy. Return to the conversation and confirm the recipient before pasting. Full Access stays off.
+
+The keyboard's **Agent** tab can check whether a confirmed sentence sounds too direct. Confirm just the sentence you want checked. The result includes advice, an observed reason, and a tradeoff. **設定 → 模型與連線** shows local, self-hosted and managed status. The Debug Simulator can explicitly check the local gateway at `127.0.0.1:8765` without running inference.
 
 ## Local verification
 

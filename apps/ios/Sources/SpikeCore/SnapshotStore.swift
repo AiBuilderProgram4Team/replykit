@@ -16,6 +16,12 @@ struct ManualSnapshot: Codable {
 
     var expiresAt: Date { createdAt.addingTimeInterval(Self.lifetime) }
 
+    var previewText: String {
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let preview = line.prefix(28)
+        return preview.count < line.count ? preview + "…" : String(preview)
+    }
+
     var containsValidText: Bool {
         text.utf8.count <= Self.maxTextBytes
             && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

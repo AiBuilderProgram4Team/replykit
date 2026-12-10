@@ -4,20 +4,37 @@ final class KeyboardViewController: UIInputViewController {
     private enum Panel: Equatable {
         case typing
         case suggestion(OfflineSuggestion.Answer)
-        case agent
+        case agent(available: Bool, review: OfflineToneReview?)
+    }
+
+    private enum ReplyChoice: Int {
+        case primary = 1
+        case alternate
+
+        var identifier: String {
+            switch self {
+            case .primary: "keyboardSelectPrimary"
+            case .alternate: "keyboardSelectAlternate"
+            }
+        }
     }
 
     private let keys = UIStackView()
     private let status = UILabel()
+    private let contextExcerpt = UILabel()
     private let statusIcon = UIImageView()
     private let details = UIStackView()
     private let detailScroll = UIScrollView()
     private let footer = UIStackView()
     private let footerHint = UILabel()
+    private lazy var handoffSteps = label("", style: .caption1, color: .secondaryLabel)
     private let store = SnapshotStore.appGroupStore()
     private var actionButtons: [UIButton] = []
     private var refreshTask: Task<Void, Never>?
     private var assistance = OfflineAssistance()
+    private var toneReview: OfflineToneReview?
+    private var selectedReply: ReplyChoice?
+    private var replyButtons: [ReplyChoice: UIButton] = [:]
     private var usesNumbers = false
     private var showsAgent = false
     private var renderedPanel: Panel?
@@ -44,11 +61,14 @@ final class KeyboardViewController: UIInputViewController {
         guard let self else { return }
         showsAgent = false
         assistance.cancel()
+        toneReview = nil
+        selectedReply = nil
         refreshStatus()
     }
     private lazy var agent = button("Agent", identifier: "Agent") { [weak self] in
         guard let self else { return }
         assistance.cancel()
+        selectedReply = nil
         showsAgent = true
         refreshStatus()
     }
@@ -65,14 +85,21 @@ final class KeyboardViewController: UIInputViewController {
 
         status.font = .preferredFont(forTextStyle: .caption1)
         status.adjustsFontForContentSizeCategory = true
-        status.numberOfLines = 2
+        status.numberOfLines = 1
         status.textColor = .secondaryLabel
         status.accessibilityIdentifier = "keyboardContextStatus"
         status.setContentHuggingPriority(.required, for: .vertical)
         statusIcon.contentMode = .scaleAspectFit
         statusIcon.isAccessibilityElement = false
         statusIcon.translatesAutoresizingMaskIntoConstraints = false
-        let header = UIStackView(arrangedSubviews: [statusIcon, status])
+        contextExcerpt.font = .preferredFont(forTextStyle: .caption2)
+        contextExcerpt.adjustsFontForContentSizeCategory = true
+        contextExcerpt.textColor = .label
+        contextExcerpt.lineBreakMode = .byTruncatingTail
+        contextExcerpt.accessibilityIdentifier = "keyboardContextExcerpt"
+        let contextLabels = UIStackView(arrangedSubviews: [status, contextExcerpt])
+        contextLabels.axis = .vertical
+        let header = UIStackView(arrangedSubviews: [statusIcon, contextLabels])
         header.alignment = .center
         header.spacing = 6
         let tabStrip = keyRow(actionButtons + [agent])
@@ -105,6 +132,7 @@ final class KeyboardViewController: UIInputViewController {
         footerHint.textColor = .secondaryLabel
         footerHint.numberOfLines = 2
         footerHint.textAlignment = .center
+        footerHint.accessibilityIdentifier = "keyboardHandoffHint"
         footer.alignment = .center
         footer.spacing = 6
         footer.setContentHuggingPriority(.required, for: .vertical)
@@ -127,8 +155,8 @@ final class KeyboardViewController: UIInputViewController {
             layout.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             layout.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -2),
             view.heightAnchor.constraint(greaterThanOrEqualToConstant: 270),
-            status.topAnchor.constraint(equalTo: header.topAnchor),
-            status.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            contextLabels.topAnchor.constraint(equalTo: header.topAnchor),
+            contextLabels.bottomAnchor.constraint(equalTo: header.bottomAnchor),
             statusIcon.widthAnchor.constraint(equalToConstant: 15),
             statusIcon.heightAnchor.constraint(equalTo: statusIcon.widthAnchor),
             tabHeight,
@@ -179,6 +207,8 @@ final class KeyboardViewController: UIInputViewController {
         refreshTask = nil
         showsAgent = false
         assistance = OfflineAssistance()
+        toneReview = nil
+        selectedReply = nil
         refreshStatus()
         super.viewWillDisappear(animated)
     }
@@ -236,6 +266,8 @@ final class KeyboardViewController: UIInputViewController {
         let now = Date()
         let snapshot = try? store?.read(at: now)
         showsAgent = false
+        toneReview = nil
+        selectedReply = nil
         assistance.request(
             action, snapshot: snapshot, at: now, language: .traditionalChinese,
             replyLanguage: OfflineResponseLanguage.forReply(to: snapshot?.text ?? "")
@@ -245,6 +277,23 @@ final class KeyboardViewController: UIInputViewController {
 
     private func inputChanged() {
         if case .result = assistance.state { assistance.cancel() }
+        toneReview = nil
+        selectedReply = nil
+        refreshStatus()
+    }
+
+    private func reviewTone() {
+        let now = Date()
+        toneReview = OfflineToneReview(snapshot: try? store?.read(at: now), at: now)
+        refreshStatus()
+    }
+
+    private func selectReply(_ choice: ReplyChoice) {
+        let now = Date()
+        let snapshot = try? store?.read(at: now)
+        if let suggestion = assistance.copy(snapshot: snapshot, at: now), suggestion.action == .reply {
+            selectedReply = choice
+        }
         refreshStatus()
     }
 
@@ -252,26 +301,35 @@ final class KeyboardViewController: UIInputViewController {
         let now = Date()
         let snapshot = try? store?.read(at: now)
         assistance.recheck(snapshot: snapshot, at: now)
+        if toneReview?.matches(snapshot: snapshot, at: now) == false {
+            toneReview = nil
+        }
         let available = OfflineAssistance.canRequest(snapshot: snapshot, at: now)
         actionButtons.forEach { $0.isEnabled = available }
 
         var selectedAction: AssistanceAction?
         let panel: Panel
         if showsAgent {
-            panel = .agent
+            panel = .agent(available: available, review: toneReview)
         } else if case let .result(suggestion) = assistance.state {
             selectedAction = suggestion.action
             panel = .suggestion(suggestion.answer)
         } else {
             panel = .typing
+            selectedReply = nil
         }
 
-        if !available {
-            status.text = "先在 ReplyKit 加入對話脈絡"
-        } else if assistance.state == .contextChanged {
-            status.text = "對話脈絡已更新，請重新選擇"
+        if let snapshot, available {
+            let expiry = snapshot.expiresAt.formatted(date: .omitted, time: .standard)
+            status.text = assistance.state == .contextChanged
+                ? "脈絡已更新，有效至 \(expiry)"
+                : "對話脈絡有效至 \(expiry)"
+            contextExcerpt.text = "已確認片段：\(snapshot.previewText)"
+            contextExcerpt.isHidden = false
         } else {
-            status.text = "對話脈絡已就緒"
+            status.text = "先在 ReplyKit 加入對話脈絡"
+            contextExcerpt.text = nil
+            contextExcerpt.isHidden = true
         }
         statusIcon.image = UIImage(systemName: available ? "checkmark.circle" : "circle.dashed")
         statusIcon.tintColor = available ? Self.accent : .secondaryLabel
@@ -283,6 +341,9 @@ final class KeyboardViewController: UIInputViewController {
             }
             setSelected(showsAgent, on: agent)
         }
+        if case let .suggestion(.reply(primary, alternate)) = panel {
+            updateHandoff(primary: primary, alternate: alternate)
+        }
     }
 
     private func render(_ panel: Panel) {
@@ -290,32 +351,47 @@ final class KeyboardViewController: UIInputViewController {
         keys.isHidden = panel != .typing
         detailScroll.isHidden = panel == .typing
         footer.isHidden = panel == .typing
+        footerHint.accessibilityLabel = nil
         details.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        replyButtons.removeAll()
         detailScroll.setContentOffset(.zero, animated: false)
 
         switch panel {
         case .typing:
             break
-        case .agent:
-            footerHint.text = "離線模式"
-            addPreviewRow(
-                title: "在 ReplyKit 使用助理",
-                text: "在主 App 匯入對話、比較回覆或檢查草稿。",
-                identifier: "keyboardAgentGuide"
-            )
+        case let .agent(available, review):
+            footerHint.text = "本機語氣檢查"
+            let check = button("這句會不會太直接？", identifier: "keyboardAgentTone", symbol: "bubble.left") {
+                [weak self] in self?.reviewTone()
+            }
+            check.contentHorizontalAlignment = .leading
+            check.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            check.isEnabled = available
+            details.addArrangedSubview(check)
+            if let review {
+                addPreviewRow(title: "建議", text: review.advice, identifier: "keyboardAgentAdvice")
+                addPreviewRow(title: "理由", text: review.reason, identifier: "keyboardAgentReason")
+                addPreviewRow(title: "取捨", text: review.tradeoff, identifier: "keyboardAgentTradeoff")
+            } else {
+                addPreviewRow(
+                    title: "檢查已確認的片段",
+                    text: "要檢查其他句子，請在 ReplyKit 貼入並確認原句。",
+                    identifier: "keyboardAgentGuide"
+                )
+            }
         case let .suggestion(answer):
             footerHint.text = "本機範例"
             switch answer {
             case let .reply(primary, alternate):
-                footerHint.text = "本機範例・在 ReplyKit 內複製"
                 addPreviewRow(
                     title: primary.strategy, text: primary.text, identifier: "keyboardReplyPrimary",
-                    tradeoff: primary.tradeoff
+                    tradeoff: primary.tradeoff, replyChoice: .primary
                 )
                 addPreviewRow(
                     title: alternate.strategy, text: alternate.text, identifier: "keyboardReplyAlternate",
-                    tradeoff: alternate.tradeoff
+                    tradeoff: alternate.tradeoff, replyChoice: .alternate
                 )
+                details.addArrangedSubview(handoffSteps)
             case let .understand(fact, unknown):
                 addPreviewRow(title: "觀察", text: fact, identifier: "keyboardAnalysisFact")
                 addPreviewRow(title: "仍不確定", text: unknown, identifier: "keyboardAnalysisUnknown")
@@ -325,14 +401,44 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func addPreviewRow(title: String, text: String, identifier: String, tradeoff: String? = nil) {
+    private func updateHandoff(primary: OfflineReply, alternate: OfflineReply) {
+        if let selectedReply {
+            let strategy = selectedReply == .primary ? primary.strategy : alternate.strategy
+            let instructions = "切回 ReplyKit 的「助理」，選 \(selectedReply.rawValue)「\(strategy)」複製，再回來貼上。"
+            footerHint.text = "到 ReplyKit 選 \(selectedReply.rawValue) 複製"
+            footerHint.accessibilityLabel = instructions
+            handoffSteps.text = instructions
+            handoffSteps.isHidden = false
+        } else {
+            footerHint.text = "選一則，再到 ReplyKit 複製。"
+            footerHint.accessibilityLabel = nil
+            handoffSteps.isHidden = true
+        }
+        for (choice, button) in replyButtons {
+            let selected = selectedReply == choice
+            guard button.isSelected != selected else { continue }
+            button.isSelected = selected
+            button.configuration?.image = UIImage(systemName: selected ? "checkmark.circle.fill" : "circle")
+            button.configuration?.baseForegroundColor = selected ? Self.accent : .secondaryLabel
+            if selected {
+                button.accessibilityTraits.insert(.selected)
+            } else {
+                button.accessibilityTraits.remove(.selected)
+            }
+        }
+    }
+
+    private func addPreviewRow(
+        title: String, text: String, identifier: String, tradeoff: String? = nil, replyChoice: ReplyChoice? = nil
+    ) {
         if !details.arrangedSubviews.isEmpty {
             let divider = UIView()
             divider.backgroundColor = .separator
             divider.heightAnchor.constraint(equalToConstant: 1 / max(traitCollection.displayScale, 1)).isActive = true
             details.addArrangedSubview(divider)
         }
-        let heading = label(title, style: .footnote, color: .label)
+        let displayTitle = replyChoice.map { "\($0.rawValue) · \(title)" } ?? title
+        let heading = label(displayTitle, style: .footnote, color: .label)
         let body = label(text, style: .footnote, color: .secondaryLabel)
         body.accessibilityIdentifier = identifier
         let copy = UIStackView(arrangedSubviews: [heading, body])
@@ -363,6 +469,14 @@ final class KeyboardViewController: UIInputViewController {
             }, for: .touchUpInside)
             line.addArrangedSubview(info)
             row.addArrangedSubview(explanation)
+        }
+        if let replyChoice {
+            let select = button("選擇\(displayTitle)", identifier: replyChoice.identifier, symbol: "circle", showsTitle: false) {
+                [weak self] in self?.selectReply(replyChoice)
+            }
+            select.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            line.addArrangedSubview(select)
+            replyButtons[replyChoice] = select
         }
         details.addArrangedSubview(row)
     }

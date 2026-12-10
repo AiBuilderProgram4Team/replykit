@@ -14,6 +14,17 @@ Feature: Safe keyboard interaction
     When the user applies a suggestion
     Then direct insertion is denied
     And explicit copy fallback is offered with a warning
+  Scenario: Compare a reply in the keyboard and copy it from the app
+    Given the user confirmed a fresh manual conversation excerpt
+    When the user selects a numbered reply in the keyboard
+    Then the keyboard identifies the excerpt and the selected reply
+    And the keyboard guides the user to select the same reply in the app and copy it explicitly
+    And the host draft is unchanged until the user pastes
+  Scenario: Run the keyboard's local tone check
+    Given the user confirmed the text they want to check
+    When the user asks whether the excerpt is too direct
+    Then the keyboard shows advice, an observable reason, and a tradeoff
+    And the keyboard hides the result when the excerpt is replaced, revoked, or expires
   Scenario: Valid suggestion
     Given recipient and context and draft versions match and the suggestion is unexpired
     When the user explicitly applies it

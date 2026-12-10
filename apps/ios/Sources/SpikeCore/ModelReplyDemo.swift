@@ -125,6 +125,51 @@ struct ModelReplyDemo {
     }
 }
 
+enum SelfHostedGatewayHealth {
+    private static let endpoint = URL(string: "http://127.0.0.1:8765/healthz")!
+    private static let responseLimit = 128
+
+    static var request: URLRequest {
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        return request
+    }
+
+    static func check() async throws -> Bool {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 2
+        config.timeoutIntervalForResource = 2
+        let session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard accepts(response) else { return false }
+        var body = Data()
+        for try await byte in bytes {
+            guard body.count < responseLimit else { return false }
+            body.append(byte)
+        }
+        try Task.checkCancellation()
+        return isHealthy(body, response: response)
+    }
+
+    static func isHealthy(_ body: Data, response: URLResponse) -> Bool {
+        accepts(response) && body.count <= responseLimit &&
+            (try? JSONDecoder().decode([String: String].self, from: body)) == ["status": "ok"]
+    }
+
+    private static func accepts(_ response: URLResponse) -> Bool {
+        guard let response = response as? HTTPURLResponse else { return false }
+        return response.url == endpoint && response.statusCode == 200 && response.mimeType == "application/json"
+            && response.expectedContentLength <= responseLimit
+    }
+}
+
 private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

@@ -209,15 +209,79 @@ private struct WorkspaceSettingsView: View {
     private let privacyPolicyURL = PrivacyPolicyLink.url(
         from: Bundle.main.object(forInfoDictionaryKey: "CommunicationPrivacyPolicyURL") as? String
     )
+    #if DEBUG && targetEnvironment(simulator)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selfHostCheck = SelfHostCheck.idle
+    private let modelReplyDemo = ModelReplyDemo(environment: ProcessInfo.processInfo.environment)
+
+    private enum SelfHostCheck {
+        case idle
+        case checking(UUID)
+        case reachable
+        case unavailable
+
+        var requestID: UUID? {
+            if case let .checking(id) = self { return id }
+            return nil
+        }
+
+        var message: String {
+            switch self {
+            case .idle: "尚未檢查"
+            case .checking: "檢查中"
+            case .reachable: "閘道可連線"
+            case .unavailable: "閘道無法連線"
+            }
+        }
+    }
+    #endif
 
     var body: some View {
         Form {
-            Section("模型") {
-                LabeledContent("日常輔助", value: "本機離線")
+            Section("模型與連線") {
+                LabeledContent("本機", value: "本機離線")
                     .accessibilityIdentifier("workspaceInferenceMode")
-                Text("從助理開始的回覆、理解與評估使用本機功能。")
+                Text("回覆、解析與草稿評估使用本機規則。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                #if DEBUG && targetEnvironment(simulator)
+                LabeledContent("自架", value: selfHostCheck.message)
+                    .accessibilityLabel("自架")
+                    .accessibilityValue(selfHostCheck.message)
+                    .accessibilityIdentifier("workspaceSelfHostedStatus")
+                Button {
+                    selfHostCheck = .checking(UUID())
+                } label: {
+                    Label("檢查本機閘道", systemImage: "network")
+                }
+                .accessibilityIdentifier("workspaceSelfHostedCheck")
+                .disabled(selfHostCheck.requestID != nil)
+                Text("Simulator 使用空白請求檢查 127.0.0.1:8765 的閘道狀態。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                #else
+                LabeledContent("自架", value: "尚未啟用")
+                    .accessibilityLabel("自架")
+                    .accessibilityValue("尚未啟用")
+                    .accessibilityIdentifier("workspaceSelfHostedStatus")
+                #endif
+                LabeledContent("代管", value: "尚未開通")
+                    .accessibilityLabel("代管")
+                    .accessibilityValue("尚未開通")
+                    .accessibilityIdentifier("workspaceManagedStatus")
+                Text("代管需要 ReplyKit 帳號與已開通的服務。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                #if DEBUG && targetEnvironment(simulator)
+                if let modelReplyDemo {
+                    NavigationLink {
+                        ModelReplyDemoView(demo: modelReplyDemo)
+                    } label: {
+                        Label("模型回覆展示（合成資料）", systemImage: "flask")
+                    }
+                    .accessibilityIdentifier("workspaceModelReplyDemo")
+                }
+                #endif
             }
             Section("隱私") {
                 LabeledContent("脈絡來源", value: "手動貼入或匯入")
@@ -239,6 +303,18 @@ private struct WorkspaceSettingsView: View {
             }
         }
         .navigationTitle("設定")
+        #if DEBUG && targetEnvironment(simulator)
+        .task(id: selfHostCheck.requestID) { [requestID = selfHostCheck.requestID] in
+            guard let requestID else { return }
+            let reachable = (try? await SelfHostedGatewayHealth.check()) == true
+            guard selfHostCheck.requestID == requestID, !Task.isCancelled else { return }
+            selfHostCheck = reachable ? .reachable : .unavailable
+        }
+        .onDisappear { selfHostCheck = .idle }
+        .onChange(of: scenePhase) {
+            if scenePhase != .active { selfHostCheck = .idle }
+        }
+        #endif
     }
 }
 
@@ -250,11 +326,9 @@ private struct ManualContextView: View {
     let isCurrent: Bool
     let practice: String
     let openGuide: () -> Void
-    #if DEBUG && targetEnvironment(simulator)
-    private let modelReplyDemo = ModelReplyDemo(environment: ProcessInfo.processInfo.environment)
-    #endif
     @State private var input = ""
     @State private var expiresAt: Date?
+    @State private var contextPreview: String?
     @State private var status: ContextStatus = .empty
     @State private var assistance = OfflineAssistance()
     @State private var canRequestAssistance = false
@@ -271,16 +345,19 @@ private struct ManualContextView: View {
     private enum ReplyOption {
         case primary
         case alternate
+
+        var number: Int { self == .primary ? 1 : 2 }
     }
 
     private enum ContextStatus {
-        case empty, ready, revoked, copied
+        case empty, ready, expired, revoked, copied
         case invalidText, stageFailed, revokeFailed, copyFailed, storageUnavailable, readFailed
 
         var message: String {
             switch self {
             case .empty: "尚未暫存對話。"
             case .ready: "對話已就緒，最多保留 5 分鐘。"
+            case .expired: "這段對話已到期，請重新確認片段。"
             case .revoked: "已撤銷這段對話。"
             case .copied: "已複製對話。請確認收件對象後再貼上。"
             case .invalidText: "請輸入對話文字。上限為 8,192 位元組。"
@@ -303,17 +380,30 @@ private struct ManualContextView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    header
-                    contextPanel
-                    assistancePanel
-                    localTools
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(spacing: 18) {
+                        header
+                        if canUseStagedContext {
+                            Button {
+                                request(.reply)
+                                scroll.scrollTo("replyWorkbench", anchor: .top)
+                            } label: {
+                                Label("選擇並複製回覆", systemImage: "doc.on.doc")
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("workspaceReplyHandoff")
+                        }
+                        contextPanel
+                        assistancePanel.id("replyWorkbench")
+                        localTools
+                    }
+                    .frame(maxWidth: 640)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 640)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(palette.canvas)
@@ -435,6 +525,16 @@ private struct ManualContextView: View {
             }
             .font(.footnote)
             .foregroundStyle(canUseStagedContext ? palette.accent : .secondary)
+            if canUseStagedContext, let contextPreview, let expiresAt {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("已確認片段", value: contextPreview)
+                        .accessibilityIdentifier("workspaceContextExcerpt")
+                    Text("有效至 \(expiresAt.formatted(date: .omitted, time: .standard))")
+                        .accessibilityIdentifier("workspaceContextExpiry")
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
             if expiresAt != nil {
                 let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                     : AnyLayout(HStackLayout(spacing: 18))
@@ -480,7 +580,12 @@ private struct ManualContextView: View {
             case let .result(suggestion):
                 switch suggestion.answer {
                 case let .reply(primary, alternate):
-                    Text("比較兩種回覆，再選一則複製。")
+                    if let contextPreview {
+                        Text("目前片段：\(contextPreview)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("選擇你要複製的回覆。若從鍵盤回來，請選相同編號。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     replyCard(primary, option: .primary)
@@ -506,7 +611,7 @@ private struct ManualContextView: View {
                 .disabled(suggestion.action == .reply && selectedReply == nil)
                 .accessibilityIdentifier("copySuggestion")
                 if suggestionCopied {
-                    Label("已複製，可手動貼上。", systemImage: "checkmark.circle")
+                    Label("已複製。切回原對話，確認收件對象後再貼上。", systemImage: "checkmark.circle")
                         .font(.footnote)
                         .accessibilityIdentifier("suggestionCopied")
                 }
@@ -572,7 +677,7 @@ private struct ManualContextView: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(reply.strategy).font(.headline)
+                    Text("\(option.number). \(reply.strategy)").font(.headline)
                     Spacer(minLength: 8)
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(isSelected ? palette.accent : Color.secondary)
@@ -618,19 +723,6 @@ private struct ManualContextView: View {
             }
             .accessibilityIdentifier("localMemory")
 
-            #if DEBUG && targetEnvironment(simulator)
-            if let modelReplyDemo {
-                NavigationLink {
-                    ModelReplyDemoView(demo: modelReplyDemo)
-                        .toolbar(.visible, for: .navigationBar)
-                        .toolbar(.hidden, for: .tabBar)
-                } label: {
-                    Label("模型回覆展示", systemImage: "flask")
-                }
-                .accessibilityIdentifier("modelReplyDemo")
-            }
-            #endif
-
             if let privacyPolicyURL {
                 Link(destination: privacyPolicyURL) {
                     Label("隱私權政策", systemImage: "hand.raised")
@@ -674,6 +766,7 @@ private struct ManualContextView: View {
             input = ""
             isStagingText = false
             expiresAt = nil
+            contextPreview = nil
             status = .revoked
             updateAssistance(snapshot: nil)
         } catch {
@@ -762,22 +855,28 @@ private struct ManualContextView: View {
 
     private func refresh() {
         guard let store else {
+            contextPreview = nil
             status = .storageUnavailable
             updateAssistance(snapshot: nil)
             return
         }
         do {
-            let snapshot = try store.read(at: Date())
+            let now = Date()
+            let expired = expiresAt.map { $0 <= now } ?? false
+            let snapshot = try store.read(at: now)
             expiresAt = snapshot?.expiresAt
+            contextPreview = snapshot?.previewText
             updateAssistance(snapshot: snapshot)
             if snapshot == nil {
                 try store.revoke()
-                if status != .revoked { status = .empty }
+                if expired { status = .expired }
+                if status != .revoked && status != .expired { status = .empty }
             } else {
                 status = .ready
             }
         } catch {
             expiresAt = nil
+            contextPreview = nil
             status = .readFailed
             updateAssistance(snapshot: nil)
         }
@@ -799,7 +898,7 @@ private struct WorkspaceGuide: View {
                     guideStep("貼入對話", "把需要參考的片段貼到首頁，再按確認。", icon: "text.bubble")
                     guideStep("即時擷取尚未開放", "可在首頁貼入對話，或在「對話整理」匯入截圖。", icon: "rectangle.dashed")
                     guideStep("選擇要做的事", "你可以擬回覆、理解對話，或檢查草稿。", icon: "sparkles")
-                    guideStep("複製並貼上", "比較兩個回覆，選中一則後複製。貼上前請確認收件對象。", icon: "doc.on.doc")
+                    guideStep("複製並貼上", "鍵盤上記下回覆編號，回到 ReplyKit 的「助理」，選同一則並複製。回到對話後，確認收件對象再貼上。", icon: "doc.on.doc")
                     Divider()
                     guideStep("使用 ReplyKit 鍵盤", "到 iPhone 的「設定 → 一般 → 鍵盤 → 鍵盤」，加入 ReplyKit，再用地球鍵切換。", icon: "keyboard")
                     TextField("在這裡練習輸入", text: $practice)

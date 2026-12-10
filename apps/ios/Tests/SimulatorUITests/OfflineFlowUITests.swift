@@ -33,6 +33,19 @@ final class OfflineFlowUITests: XCTestCase {
 
         tabs.buttons["設定"].tap()
         XCTAssertTrue(app.staticTexts["workspaceInferenceMode"].exists)
+        let selfHosted = app.descendants(matching: .any)["workspaceSelfHostedStatus"].firstMatch
+        scrollTo(selfHosted, in: app, upwards: true)
+        XCTAssertEqual(selfHosted.value as? String, "尚未檢查")
+        let checkGateway = app.buttons["workspaceSelfHostedCheck"]
+        scrollTo(checkGateway, in: app, upwards: true)
+        checkGateway.tap()
+        let completed = NSPredicate(format: "value IN %@", ["閘道可連線", "閘道無法連線"])
+        expectation(for: completed, evaluatedWith: selfHosted)
+        waitForExpectations(timeout: 6)
+        let managed = app.descendants(matching: .any)["workspaceManagedStatus"].firstMatch
+        scrollTo(managed, in: app, upwards: true)
+        XCTAssertEqual(managed.value as? String, "尚未開通")
+        scrollTo(app.buttons["workspaceSettingsGuide"], in: app, upwards: true)
         app.buttons["workspaceSettingsGuide"].tap()
         XCTAssertTrue(app.staticTexts["workspaceHelpTitle"].waitForExistence(timeout: 5))
         app.buttons["closeWorkspaceHelp"].tap()
@@ -860,6 +873,7 @@ final class OfflineFlowUITests: XCTestCase {
 
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         XCTAssertTrue(reply.isEnabled)
+        XCTAssertTrue(host.staticTexts["keyboardContextExcerpt"].label.contains("SYNTHETIC: 3 PM?"))
         reply.tap()
         let preview = host.staticTexts.containing(
             NSPredicate(format: "label CONTAINS %@", "Let me check and get back to you.")
@@ -875,10 +889,14 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Synthetic composer")
         details.tap()
         XCTAssertFalse(tradeoff.exists)
-        let guide = host.buttons["Agent"]
-        guide.tap()
-        XCTAssertTrue(host.staticTexts["keyboardAgentGuide"].exists)
+        host.buttons["Agent"].tap()
+        let toneCheck = host.buttons["keyboardAgentTone"]
+        XCTAssertTrue(toneCheck.exists)
         XCTAssertFalse(preview.exists)
+        toneCheck.tap()
+        XCTAssertTrue(host.staticTexts["keyboardAgentAdvice"].exists)
+        XCTAssertTrue(host.staticTexts["keyboardAgentReason"].exists)
+        XCTAssertTrue(host.staticTexts["keyboardAgentTradeoff"].exists)
         XCTAssertEqual(composer.value as? String, "Synthetic composer")
         reply.tap()
         XCTAssertTrue(preview.exists)
@@ -888,6 +906,40 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(preview.exists)
         XCTAssertEqual(composer.value as? String, "Synthetic composer")
 
+        reply.tap()
+        let choice = host.buttons["keyboardSelectAlternate"]
+        if !choice.isHittable { host.swipeUp() }
+        choice.tap()
+        let handoff = host.staticTexts["keyboardHandoffHint"]
+        XCTAssertTrue(handoff.label.contains("釐清下一步"))
+        XCTAssertEqual(composer.value as? String, "Synthetic composer")
+
+        app.activate()
+        let shortcut = app.buttons["workspaceReplyHandoff"]
+        scrollTo(shortcut, in: app, upwards: false)
+        shortcut.tap()
+        let alternate = app.buttons["alternateReply"]
+        scrollTo(alternate, in: app, upwards: true)
+        XCTAssertTrue(alternate.label.contains("Is there anything you need me to confirm?"))
+        alternate.tap()
+        let copy = app.buttons["copySuggestion"]
+        scrollTo(copy, in: app, upwards: true)
+        copy.tap()
+        XCTAssertTrue(app.staticTexts["suggestionCopied"].exists)
+
+        host.activate()
+        composer.tap()
+        composer.press(forDuration: 1)
+        let paste = host.menuItems["Paste"].firstMatch
+        if paste.waitForExistence(timeout: 2) {
+            paste.tap()
+        } else {
+            host.buttons["Paste"].firstMatch.tap()
+        }
+        let allowPaste = host.buttons["Allow Paste"].firstMatch
+        if allowPaste.waitForExistence(timeout: 2) { allowPaste.tap() }
+        XCTAssertEqual(composer.value as? String, "Is there anything you need me to confirm?")
+
         app.activate()
         let revoke = app.buttons["revokeContext"]
         app.swipeDown()
@@ -895,11 +947,17 @@ final class OfflineFlowUITests: XCTestCase {
         tapVisible(revoke, in: app)
         XCTAssertEqual(app.staticTexts["contextStatus"].label, "已撤銷這段對話。")
 
-        host.activate()
+        host.terminate()
+        host.launch()
         composer.tap()
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         XCTAssertFalse(reply.isEnabled)
         XCTAssertEqual(host.staticTexts["keyboardContextStatus"].label, "先在 ReplyKit 加入對話脈絡")
+        XCTAssertFalse(host.staticTexts["keyboardContextExcerpt"].exists)
+        host.buttons["Agent"].tap()
+        XCTAssertFalse(host.buttons["keyboardAgentTone"].isEnabled)
+        XCTAssertFalse(host.staticTexts["keyboardAgentAdvice"].exists)
+        host.buttons["Cancel"].tap()
         host.buttons["q"].tap()
         XCTAssertEqual(composer.value as? String, "q")
     }
@@ -928,11 +986,23 @@ final class OfflineFlowUITests: XCTestCase {
     }
 
     private func tapVisible(_ element: XCUIElement, in app: XCUIApplication) {
-        let viewport = app.frame
-        let visible = element.frame.intersection(viewport)
-        XCTAssertFalse(visible.isEmpty)
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: visible.midX - viewport.minX, dy: visible.midY - viewport.minY))
-            .tap()
+        let window = app.frame
+        let tabBar = app.tabBars.firstMatch
+        let bottom = tabBar.exists ? min(window.maxY, tabBar.frame.minY) : window.maxY
+        let viewport = CGRect(x: window.minX, y: window.minY, width: window.width, height: bottom - window.minY)
+        for _ in 0..<3 {
+            let visible = element.frame.intersection(viewport)
+            if visible.height >= 24 {
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: visible.midX - window.minX, dy: visible.midY - window.minY))
+                    .tap()
+                return
+            }
+            let forward = element.frame.midY > viewport.midY
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: forward ? 0.68 : 0.42))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: forward ? 0.42 : 0.68))
+            from.press(forDuration: 0.05, thenDragTo: to)
+        }
+        XCTFail("The control is not visible above the tab bar")
     }
 }

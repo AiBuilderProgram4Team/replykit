@@ -9,7 +9,8 @@ final class ModelReplyDemoUITests: XCTestCase {
         }
         app.launch()
 
-        let destination = app.buttons["modelReplyDemo"]
+        app.tabBars.buttons["設定"].tap()
+        let destination = app.buttons["workspaceModelReplyDemo"]
         for _ in 0..<4 where !destination.isHittable { app.swipeUp() }
         XCTAssertTrue(destination.isHittable)
         destination.tap()

@@ -147,6 +147,43 @@ final class OfflineAssistanceTests: XCTestCase {
         XCTAssertEqual(assistance.copy(snapshot: snapshot, at: now)?.action, .understand)
     }
 
+    func testToneReviewUsesObservedWordingWithoutGuessingHowTheOtherPersonFeels() throws {
+        let direct = ManualSnapshot(text: "你必須現在回答。", createdAt: now)
+        let question = ManualSnapshot(text: "三點方便嗎？", createdAt: now)
+        let directReview = try XCTUnwrap(OfflineToneReview(snapshot: direct, at: now))
+        let questionReview = try XCTUnwrap(OfflineToneReview(snapshot: question, at: now))
+
+        XCTAssertTrue(directReview.advice.contains("期限"))
+        XCTAssertTrue(directReview.reason.contains("必須"))
+        XCTAssertTrue(directReview.tradeoff.contains("沒看到完整對話"))
+        XCTAssertTrue(questionReview.advice.contains("保留原句"))
+        XCTAssertTrue(questionReview.reason.contains("沒有明顯"))
+        XCTAssertNotEqual(directReview.tradeoff, questionReview.tradeoff)
+    }
+
+    func testToneReviewDefersWhenTheUserHasNotIsolatedTheDraft() throws {
+        let multiline = ManualSnapshot(text: "三點方便嗎？\n你必須現在回答。", createdAt: now)
+        let review = try XCTUnwrap(OfflineToneReview(snapshot: multiline, at: now))
+        XCTAssertTrue(review.advice.contains("只確認要檢查的那句"))
+        XCTAssertTrue(review.reason.contains("多行"))
+        XCTAssertTrue(review.tradeoff.contains("不知道哪一行是草稿"))
+    }
+
+    func testToneReviewIsBoundToFreshConfirmedText() throws {
+        let original = ManualSnapshot(text: "可以改成下午嗎？", createdAt: now)
+        let review = try XCTUnwrap(OfflineToneReview(snapshot: original, at: now))
+        let edited = ManualSnapshot(text: "你必須現在改。", createdAt: now, revision: original.revision)
+        let replacement = ManualSnapshot(text: original.text, createdAt: now)
+
+        XCTAssertTrue(review.matches(snapshot: original, at: now))
+        XCTAssertFalse(review.matches(snapshot: replacement, at: now))
+        XCTAssertFalse(review.matches(snapshot: edited, at: now))
+        XCTAssertFalse(review.matches(snapshot: nil, at: now))
+        XCTAssertFalse(review.matches(snapshot: original, at: original.expiresAt))
+        XCTAssertNil(OfflineToneReview(snapshot: nil, at: now))
+        XCTAssertNil(OfflineToneReview(snapshot: original, at: original.expiresAt))
+    }
+
     func testLegacySnapshotStillDecodesButCannotAuthorizeSuggestions() throws {
         let data = try JSONEncoder().encode(ManualSnapshot(text: fixture, createdAt: now, revision: nil))
         let decoded = try JSONDecoder().decode(ManualSnapshot.self, from: data)

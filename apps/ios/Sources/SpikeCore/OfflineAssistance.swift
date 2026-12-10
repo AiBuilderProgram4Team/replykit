@@ -117,6 +117,46 @@ struct OfflineSuggestion: Equatable {
     }
 }
 
+struct OfflineToneReview: Equatable {
+    let advice: String
+    let reason: String
+    let tradeoff: String
+    private let request: OfflineAssistanceRequest
+
+    init?(snapshot: ManualSnapshot?, at now: Date) {
+        guard let snapshot,
+              let request = OfflineAssistanceRequest(action: .review, snapshot: snapshot, at: now)
+        else { return nil }
+        self.request = request
+        let excerpt = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasMultipleLines = excerpt.rangeOfCharacter(from: .newlines) != nil
+        if hasMultipleLines || excerpt.count > 240 {
+            advice = "回到 ReplyKit，只確認要檢查的那句。"
+            reason = hasMultipleLines ? "片段有多行。" : "片段太長，難以判斷要檢查哪句。"
+            tradeoff = "縮短片段能聚焦語氣。目前不知道哪一行是草稿。"
+        } else if excerpt.range(
+            of: #"(?i)^(?:你(?:必須|一定得|得立刻)|(?:請)?(?:馬上|立刻)(?=回|把|做|給|完成|處理|說|告訴)|把.{1,32}(?:改掉|刪掉|交出來)[。.!！]?$|you must\b|(?:reply|send|finish|fix)\b.{0,40}\b(?:now|immediately)\b)"#,
+            options: .regularExpression
+        ) != nil {
+            advice = "若想減少催促感，可以說明期限或原因，再問對方是否方便。"
+            reason = "開頭用了命令或催促的句型，例如「必須」或「馬上」。"
+            tradeoff = "把原因說清楚會多幾個字。時間緊迫時可以保留直接說法，目前沒看到完整對話。"
+        } else if excerpt.range(of: #"[!！?？]{2,}"#, options: .regularExpression) != nil {
+            advice = "若想降低語氣強度，試著把重複標點減成一個，保留原本的意思。"
+            reason = "片段裡有連續的問號或驚嘆號，閱讀時會加重語氣。"
+            tradeoff = "少用標點會比較平和，也可能減弱急迫感。對方的感受仍不確定。"
+        } else {
+            advice = "如果這句符合你的意思，可以保留原句。"
+            reason = "這段沒有明顯的命令開頭或重複標點。"
+            tradeoff = "原句較精簡。重要請求可以補一句原因，實際語氣仍取決於對話情境。"
+        }
+    }
+
+    func matches(snapshot: ManualSnapshot?, at now: Date) -> Bool {
+        OfflineAssistanceRequest(action: .review, snapshot: snapshot, at: now) == request
+    }
+}
+
 struct OfflineAssistance {
     enum State: Equatable {
         case idle

@@ -49,6 +49,15 @@ final class SnapshotStoreTests: XCTestCase {
         XCTAssertNil(try store.read(at: now.addingTimeInterval(300)))
     }
 
+    func testPreviewShowsOnlyABoundedSingleLineFromTheStagedText() {
+        let short = ManualSnapshot(text: "  下午三點\n\t可以嗎？  ", createdAt: now)
+        XCTAssertEqual(short.previewText, "下午三點 可以嗎？")
+
+        let emoji = "👩🏼‍💻"
+        let long = ManualSnapshot(text: String(repeating: emoji, count: 40), createdAt: now)
+        XCTAssertEqual(long.previewText, String(repeating: emoji, count: 28) + "…")
+    }
+
     func testRevokePurgesTheSnapshotIdempotently() throws {
         try store.stage("Synthetic draft", at: now)
         try store.revoke()
