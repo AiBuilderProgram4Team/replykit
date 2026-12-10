@@ -418,5 +418,41 @@
       "U38"
     ],
     "file": "units/U43.md"
+  },
+  {
+    "id": "U44",
+    "title": "Communication Intelligence API",
+    "depends_on": ["U05", "U06"],
+    "file": "units/U44.md"
+  },
+  {
+    "id": "U46",
+    "title": "External Agent Permissions & Privacy",
+    "depends_on": ["U01", "U05"],
+    "file": "units/U46.md"
+  },
+  {
+    "id": "U45",
+    "title": "MCP Server",
+    "depends_on": ["U44", "U46"],
+    "file": "units/U45.md"
+  },
+  {
+    "id": "U47",
+    "title": "Muse Connector Integration",
+    "depends_on": ["U44", "U45", "U46"],
+    "file": "units/U47.md"
+  },
+  {
+    "id": "U48",
+    "title": "Third-party SDK & Agent Interoperability",
+    "depends_on": ["U44", "U45", "U46"],
+    "file": "units/U48.md"
+  },
+  {
+    "id": "U49",
+    "title": "External Agent Evaluation",
+    "depends_on": ["U38", "U44", "U46", "U48"],
+    "file": "units/U49.md"
   }
 ]

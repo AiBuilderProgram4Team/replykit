@@ -45,9 +45,14 @@ U00–U13 保留 MVP 交付基準。完整產品依下列能力階段驗收。�
 | 原生平台 | U28–U31 | Android、macOS、Windows 及各自可支援的顯式 Live；不支援時保留 Manual Import、Snapshot 或 Session |
 | 模型與部署 | U32–U36 | Managed、BYOK、自架、裝置端模型及選用式同步，沿用同一安全契約 |
 | 正式交付 | U37–U43 | 安全、全面 AI 評估、效能、監控與復原、商業流程、合規及整體發布驗收 |
+| 溝通智慧與 Agent 互通 | U44–U49 | 同一套 Communication Intelligence Core 支援版本化 API、MCP、第三方 Agent 權限、候選 Connector、SDK 和外部 Agent 評估 |
+
+第三方 Agent 在使用者授權的範圍內取得溝通解析、回覆策略與發送前評估。ReplyKit 的差異化假設包含跨聊天平台一致性、本機與自主部署、情境化關係、Outcome Learning 及可回滾的 Skill Evolution。外部介面沿用同一套 Runtime 與 Security Kernel，人類保留訊息發送及權限變更的控制。合作對象包括 Muse、ChatGPT、Hermes 與其他相容客戶端，各平台支援以實測為準。Phase 9 的本機契約與合成評估可在 U43 發布前推進。
 
 ## 成效衡量
 任務完成時間、修改距離（只限觀察得到且授權）、使用者主觀意圖符合度、解釋有用程度、盲測偏好、保留/刪除理解、模型成本及延遲。對方回覆速度/長度/回覆率不是 reward；實際反應是有偏的觀察，不是因果效果。基準比較：一般 LLM 手動貼上、LLM+skills、決策模型、adaptive。採集真人資料前明確授權與合法依據；優先合成資料。
+
+外部 Agent 評估比較原生 Agent、加入溝通 Prompt、加入 Communication Skills、接入 Core，以及獨立 ReplyKit。每項主張需以凍結資料、消融實驗、真人盲測或獨立的長期觀察驗證，並揭露隱私、延遲、成本及操作負擔。合成演練只驗證流程。見 [U49](../units/U49.md)。
 
 ## 商業假設
 Community 自架、Free 限量、Pro 個人化/代管、Creator 後續；待訪談、留存與成本驗證。一般使用者不需自架。開源範圍與授權、定價、最小 OS、法律審查尚待決策。

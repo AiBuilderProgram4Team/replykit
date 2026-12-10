@@ -200,6 +200,11 @@ def main():
     elif args == ['verify', 'offline']:
         verify()
         offline_tests()
+    elif args == ['verify', 'external-agents']:
+        verify()
+        offline_tests()
+        run('node', '--test', 'clients/communication/client.test.ts')
+        run(sys.executable, '-m', 'evaluations.external_agent_evaluation', 'rehearse')
     elif args == ['verify', 'gateway']:
         run(sys.executable, '-m', 'services.runtime.smoke_gateway')
         run(sys.executable, '-m', 'services.runtime.smoke_gateway', '--limited-fixture')
@@ -219,7 +224,7 @@ def main():
     else:
         raise ValueError(
             'Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | '
-            'verify offline|gateway|self-host|ios|ios-simulator | pstack prepare | pstack install SHA | pstack verify'
+            'verify offline|external-agents|gateway|self-host|ios|ios-simulator | pstack prepare | pstack install SHA | pstack verify'
         )
 
 

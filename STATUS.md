@@ -23,7 +23,7 @@
 
 ## Full product execution
 
-U13 remains the MVP release milestone. [U14–U43](units/index.json) include core Agent, Skills, the full iOS workspace, native platform expansion, provider modes and production acceptance. Current in-progress units have verified increments for [iOS context coverage, exact crop OCR reuse and manual group quotes](evidence/U14.md), [scoped memory retrieval, goal selection, correction, export and forgetting](evidence/U15.md), [pinned decision capabilities and bounded recovery](evidence/U18.md), and [local skill exchange with quarantined deselection and restore](evidence/U23.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready or resumable work and `./dev status` for waiting dependencies and external blockers.
+U13 remains the MVP release milestone. [U14–U49](units/index.json) cover the core Agent, Skills, native interfaces, provider modes, production acceptance and external interoperability. Current in-progress units have verified increments for [iOS context coverage, exact crop OCR reuse and manual group quotes](evidence/U14.md), [scoped memory retrieval, goal selection, correction, export and forgetting](evidence/U15.md), [pinned decision capabilities and bounded recovery](evidence/U18.md), and [local skill exchange with quarantined deselection and restore](evidence/U23.md). [U22's offline package validator](evidence/U22.md) is done. Run `./dev next --all` for ready or resumable work and `./dev status` for waiting dependencies and external blockers.
 
 | Surface | Verified today | Release dependency |
 |---|---|---|
@@ -32,6 +32,8 @@ U13 remains the MVP release milestone. [U14–U43](units/index.json) include cor
 | Models and deployment | Settings shows local, self-hosted and managed availability. The Debug Simulator can check loopback gateway liveness. The gateway has account-bound routes, rate limits and optional single-host SQLite dispatch quota. Linux Compose fixture replays startup and recreation. Prior authorized OpenRouter calls used synthetic Reply and Jev inputs. [U32 checkpoint](evidence/U32.md) · [U34 checkpoint](evidence/U34.md) | U12 live study and reviews, U32–U36 hosted authentication, multi-host usage controls, local models and sync, U43 release evidence. |
 
 Owner decisions still include the licensed distribution scope, pricing, public privacy policy, supported OS versions and authorized release channels. Paid runs, private-data access and public deployment require their own approvals.
+
+Phase 9 has three local [Communication Intelligence operations](evidence/U44.md), [scoped and revocable grants](evidence/U46.md), an opt-in [POSIX MCP fixture](evidence/U45.md), authenticated synthetic loopback with [Python and TypeScript clients](evidence/U48.md), and a separate [comparison rehearsal](evidence/U49.md). Run `./dev verify external-agents` to replay the local gates. The [Muse evidence](evidence/U47.md) records the official connector path, Taiwan iOS listing and the unverified account and retention gates. No connector is published. No measured external-agent comparison has run.
 
 ## Resume development
 

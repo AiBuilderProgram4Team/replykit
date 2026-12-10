@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": "1"},
+    "operation": {
+      "enum": [
+        "understand_conversation",
+        "generate_reply",
+        "evaluate_reply",
+        "compare_strategies",
+        "evaluate_outcome",
+        "get_communication_preferences"
+      ]
+    },
+    "request": {
+      "$ref": "request.schema.json",
+      "properties": {"policy": {"properties": {"allow_cloud": {"const": false}}}}
+    }
+  },
+  "required": ["version", "operation", "request"]
+}

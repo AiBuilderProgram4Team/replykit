@@ -24,3 +24,11 @@ Use the [communication rubric](rubrics/communication.json) for the established d
 | Latency and cost | Report eligible attempts, failed and cancelled attempts, calls, confirmed charges, and available latency percentiles. Identify timing boundaries, device or host, model and route, and cold or warm conditions. |
 
 Link redacted runs and independent verification in `evidence/U38.md`. Reports identify rehearsal and measured evidence explicitly. New thresholds require a defined measurement and an approved analysis before held-out collection. Any change to an established threshold follows the ADR and Product Owner approval process.
+
+## External agent evaluation
+
+[U49](../units/U49.md) separates an external agent's native behavior, prompt, skills and Core access, then compares standalone ReplyKit on the same authorized scenario and intent. Freeze provider and agent revisions along with the augmented capability for each arm. Trace reviewed Core outputs to the same contracts and permissions across integrations. A live Muse cohort depends on its own connector evidence.
+
+Run `python -m evaluations.external_agent_evaluation rehearse` for the five-arm schedule and four one-factor removal comparisons. It uses only the smoke and development fixtures for pair assignments. The report includes the existing input freeze and its own plan digest. Measured values are null, provider calls and human labels are zero, and the report cannot satisfy privacy or release acceptance. `python -m evaluations.external_agent_evaluation check-ready` lists the remaining live evidence.
+
+Use the [external agent rubric](rubrics/external-agent.json) with the shared communication rubric. Run blinded, counterbalanced held-out comparisons and track agreement, privacy gates, latency, costs and UX friction for each provider and surface. Test feature removals against a fixed Core configuration. For longitudinal claims, separate time windows, report clustering and attrition and establish an approved analysis before collecting follow-ups.

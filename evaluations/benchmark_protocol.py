@@ -222,7 +222,12 @@ def load_frozen_benchmark(directory: Path | None = None) -> FrozenBenchmark:
 
 def assign_pairs(
     cases: Iterable[BenchmarkCase], *, seed: str, benchmark_digest: str,
+    variants: tuple[str, ...] = ("A", "B", "C", "D"),
 ) -> tuple[PairAssignment, ...]:
+    if not isinstance(variants, tuple) or not 2 <= len(variants) <= 8:
+        raise BenchmarkError("pair assignment requires two to eight variants")
+    if len({_identifier(variant) for variant in variants}) != len(variants):
+        raise BenchmarkError("pair assignment variants must be unique")
     if not isinstance(benchmark_digest, str) or not _DIGEST.fullmatch(benchmark_digest):
         raise BenchmarkError("assignment benchmark digest is invalid")
     key = _text(seed, limit=256).encode("utf-8")
@@ -240,7 +245,7 @@ def assign_pairs(
     assignments = []
     for case in cases:
         case_id = _identifier(case.case_id)
-        for first, second in itertools.combinations("ABCD", 2):
+        for first, second in itertools.combinations(variants, 2):
             orientation = opaque("orientation", case_id, first, second)
             left, right = (first, second) if int(orientation[0], 16) < 8 else (second, first)
             for pass_index, (a, b) in enumerate(((left, right), (right, left))):

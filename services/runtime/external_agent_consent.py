@@ -1,0 +1,151 @@
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from hmac import compare_digest
+from threading import Lock
+from typing import Literal
+from uuid import uuid4
+
+from services.runtime.external_agent_permissions import (
+    LOCAL_EXTERNAL_TOOLS, ExternalAgentGrant, ExternalAgentIdentity, ExternalTool,
+)
+from services.runtime.harness import _utc_now
+from starter.guards import ContextBinding
+
+
+@dataclass(frozen=True)
+class ConsentAuditEvent:
+    action: Literal["issued", "revoked"]
+    at: datetime | None
+
+
+def _identifier(value: object) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 256 and bool(value.strip())
+
+
+def _as_utc(value: object) -> datetime | None:
+    try:
+        if isinstance(value, datetime) and value.utcoffset() is not None:
+            return value.astimezone(timezone.utc)
+    except (OverflowError, TypeError, ValueError):
+        pass
+    return None
+
+
+class LocalAgentConsent:
+    def __init__(
+        self,
+        owner_id: str,
+        *,
+        max_grants: int = 32,
+        max_audit_events: int = 64,
+        clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
+        if not _identifier(owner_id):
+            raise ValueError("an owner identity is required")
+        if any(type(limit) is not int or limit <= 0 for limit in (max_grants, max_audit_events)):
+            raise ValueError("consent capacities must be positive integers")
+        self._owner_id = owner_id
+        self._max_grants = max_grants
+        self._clock = clock
+        self._grants: dict[tuple[ExternalAgentIdentity, str], ExternalAgentGrant] = {}
+        self._audit: deque[ConsentAuditEvent] = deque(maxlen=max_audit_events)
+        self._lock = Lock()
+
+    def _now(self) -> datetime | None:
+        try:
+            return _as_utc(self._clock())
+        except Exception:
+            return None
+
+    def _key(
+        self, identity: ExternalAgentIdentity, contact_id: str, binding: ContextBinding, context_digest: bytes,
+    ) -> tuple[ExternalAgentIdentity, str] | None:
+        if not (
+            isinstance(identity, ExternalAgentIdentity)
+            and identity.owner_id == self._owner_id
+            and isinstance(binding, ContextBinding)
+            and all(_identifier(value) for value in (
+                identity.agent_id, contact_id, binding.conversation_id, binding.session_id,
+            ))
+            and type(binding.version) is int and binding.version >= 0
+            and type(binding.draft_version) is int and binding.draft_version >= 0
+            and type(binding.recipient_verified) is bool
+            and isinstance(context_digest, bytes) and len(context_digest) == 32
+        ):
+            return None
+        return identity, contact_id
+
+    def issue(self, grant: ExternalAgentGrant) -> ExternalAgentGrant | None:
+        if not isinstance(grant, ExternalAgentGrant):
+            return None
+        key = self._key(grant.identity, grant.contact_id, grant.binding, grant.context_digest)
+        expiry = _as_utc(grant.expires_at)
+        if not (
+            key is not None and expiry is not None
+            and _identifier(grant.consent_version)
+            and isinstance(grant.tools, frozenset) and grant.tools
+            and all(isinstance(tool, ExternalTool) for tool in grant.tools)
+            and grant.tools <= LOCAL_EXTERNAL_TOOLS
+            and isinstance(grant.local_providers, frozenset) and 0 < len(grant.local_providers) <= 32
+            and all(_identifier(provider) for provider in grant.local_providers)
+        ):
+            return None
+        with self._lock:
+            now = self._now()
+            if now is None or now >= expiry:
+                return None
+            expired = [scope for scope, current in self._grants.items() if now >= current.expires_at]
+            for scope in expired:
+                del self._grants[scope]
+            if key not in self._grants and len(self._grants) >= self._max_grants:
+                return None
+            issued = replace(grant, expires_at=expiry, generation=uuid4())
+            self._grants[key] = issued
+            self._audit.append(ConsentAuditEvent("issued", now))
+            return issued
+
+    def grant_reader(
+        self,
+        *,
+        identity: ExternalAgentIdentity,
+        contact_id: str,
+        binding: ContextBinding,
+        context_digest: bytes,
+    ) -> Callable[[], ExternalAgentGrant | None]:
+        key = self._key(identity, contact_id, binding, context_digest)
+
+        def read() -> ExternalAgentGrant | None:
+            if key is None:
+                return None
+            with self._lock:
+                now = self._now()
+                grant = self._grants.get(key)
+                if grant is None or now is None:
+                    return None
+                if now >= grant.expires_at:
+                    del self._grants[key]
+                    return None
+                if grant.binding != binding or not compare_digest(grant.context_digest, context_digest):
+                    return None
+                return grant
+
+        return read
+
+    def revoke(self, grant: ExternalAgentGrant) -> bool:
+        if not isinstance(grant, ExternalAgentGrant):
+            return False
+        key = self._key(grant.identity, grant.contact_id, grant.binding, grant.context_digest)
+        if key is None:
+            return False
+        with self._lock:
+            if self._grants.get(key) != grant:
+                return False
+            del self._grants[key]
+            self._audit.append(ConsentAuditEvent("revoked", self._now()))
+            return True
+
+    def audit_snapshot(self) -> tuple[ConsentAuditEvent, ...]:
+        with self._lock:
+            return tuple(self._audit)

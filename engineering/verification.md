@@ -3,6 +3,8 @@
 
 `./dev verify gateway` runs both synthetic HTTP checks on loopback. `./dev verify self-host` uses Docker Compose to replay that contract across container startup and recreation. Both use fixture providers.
 
+`./dev verify external-agents` runs the locked offline checks, the fixture SDK tests using Node 26 and the frozen external-agent rehearsal. The synthetic endpoints must not be used for live provider or private conversation evidence.
+
 TDD red→green→refactor, record the failed test before implementation. Map BDD scenarios to requirements and validate contracts at producer and consumer. Test iOS behavior in Simulator first using only synthetic chats. Require physical iPhone evidence for hardware-dependent behavior such as capture permissions, signing and App Group behavior across lock, data protection and on-device timings when acceptance depends on it. Combine overlapping hardware checks in one signed-candidate replay. Record Simulator and physical outcomes separately.
 
 Keep AI eval separate from deterministic correctness. Freeze the test split, evaluator and rubric versions, and baseline. Store redacted results with sample counts, failures, latency p50/p95, cost, judge order randomization and human review. No content logs or private fixtures. Never weaken tests to pass. Review the diff, run relevant pstack skills and verify from a clean worktree. Run integration tests after integrating changes.

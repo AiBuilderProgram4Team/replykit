@@ -254,5 +254,37 @@
   "FR-FULL-043": {
     "unit": "U43",
     "feature": "specs/features/full_production.feature"
+  },
+  "FR-FULL-044": {
+    "unit": "U44",
+    "feature": "specs/features/external_agents.feature",
+    "contracts": ["communication-intelligence-request.schema.json", "result.schema.json"],
+    "evidence": "evidence/U44.md"
+  },
+  "FR-FULL-045": {
+    "unit": "U45",
+    "feature": "specs/features/external_agents.feature",
+    "evidence": "evidence/U45.md"
+  },
+  "FR-FULL-046": {
+    "unit": "U46",
+    "feature": "specs/features/external_agents.feature",
+    "evidence": "evidence/U46.md"
+  },
+  "FR-FULL-047": {
+    "unit": "U47",
+    "feature": "specs/features/external_agents.feature",
+    "evidence": "evidence/U47.md"
+  },
+  "FR-FULL-048": {
+    "unit": "U48",
+    "feature": "specs/features/external_agents.feature",
+    "contracts": ["openapi.yaml"],
+    "evidence": "evidence/U48.md"
+  },
+  "FR-FULL-049": {
+    "unit": "U49",
+    "feature": "specs/features/external_agents.feature",
+    "evidence": "evidence/U49.md"
   }
 }

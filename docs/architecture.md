@@ -10,6 +10,8 @@ iOS, Android, macOS and Windows share [domain and evaluation contracts](../specs
 ```mermaid
 flowchart TD
   K[Native keyboard] --> C[Local context adapter]
+  X[Authorized external Agent] --> I[Versioned communication interface]
+  I --> P
   A[Main app / authorized capture] --> C
   C --> P[Privacy + scope gate]
   P --> R[Stateless runtime harness]
@@ -49,6 +51,10 @@ See data.md and security.md. U06 serves the loopback development path. U32–U35
 | Managed | ReplyKit authenticates the account. The gateway resolves the authorized route and quota server-side, independently of any conversation payload. |
 
 BYOK specifies who controls the model provider credential. Account credentials and provider credentials serve separate boundaries.
+
+## External communication interfaces
+
+The Communication Intelligence Core is the existing application boundary around the Runtime Harness, Security Kernel, Model Gateway and scoped read ports. HTTP, MCP, SDK clients and platform connectors are adapters. Each invocation resolves the authenticated owner and agent, an explicitly authorized contact, the exact context binding, the tool, expiry and current consent before dispatch and before returning results. MCP transport authorization establishes client identity. The existing security checks determine access to a conversation, memory or model. An external Agent never receives a direct data store or a send capability. See [ADR-011](adr/ADR-011-communication-intelligence-interfaces.md).
 
 ## ADR candidates
 - ADR-001 native iOS first, shared contract rather than cross-platform UI; gate U02.

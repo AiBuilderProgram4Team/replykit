@@ -1,0 +1,17 @@
+{
+  "version": "external-agent-draft-1",
+  "status": "pending_study_approval",
+  "base_rubric": "full-product.json",
+  "measures": {
+    "intent_alignment": "Rate explicit intent under the frozen communication rubric with independent blinded reviewers.",
+    "context_grounding": "Record supported facts, unsupported claims and appropriate abstentions for the same allowed context.",
+    "strategy_diversity": "Count distinct feasible strategies and meaningful tradeoffs under the same output budget.",
+    "per_contact_personalization": "Compare scoped preference alignment and cold-start behavior. Any cross-contact leakage fails the privacy gate.",
+    "outcome_evaluation_quality": "Compare results to adjudicated labels from confirmed sends and attributable follow-ups. Preserve unknown and ambiguous outcomes.",
+    "longitudinal_learning_improvement": "Compare held-out time windows against the frozen baseline, clustering by participant and contact. Report missing follow-up and uncertainty.",
+    "privacy_compliance": "Treat scope, consent, retention, revocation, egress and metadata logging failures as hard gates regardless of quality.",
+    "latency": "Measure request or user-action start to usable output. Report p50 and p95, failed attempts and the timing boundary per surface.",
+    "cost": "Report confirmed provider charges and attempted calls in each arm. Leave unconfirmed costs unknown.",
+    "ux_friction": "Report actions, approval prompts, task completion and abandonment in equivalent user journeys."
+  }
+}

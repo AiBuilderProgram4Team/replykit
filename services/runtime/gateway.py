@@ -8,7 +8,7 @@ from functools import partial
 from hashlib import sha256
 from hmac import compare_digest
 from time import monotonic as _monotonic
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -30,6 +30,7 @@ _HTTP_FAILURES = {
     Failure.QUOTA_EXCEEDED: 429,
     Failure.QUOTA_UNAVAILABLE: 503,
 }
+Outcome = TypeVar("Outcome")
 
 
 @dataclass(frozen=True)
@@ -170,8 +171,8 @@ async def _read_json_wire(request: Request, limit: int) -> bytes | Failure:
 
 async def _run_until_disconnect(
     request: Request,
-    outcome: Awaitable[dict[str, Any] | Failure],
-) -> dict[str, Any] | Failure | None:
+    outcome: Awaitable[Outcome],
+) -> Outcome | None:
     async def disconnected() -> None:
         while (await request.receive())["type"] != "http.disconnect":
             pass

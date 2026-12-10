@@ -122,7 +122,15 @@ class UnitPlanningTests(unittest.TestCase):
     def test_repository_inventory_has_each_full_product_unit(self):
         inventory = DEV["load_units"]()
         by_id = {item["id"]: item for item in inventory}
-        for index in range(14, 44):
+        for index in range(14, 50):
             self.assertIn(f"U{index:02}", by_id)
         self.assertEqual(by_id["I01"]["state"], "DONE")
         self.assertIn("U13", by_id["U43"]["depends_on"])
+
+    def test_external_agent_foundation_can_start_without_waiting_for_release(self):
+        inventory = {item["id"]: item for item in DEV["load_units"]()}
+        for unit_id in ("U44", "U46"):
+            self.assertEqual(inventory[unit_id]["waiting_for"], [])
+        self.assertEqual(set(inventory["U45"]["depends_on"]), {"U44", "U46"})
+        self.assertTrue({"U44", "U45", "U46"} <= set(inventory["U48"]["depends_on"]))
+        self.assertNotIn("U43", inventory["U49"]["depends_on"])
