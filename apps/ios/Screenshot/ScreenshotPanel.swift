@@ -109,9 +109,17 @@ struct ScreenshotPanel: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            ProgressView("正在辨識截圖…")
+            ProgressView("正在準備截圖…")
         case .review:
+            #if DEBUG
+            if let image = model.managedImage {
+                managedImageReview(image)
+            } else {
+                reviewExcerpt
+            }
+            #else
             reviewExcerpt
+            #endif
         case .ready:
             assistant
         case let .unavailable(message):
@@ -127,9 +135,37 @@ struct ScreenshotPanel: View {
     private var reviewExcerpt: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("核對截圖文字")
-            Text("留下要討論的訊息，刪掉時間、通知或其他無關文字。")
+            if let transcript = model.transcript, transcript.sections.count > 1 {
+                Picker("要分析的片段", selection: Binding(
+                    get: { model.transcriptSection },
+                    set: { if let index = $0 { model.selectTranscriptSection(index) } }
+                )) {
+                    Text("請選擇").tag(nil as Int?)
+                    ForEach(transcript.sections.indices, id: \.self) { index in
+                        let preview = transcript.sections[index].first?.text.prefix(26) ?? ""
+                        Text("片段 \(index + 1) · \(preview)").tag(Optional(index))
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("screenshotTranscriptSection")
+                Text("選一段這次想討論的內容。確認時只會使用該段文字。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if model.transcriptSection != nil { transcriptEditor }
+        }
+    }
+
+    private var transcriptEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("核對訊息與說話者標籤，刪掉時間或其他無關文字。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            if model.canMapCurrentTranscript {
+                Toggle("雙人對話，右側是我", isOn: Binding(
+                    get: { model.rightSideIsMe }, set: { model.setRightSideIsMe($0) }
+                ))
+                .accessibilityIdentifier("screenshotTranscriptRightIsMe")
+            }
             editor("截圖文字", text: $model.excerpt, id: "screenshotExcerpt", height: 148)
             if model.excerpt.utf8.count > ManualSnapshot.maxTextBytes {
                 Text("文字太長，請只留下這次要討論的訊息。")
@@ -176,17 +212,20 @@ struct ScreenshotPanel: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("已確認的片段").font(.caption).foregroundStyle(.secondary)
-                    Text(model.discussion.confirmedText(at: Date()) ?? "")
+                    Text(usesImageInput ? "AI 從截圖讀到的訊息" : "已確認的片段")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(model.discussion.confirmedText(at: Date()) ?? (usesImageInput ? "已確認截圖" : ""))
                         .font(.subheadline)
                         .lineLimit(2)
                         .accessibilityIdentifier("screenshotConfirmedExcerpt")
                 }
                 Spacer(minLength: 0)
-                Button("編輯", action: model.editExcerpt)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("編輯截圖文字")
-                    .accessibilityIdentifier("screenshotEditExcerpt")
+                if !usesImageInput {
+                    Button("編輯", action: model.editExcerpt)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel("編輯截圖文字")
+                        .accessibilityIdentifier("screenshotEditExcerpt")
+                }
             }
             .padding(12)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
@@ -211,6 +250,39 @@ struct ScreenshotPanel: View {
         false
         #endif
     }
+
+    private var usesImageInput: Bool {
+        #if DEBUG
+        model.managedImage != nil || model.isManagedImageResult
+        #else
+        false
+        #endif
+    }
+
+    #if DEBUG
+    private func managedImageReview(_ data: Data) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("確認要分析的截圖")
+            if let image = UIImage(data: data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 380)
+                    .accessibilityLabel("將分享的聊天截圖")
+                    .accessibilityIdentifier("screenshotImagePreview")
+                Text("確認後，ReplyKit 會將上方這張截圖透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("確認並分析截圖", action: { model.analyzeManagedImage() })
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(model.isCloudBusy)
+                    .accessibilityIdentifier("screenshotAnalyzeImage")
+            } else {
+                Text("無法預覽這張截圖。請重新分享。")
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var selectedMode: some View {
@@ -323,10 +395,12 @@ struct ScreenshotPanel: View {
                 editor("問 AI 關於這段對話", text: $model.question, id: "screenshotManagedQuestion", height: 84)
                     .disabled(model.isCloudBusy)
                 if !model.question.isEmpty && !model.isCloudBusy && !model.canAskManagedFollowUp {
-                    Text("請縮短問題或編輯已確認的片段後再試。")
+                    Text(usesImageInput ? "請縮短問題。需要更少脈絡時，可以重新分享裁切的截圖。"
+                         : "請縮短問題或編輯已確認的片段後再試。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Text("送出時會附上已確認的片段、這個問題，以及可容納的上一輪問答。")
+                Text(usesImageInput ? "送出時會附上 AI 從截圖讀到的文字、這個問題，以及可容納的上一輪問答。"
+                     : "送出時會附上已確認的片段、這個問題，以及可容納的上一輪問答。")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("送出問題") {
                     isEditing = false

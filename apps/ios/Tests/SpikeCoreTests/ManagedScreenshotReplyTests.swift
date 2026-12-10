@@ -112,6 +112,22 @@ final class ManagedScreenshotReplyTests: XCTestCase {
         XCTAssertThrowsError(try ManagedScreenshotSession.workspace(from: data, for: id, mode: .live))
     }
 
+    func testImageWorkspaceUsesOnlyExplicitImageScopeAndExactBytes() throws {
+        let image = Data([0xff, 0xd8, 0xff, 0xd9])
+        let id = UUID()
+        let session = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .live, inputScope: .confirmedImage, allowLoopback: false, now: now
+        ))
+        let request = try session.imageRequest(id: id, jpeg: image, at: now)
+        XCTAssertEqual(request.url?.path, "/v1/managed/image-workspace")
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
+        XCTAssertEqual(payload, ["request_id": id.uuidString.lowercased(), "image_jpeg": image.base64EncodedString()])
+        XCTAssertThrowsError(try session.request(id: id, excerpt: "Text", at: now))
+        XCTAssertThrowsError(try session.imageRequest(id: id, jpeg: Data(), at: now))
+        XCTAssertThrowsError(try session.imageRequest(id: id, jpeg: image, at: now.addingTimeInterval(61)))
+    }
+
     func testFollowUpRequiresConfirmedScopeAndKeepsOneBoundedPreviousTurn() throws {
         let session = try XCTUnwrap(ManagedScreenshotSession(
             origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),

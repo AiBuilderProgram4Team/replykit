@@ -12,6 +12,7 @@ struct ManagedScreenshotSession: Sendable {
     enum InputScope: String, Decodable, Sendable {
         case practice
         case confirmedExcerpt
+        case confirmedImage
 
         static let maxExcerptBytes = 2_048
 
@@ -21,6 +22,8 @@ struct ManagedScreenshotSession: Sendable {
                 return ManagedScreenshotSession.supportsPracticeExcerpt(excerpt)
             case .confirmedExcerpt:
                 return ManagedScreenshotSession.acceptsText(excerpt, limit: Self.maxExcerptBytes)
+            case .confirmedImage:
+                return false
             }
         }
     }
@@ -48,6 +51,7 @@ struct ManagedScreenshotSession: Sendable {
         let followUp: FollowUp
         let candidates: [Candidate]
         let interpretations: [Interpretation]?
+        let imageExcerpt: String?
     }
 
     struct Turn: Codable, Sendable {
@@ -56,6 +60,7 @@ struct ManagedScreenshotSession: Sendable {
     }
 
     static let maxQuestionBytes = 480
+    static let maxJPEGBytes = 204_800
     private static let providerWireBytes = 4_096
     private static let followUpProviderEnvelopeBytes = 1_014
 
@@ -171,9 +176,19 @@ struct ManagedScreenshotSession: Sendable {
         return request(to: endpoint, body: body)
     }
 
+    func imageRequest(id: UUID, jpeg: Data, at now: Date) throws -> URLRequest {
+        guard authorization.inputScope == .confirmedImage, now < expiresAt, jpeg.count <= Self.maxJPEGBytes,
+              jpeg.starts(with: [0xff, 0xd8]), jpeg.suffix(2).elementsEqual([0xff, 0xd9])
+        else { throw Failure.invalidScope }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let body = try encoder.encode(["request_id": id.uuidString.lowercased(), "image_jpeg": jpeg.base64EncodedString()])
+        return request(to: endpoint.deletingLastPathComponent().appending(path: "image-workspace"), body: body)
+    }
+
     func followUpRequest(id: UUID, workspaceID: UUID, excerpt: String, question: String,
                          previous: Turn?, at now: Date) throws -> URLRequest {
-        guard authorization.inputScope == .confirmedExcerpt, now < expiresAt,
+        guard authorization.inputScope != .practice, now < expiresAt,
               Self.acceptsFollowUp(excerpt: excerpt, question: question)
         else { throw Failure.invalidScope }
         struct Body: Encodable {
@@ -226,6 +241,13 @@ struct ManagedScreenshotSession: Sendable {
         return try Self.workspace(from: data, for: id, mode: mode, inputScope: authorization.inputScope)
     }
 
+    func imageWorkspace(id: UUID, jpeg: Data, allowDispatch: @Sendable () async -> Bool)
+        async throws -> (Workspace, [OfflineReply]) {
+        let request = try imageRequest(id: id, jpeg: jpeg, at: Date())
+        let data = try await send(request, allowDispatch: allowDispatch)
+        return try Self.workspace(from: data, for: id, mode: mode, inputScope: .confirmedImage)
+    }
+
     func followUp(id: UUID, workspaceID: UUID, excerpt: String, question: String, previous: Turn?,
                   allowDispatch: @Sendable () async -> Bool) async throws -> String {
         let request = try followUpRequest(id: id, workspaceID: workspaceID, excerpt: excerpt, question: question,
@@ -262,8 +284,9 @@ struct ManagedScreenshotSession: Sendable {
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
         configuration.connectionProxyDictionary = [:]
-        configuration.timeoutIntervalForRequest = 18
-        configuration.timeoutIntervalForResource = 18
+        let timeout: TimeInterval = request.url?.lastPathComponent == "image-workspace" ? 34 : 18
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: configuration, delegate: ManagedScreenshotTransport(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
@@ -281,19 +304,24 @@ struct ManagedScreenshotSession: Sendable {
 
     static func workspace(from data: Data, for id: UUID, mode: Mode = .fixture,
                           inputScope: InputScope = .practice) throws -> (Workspace, [OfflineReply]) {
-        let flexible = inputScope == .confirmedExcerpt
+        let flexible = inputScope != .practice
         var expected: Set<String> = ["request_id", "mode", "candidates", "understanding", "draft", "follow_up"]
         var replyFields: Set<String> = ["strategy", "text", "tradeoff"]
         if flexible {
             expected.insert("interpretations")
             replyFields.insert("possible_reaction")
         }
+        if inputScope == .confirmedImage { expected.insert("image_excerpt") }
         guard data.count <= responseLimit,
               let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(body.keys) == expected,
               let identifier = body["request_id"] as? String, UUID(uuidString: identifier) == id,
               body["mode"] as? String == mode.rawValue, let candidates = body["candidates"] as? [[String: String]]
         else { throw Failure.invalidResult }
+        if inputScope == .confirmedImage {
+            guard let excerpt = body["image_excerpt"] as? String,
+                  Self.acceptsText(excerpt, limit: InputScope.maxExcerptBytes) else { throw Failure.invalidResult }
+        }
         let replies = try candidates.map { candidate in
             guard Set(candidate.keys) == replyFields,
                   let strategy = candidate["strategy"], let text = candidate["text"],

@@ -88,7 +88,9 @@ async def get_decision_billing(key: str, generation_id: str) -> bytes:
     return await _request(key, f"/api/v1/generation?{query}")
 
 
-async def _request(key: str, path: str, *, wire: bytes | None = None, max_bytes: int = _MAX_REPLY_BYTES) -> bytes:
+async def _request(
+    key: str, path: str, *, wire: bytes | None = None, max_bytes: int = _MAX_REPLY_BYTES, timeout_seconds: int = 13,
+) -> bytes:
     if not _KEY_FORMAT.fullmatch(key):
         raise ValueError("OpenRouter key is invalid")
     config = f'header = "Authorization: Bearer {key}"\nurl = "https://openrouter.ai{path}"\n'
@@ -99,7 +101,7 @@ async def _request(key: str, path: str, *, wire: bytes | None = None, max_bytes:
         )
     process = await asyncio.create_subprocess_exec(
         "/usr/bin/curl", "--disable", "--config", "-", "--proto", "=https", "--noproxy", "*",
-        "--silent", "--fail", "--max-time", "13", "--max-filesize", str(max_bytes),
+        "--silent", "--fail", "--max-time", str(timeout_seconds), "--max-filesize", str(max_bytes),
         "--write-out", "\n%{http_code}",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={},
     )

@@ -29,6 +29,38 @@ final class ContextParserTests: XCTestCase {
         XCTAssertEqual(draft.messages.first?.speaker, .unknown)
     }
 
+    func testScreenshotTranscriptKeepsReadingOrderAndOnlyMapsSidesAfterConfirmation() throws {
+        let draft = try ContextParser.parse(lines: [
+            line("週六可以。", x: 0.76, y: 0.64),
+            line("週六見嗎？", x: 0.05, y: 0.80),
+            line("今天", x: 0.42, y: 0.72),
+            line("週六可以。", x: 0.05, y: 0.56, confidence: 0.21),
+        ], frameID: frameID)
+        let transcript = draft.screenshotTranscript
+        XCTAssertEqual(transcript.sections.count, 1)
+        XCTAssertEqual(transcript.text(for: 0), "左側：週六見嗎？\n未確認：今天\n右側：週六可以。\n未確認：週六可以。")
+        XCTAssertEqual(transcript.text(for: 0, rightIsMe: true), "對方：週六見嗎？\n未確認：今天\n我：週六可以。\n未確認：週六可以。")
+    }
+
+    func testScreenshotTranscriptDoesNotJoinSectionsAcrossLargeVisualGaps() throws {
+        let draft = try ContextParser.parse(lines: [
+            line("看展嗎？", x: 0.05, y: 0.88),
+            line("星期六可以。", x: 0.76, y: 0.80),
+            line("另一段對話", x: 0.05, y: 0.37),
+            line("先回這一段。", x: 0.76, y: 0.29),
+        ], frameID: frameID)
+        let transcript = draft.screenshotTranscript
+        XCTAssertEqual(transcript.sections.count, 2)
+        XCTAssertEqual(transcript.text(for: 0), "左側：看展嗎？\n右側：星期六可以。")
+        XCTAssertEqual(transcript.text(for: 1), "左側：另一段對話\n右側：先回這一段。")
+        XCTAssertNil(transcript.text(for: 2))
+    }
+
+    func testScreenshotTranscriptLeavesAnIsolatedLineUnmodified() throws {
+        let draft = try ContextParser.parse(lines: [line("MEET AT THREE?", x: 0.05, y: 0.8)], frameID: frameID)
+        XCTAssertEqual(draft.screenshotTranscript.text(for: 0), "MEET AT THREE?")
+    }
+
     func testCoverageDistinguishesOCRUncertaintyCorrectionAndMissingHistory() throws {
         var draft = try ContextParser.parse(lines: [
             line("合成訊息 A", x: 0.05, y: 0.8, confidence: 0.2),

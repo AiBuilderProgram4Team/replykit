@@ -28,6 +28,24 @@ struct ContextDraft: Sendable {
         self.certainties = certainties
     }
 
+    var screenshotTranscript: ScreenshotTranscript {
+        var sections: [[ScreenshotTranscript.Line]] = []
+        var previous: CGRect?
+        for message in messages {
+            let bounds = message.bounds
+            let side = certainties[message.id] == .ocrUncertain ? .unknown : ContextParser.screenshotSide(bounds)
+            let line = ScreenshotTranscript.Line(text: message.text, side: side)
+            if let previous, let section = sections.indices.last,
+               previous.minY - bounds.maxY <= max(0.12, 3 * max(previous.height, bounds.height)) {
+                sections[section].append(line)
+            } else {
+                sections.append([line])
+            }
+            previous = bounds
+        }
+        return ScreenshotTranscript(sections: sections)
+    }
+
     mutating func correct(message id: UUID, text: String, speaker: ContextSpeaker) throws {
         guard ContextParser.validText(text),
               let index = messages.firstIndex(where: { $0.id == id })
@@ -65,6 +83,41 @@ struct ContextDraft: Sendable {
             gaps: [.before(.outsideSelection), .after(.outsideSelection)]
         ) else { throw ContextParserError.invalidSnapshot }
         return ContextSelection(snapshot: snapshot, coverage: coverage)
+    }
+}
+
+struct ScreenshotTranscript: Sendable {
+    enum Side: Sendable {
+        case left
+        case right
+        case unknown
+    }
+
+    struct Line: Sendable {
+        let text: String
+        let side: Side
+    }
+
+    let sections: [[Line]]
+
+    func hasTwoSides(for index: Int) -> Bool {
+        guard sections.indices.contains(index) else { return false }
+        let lines = sections[index]
+        return lines.contains { $0.side == .left } && lines.contains { $0.side == .right }
+    }
+
+    func text(for index: Int, rightIsMe: Bool = false) -> String? {
+        guard sections.indices.contains(index) else { return nil }
+        let lines = sections[index]
+        if lines.count == 1 { return lines[0].text }
+        return lines.map { line in
+            let label = switch line.side {
+            case .left: rightIsMe ? "對方" : "左側"
+            case .right: rightIsMe ? "我" : "右側"
+            case .unknown: "未確認"
+            }
+            return "\(label)：\(line.text)"
+        }.joined(separator: "\n")
     }
 }
 
@@ -269,9 +322,16 @@ enum ContextParser {
 
     private static func classify(_ line: RecognizedLine, layout: SpeakerLayout) -> ContextSpeaker {
         guard layout == .otherOnLeft, line.confidence >= minimumConfidence else { return .unknown }
-        let bounds = line.bounds
-        if bounds.minX <= 0.17 && bounds.maxX <= 0.48 { return .other }
-        if bounds.maxX >= 0.83 && bounds.minX >= 0.52 { return .me }
+        switch screenshotSide(line.bounds) {
+        case .left: return .other
+        case .right: return .me
+        case .unknown: return .unknown
+        }
+    }
+
+    fileprivate static func screenshotSide(_ bounds: CGRect) -> ScreenshotTranscript.Side {
+        if bounds.minX <= 0.17 && bounds.maxX <= 0.48 { return .left }
+        if bounds.maxX >= 0.83 && bounds.minX >= 0.52 { return .right }
         return .unknown
     }
 }

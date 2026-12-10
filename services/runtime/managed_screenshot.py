@@ -35,6 +35,7 @@ from services.runtime.managed_screenshot_openrouter import (
     MAX_CONFIRMED_EXCERPT_BYTES,
     MAX_COST_NANO_USD,
     MAX_FOLLOW_UP_QUESTION_BYTES,
+    MAX_IMAGE_REQUEST_BYTES,
     MAX_PRIOR_ANSWER_BYTES,
     MAX_PRIOR_QUESTION_BYTES,
     MODEL,
@@ -44,6 +45,7 @@ from services.runtime.managed_screenshot_openrouter import (
     create_live_generator,
     prepare_confirmed_excerpt,
     prepare_follow_up,
+    prepare_image_workspace,
 )
 from services.runtime.model_demo import load_demo_exchange
 from services.runtime.openrouter_demo import _local_key, _request
@@ -84,17 +86,18 @@ def _request_uuid(value: object) -> UUID:
     return identifier
 
 
-def _request_input(raw: bytes, *, follow_up: bool) -> tuple[UUID, str, dict]:
+def _request_input(raw: bytes, *, follow_up: bool, image: bool) -> tuple[UUID, str, dict]:
     request = _decode(raw)
-    fields = {"request_id", "excerpt"}
+    content_key = "image_jpeg" if image else "excerpt"
+    fields = {"request_id", content_key}
     if follow_up:
         fields.update(("workspace_id", "question", "history"))
     if not isinstance(request, dict) or request.keys() != fields:
         raise ValueError
-    excerpt = request["excerpt"]
-    if not isinstance(excerpt, str):
+    content = request[content_key]
+    if not isinstance(content, str):
         raise ValueError
-    return _request_uuid(request["request_id"]), excerpt, request
+    return _request_uuid(request["request_id"]), content, request
 
 
 def create_managed_screenshot_app(
@@ -103,6 +106,7 @@ def create_managed_screenshot_app(
     openrouter_key: str | None = None,
     confirm_retention: bool = False,
     allow_confirmed_excerpts: bool = False,
+    allow_confirmed_images: bool = False,
     live_dispatches: int = 1,
     transport: Transport = _request,
     report_usage: bool = False,
@@ -114,15 +118,18 @@ def create_managed_screenshot_app(
     live = openrouter_key is not None
     if live and (confirm_retention is not True or type(live_dispatches) is not int or not 1 <= live_dispatches <= 4):
         raise ValueError("live managed screenshot requires authorized retention settings and a dispatch limit")
-    if type(allow_confirmed_excerpts) is not bool or (allow_confirmed_excerpts and not live):
-        raise ValueError("confirmed excerpts require the explicitly enabled live provider")
+    if type(allow_confirmed_excerpts) is not bool or type(allow_confirmed_images) is not bool:
+        raise ValueError("invalid confirmed input scope")
+    confirmed_pilot = allow_confirmed_excerpts or allow_confirmed_images
+    if (confirmed_pilot and not live) or (allow_confirmed_excerpts and allow_confirmed_images):
+        raise ValueError("confirmed input requires one explicitly enabled live scope")
     token = bearer_token.encode("ascii")
     exchange = load_demo_exchange()
     fixture = exchange["request"]
     context = fixture["context"]
     fixed_message, = context["messages"]
     owner = _OWNER
-    if allow_confirmed_excerpts:
+    if confirmed_pilot:
         owner = "managed-screenshot-private-pilot"
         context = context | {"conversation_id": str(uuid4()), "session_id": str(uuid4())}
     fixture_result = json.dumps({field: exchange["result"][field] for field in GENERATION_FIELDS}).encode()
@@ -145,10 +152,12 @@ def create_managed_screenshot_app(
         generate = create_live_generator(
             openrouter_key, transport=transport, may_dispatch=session_active, report_usage=report_usage,
             allow_confirmed_excerpts=allow_confirmed_excerpts,
+            allow_confirmed_images=allow_confirmed_images,
         )
         provider_id, model_revision = "openrouter", MODEL
-        limits = AccountLimits(8, 30, live_dispatches, live_dispatches * MAX_COST_NANO_USD, MAX_COST_NANO_USD)
-        budget = replace(_BUDGET, timeout_seconds=16)
+        dispatch_reservation = 0 if confirmed_pilot else MAX_COST_NANO_USD
+        limits = AccountLimits(8, 30, live_dispatches, live_dispatches * dispatch_reservation, dispatch_reservation)
+        budget = replace(_BUDGET, timeout_seconds=28 if allow_confirmed_images else 16)
     else:
         generate = generate_fixture
         provider_id, model_revision = "synthetic", "synthetic-gateway-v1"
@@ -173,13 +182,18 @@ def create_managed_screenshot_app(
     workspace_digests: dict[UUID, bytes] = {}
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
-    async def managed(request: Request, *, workspace: bool, follow_up: bool = False) -> JSONResponse:
+    async def managed(request: Request, *, workspace: bool, follow_up: bool = False, image: bool = False) -> JSONResponse:
         if not _authorized(request, token):
             return _error(401, "unauthorized")
         if authorized_scope() is None:
             return _error(403, "expired")
-        confirmed_scope = (workspace or follow_up) and allow_confirmed_excerpts
-        if follow_up and not confirmed_scope:
+        if image:
+            confirmed_scope = allow_confirmed_images
+        elif follow_up:
+            confirmed_scope = confirmed_pilot
+        else:
+            confirmed_scope = workspace and allow_confirmed_excerpts
+        if (follow_up or image) and not confirmed_scope:
             return _error(403, "policy_blocked")
         if confirmed_scope and request.scope["scheme"] != "https":
             return _error(403, "policy_blocked")
@@ -204,12 +218,17 @@ def create_managed_screenshot_app(
                     wire_limit = _CONFIRMED_REQUEST_WIRE_BYTES if confirmed_scope else 512
                     if follow_up:
                         wire_limit = _FOLLOW_UP_REQUEST_WIRE_BYTES
+                    if image:
+                        wire_limit = MAX_IMAGE_REQUEST_BYTES
                     raw = await _read_json_wire(request, wire_limit)
                     if isinstance(raw, Failure):
                         return _error(_HTTP_FAILURES[raw], raw.value)
                     try:
-                        identifier, excerpt, body = _request_input(raw, follow_up=follow_up)
-                        if follow_up:
+                        identifier, incoming, body = _request_input(raw, follow_up=follow_up, image=image)
+                        excerpt = "" if image else incoming
+                        if image:
+                            confirmed = prepare_image_workspace(incoming)
+                        elif follow_up:
                             workspace_id = _request_uuid(body["workspace_id"])
                             confirmed = prepare_follow_up(excerpt, body["question"], body["history"])
                         elif confirmed_scope:
@@ -222,7 +241,7 @@ def create_managed_screenshot_app(
                             return _error(403, "policy_blocked")
                     if identifier in dispatched_ids:
                         return _error(409, "replayed_request")
-                    excerpt_digest = digest(token, excerpt.encode(), "sha256") if confirmed is not None else b""
+                    excerpt_digest = digest(token, excerpt.encode(), "sha256") if confirmed is not None and not image else b""
                     if follow_up and not compare_digest(workspace_digests.get(workspace_id, b""), excerpt_digest):
                         return _error(403, "policy_blocked")
 
@@ -230,11 +249,11 @@ def create_managed_screenshot_app(
                     message = fixed_message | {"text": FIXTURE_EXCERPT}
                     intent = fixture["intent"]
                     if confirmed is not None:
+                        source = "managed-confirmed-image" if image else "managed-confirmed-excerpt"
                         message = {
-                            "id": "managed-confirmed-excerpt", "speaker": "unknown", "order": 0,
-                            "source_ref": "managed-confirmed-excerpt", "text": confirmed.text,
+                            "id": source, "speaker": "unknown", "order": 0, "source_ref": source, "text": confirmed.text,
                         }
-                        intent = "Help the user understand and respond to the confirmed excerpt."
+                        intent = "Help the user understand and respond to the confirmed context."
                     capsule = fixture | {
                         "request_id": str(identifier),
                         "expires_at": (now + timedelta(seconds=30)).isoformat(),
@@ -294,6 +313,11 @@ def create_managed_screenshot_app(
                     return _error(503, "provider_unavailable")
                 for candidate, reaction in zip(candidates, generated.reactions, strict=True):
                     candidate["possible_reaction"] = reaction
+            if image:
+                if generated.image_excerpt is None:
+                    return _error(503, "provider_unavailable")
+                response["image_excerpt"] = generated.image_excerpt
+                excerpt_digest = digest(token, generated.image_excerpt.encode(), "sha256")
             completed = JSONResponse(
                 response | {"candidates": candidates} | generated.sections,
                 headers={"Cache-Control": "no-store"},
@@ -309,6 +333,10 @@ def create_managed_screenshot_app(
     @app.post("/v1/managed/workspace")
     async def workspace(request: Request) -> JSONResponse:
         return await managed(request, workspace=True)
+
+    @app.post("/v1/managed/image-workspace")
+    async def image_workspace(request: Request) -> JSONResponse:
+        return await managed(request, workspace=True, image=True)
 
     @app.post("/v1/managed/follow-up")
     async def follow_up(request: Request) -> JSONResponse:
@@ -333,12 +361,12 @@ def _certificate_pin(cert: Path) -> str:
 
 def _write_session(
     path: Path, *, origin: str, token: str, mode: str, certificate: str | None, expires_at: datetime,
-    authority: str | None = None, allow_confirmed_excerpts: bool = False,
+    authority: str | None = None, input_scope: str = "practice",
 ) -> None:
     payload = {
         "origin": origin, "token": token, "mode": mode, "certificate": certificate, "certificateAuthority": authority,
         "revision": str(uuid4()), "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
-        "inputScope": "confirmedExcerpt" if allow_confirmed_excerpts else "practice",
+        "inputScope": input_scope,
     }
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -352,6 +380,8 @@ def main() -> None:
     parser.add_argument("--confirm-retention", action="store_true")
     parser.add_argument("--allow-confirmed-excerpts", action="store_true",
                         help="enable confirmed excerpts for this private live HTTPS session")
+    parser.add_argument("--allow-confirmed-images", action="store_true",
+                        help="enable confirmed JPEG images for this private live HTTPS session")
     parser.add_argument("--live-dispatches", type=int, default=1)
     parser.add_argument("--lan-host", type=ipaddress.IPv4Address, help="bind to the specified RFC1918 IPv4 address")
     parser.add_argument("--tls-cert", type=Path, help="PEM certificate or chain with the server leaf first")
@@ -370,8 +400,13 @@ def main() -> None:
         parser.error("--lan-host must be an RFC1918 IPv4 address")
     if (args.lan_host is not None or args.live) and not tls:
         parser.error("HTTPS is required for a LAN listener or live verification")
-    if args.allow_confirmed_excerpts and not (args.live and args.confirm_retention and tls):
-        parser.error("--allow-confirmed-excerpts requires live verification, retention confirmation and HTTPS")
+    if args.allow_confirmed_excerpts and args.allow_confirmed_images:
+        parser.error("choose one confirmed input scope")
+    input_scope = "practice"
+    if args.allow_confirmed_excerpts or args.allow_confirmed_images:
+        if not (args.live and args.confirm_retention and tls):
+            parser.error("confirmed input requires live verification, retention confirmation and HTTPS")
+        input_scope = "confirmedImage" if args.allow_confirmed_images else "confirmedExcerpt"
     host = str(args.lan_host) if args.lan_host is not None else "127.0.0.1"
     token = os.environ.get("COMM_MANAGED_SCREENSHOT_TOKEN", "")
     try:
@@ -388,13 +423,14 @@ def main() -> None:
             token, openrouter_key=_local_key() if args.live else None, live_dispatches=args.live_dispatches,
             confirm_retention=args.confirm_retention, report_usage=args.live,
             allow_confirmed_excerpts=args.allow_confirmed_excerpts,
+            allow_confirmed_images=args.allow_confirmed_images,
         )
         if args.session_file is not None:
             scheme = "https" if tls else "http"
             _write_session(
                 args.session_file, origin=f"{scheme}://{host}:{port}", token=token, certificate=certificate,
                 mode="live" if args.live else "fixture", expires_at=expires_at, authority=authority,
-                allow_confirmed_excerpts=args.allow_confirmed_excerpts,
+                input_scope=input_scope,
             )
     except (OSError, ValueError):
         raise SystemExit("check the token, port, TLS files, live provider and unused session path") from None

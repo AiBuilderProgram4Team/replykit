@@ -37,6 +37,15 @@ Feature: Explicit model reply for a confirmed excerpt
     And the AI answer appears in the same discussion
     And changing or revoking the workspace prevents the old follow-up from being displayed
 
+  Scenario: Confirm an image for direct vision analysis
+    Given an iPhone has the explicitly provisioned private image scope
+    When the user shares one screenshot to ReplyKit
+    Then ReplyKit previews the JPEG that would be sent and identifies the provider
+    And it does not require editing recognized text
+    When the user confirms the displayed image
+    Then only that image goes to the verified Azure vision route
+    And a subsequent question uses the bound transcript the model read from that image
+
   Scenario: Choose OpenRouter in the iOS screenshot panel
     Given the user has separately set up a dedicated capped screenshot-assistant key
     And they confirmed an edited excerpt in the screenshot panel

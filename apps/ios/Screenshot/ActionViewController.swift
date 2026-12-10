@@ -7,6 +7,12 @@ final class ActionViewController: UIViewController {
     private enum ImageImportError: Error {
         case tooLarge
     }
+    private enum RecognizedContent: Sendable {
+        case transcript(ScreenshotTranscript)
+        #if DEBUG
+        case jpeg(Data)
+        #endif
+    }
 
     private let panel = ScreenshotPanelModel()
     private var imageLoad: Progress?
@@ -50,17 +56,27 @@ final class ActionViewController: UIViewController {
             return
         }
 
+        #if DEBUG
+        let imageAuthorization = panel.managedReviewAuthorization
+        #endif
         imageLoad = provider.loadFileRepresentation(forTypeIdentifier: type) { [weak self] url, _ in
-            let result = Result {
+            let result = Result<RecognizedContent, Error> {
                 guard let url else { throw ContextParserError.invalidFrame }
-                return try Self.recognizedText(from: url)
+                #if DEBUG
+                if imageAuthorization?.inputScope == .confirmedImage { return .jpeg(try Self.managedJPEG(from: url)) }
+                #endif
+                return .transcript(try Self.recognizedTranscript(from: url))
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 imageLoad = nil
                 switch result {
-                case let .success(recognized) where !recognized.isEmpty:
-                    panel.showExcerpt(recognized)
+                case let .success(.transcript(transcript)) where !transcript.sections.isEmpty:
+                    panel.showTranscript(transcript)
+                #if DEBUG
+                case let .success(.jpeg(data)):
+                    panel.showManagedImage(data, authorization: imageAuthorization)
+                #endif
                 case .failure(ImageImportError.tooLarge):
                     panel.showLoadError("這張圖片太大。請先裁切對話區，再分享給 ReplyKit。")
                 default:
@@ -70,7 +86,7 @@ final class ActionViewController: UIViewController {
         }
     }
 
-    private nonisolated static func recognizedText(from url: URL) throws -> String {
+    private nonisolated static func readImage(from url: URL) throws -> Data {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let limit = ContextParser.maximumImportBytes
@@ -85,9 +101,34 @@ final class ActionViewController: UIViewController {
         else { throw ContextParserError.invalidFrame }
         guard (1...4096).contains(width), (1...4096).contains(height),
               width * height <= 5_000_000 else { throw ImageImportError.tooLarge }
-        let draft = try ContextParser.scanImportedImage(data, frameID: UUID())
-        return draft.messages.map(\.text).joined(separator: "\n")
+        return data
     }
+
+    private nonisolated static func recognizedTranscript(from url: URL) throws -> ScreenshotTranscript {
+        try ContextParser.scanImportedImage(readImage(from: url), frameID: UUID()).screenshotTranscript
+    }
+
+    #if DEBUG
+    private nonisolated static func managedJPEG(from url: URL) throws -> Data {
+        let input = try readImage(from: url)
+        guard let source = CGImageSourceCreateWithData(input as CFData, nil), CGImageSourceGetCount(source) == 1,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 1_500
+              ] as CFDictionary) else { throw ContextParserError.invalidFrame }
+        for quality in [0.82, 0.65, 0.48, 0.3] {
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+            else { throw ContextParserError.invalidFrame }
+            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            if CGImageDestinationFinalize(destination), output.length <= ManagedScreenshotSession.maxJPEGBytes {
+                return output as Data
+            }
+        }
+        throw ImageImportError.tooLarge
+    }
+    #endif
 
     private func copyAndClose(_ text: String, expiresAt: Date) -> Bool {
         guard !completed, let extensionContext, Date() < expiresAt else { return false }
@@ -154,6 +195,10 @@ final class ScreenshotPanelModel: ObservableObject {
         didSet { notice = nil }
     }
     @Published var excerpt = ""
+    @Published private(set) var transcript: ScreenshotTranscript?
+    @Published private(set) var transcriptSection: Int?
+    @Published private var mappedTranscriptSections: Set<Int> = []
+    private var transcriptEdits: [Int: String] = [:]
     @Published var draft = "" {
         didSet { tone = nil }
     }
@@ -165,9 +210,13 @@ final class ScreenshotPanelModel: ObservableObject {
     @Published private(set) var cloudReplies: [ScreenshotCloudReply] = []
     @Published private(set) var activeManagedMode: ManagedScreenshotSession.Mode?
     @Published private(set) var managedConversation: ManagedScreenshotConversation?
+    @Published private(set) var managedImage: Data?
+    @Published private(set) var isManagedImageResult = false
     @Published private var cloudTask: Task<Void, Never>?
     private var cloudTimeout: Task<Void, Never>?
     private var runningCloudApproval: ScreenshotCloudApproval?
+    private var runningImageRequest: UUID?
+    private var imageReviewAuthorization: ManagedScreenshotSession.Authorization?
     private var cloudTurnCredentials: [UUID: UUID] = [:]
     private let cloudCredentials = ScreenshotCloudCredentialStore()
     var isCloudBusy: Bool { cloudTask != nil }
@@ -221,10 +270,37 @@ final class ScreenshotPanelModel: ObservableObject {
         }
     }
 
-    func showExcerpt(_ text: String) {
+    func showTranscript(_ recognized: ScreenshotTranscript) {
         guard case .loading = phase, activeTime() != nil else { return }
-        excerpt = text
+        transcript = recognized
         phase = .review
+        if recognized.sections.count == 1 { selectTranscriptSection(0) }
+    }
+
+    func selectTranscriptSection(_ index: Int) {
+        guard case .review = phase, activeTime() != nil, transcriptSection != index,
+              let text = transcript?.text(for: index, rightIsMe: mappedTranscriptSections.contains(index)) else { return }
+        if let transcriptSection { transcriptEdits[transcriptSection] = excerpt }
+        transcriptSection = index
+        excerpt = transcriptEdits[index] ?? text
+        notice = nil
+    }
+
+    var rightSideIsMe: Bool {
+        transcriptSection.map(mappedTranscriptSections.contains) ?? false
+    }
+
+    var canMapCurrentTranscript: Bool {
+        guard let transcript, let transcriptSection, transcript.hasTwoSides(for: transcriptSection) else { return false }
+        return excerpt == transcript.text(for: transcriptSection, rightIsMe: rightSideIsMe)
+    }
+
+    func setRightSideIsMe(_ value: Bool) {
+        guard case .review = phase, activeTime() != nil, canMapCurrentTranscript,
+              let transcriptSection, let text = transcript?.text(for: transcriptSection, rightIsMe: value) else { return }
+        if value { mappedTranscriptSections.insert(transcriptSection) }
+        else { mappedTranscriptSections.remove(transcriptSection) }
+        excerpt = text
     }
 
     func showLoadError(_ message: String) {
@@ -245,6 +321,9 @@ final class ScreenshotPanelModel: ObservableObject {
 
     func editExcerpt() {
         guard case .ready = phase, activeTime() != nil else { return }
+        #if DEBUG
+        guard !isManagedImageResult, managedImage == nil else { return }
+        #endif
         clearDiscussion()
         phase = .review
     }
@@ -324,7 +403,7 @@ final class ScreenshotPanelModel: ObservableObject {
         expiryTask?.cancel()
         expiryTask = nil
         clearDiscussion()
-        excerpt = ""
+        clearTranscript()
         phase = .closed
     }
 
@@ -348,8 +427,21 @@ final class ScreenshotPanelModel: ObservableObject {
     private func expire() {
         if case .closed = phase { return }
         clearDiscussion()
-        excerpt = ""
+        clearTranscript()
         phase = .expired
+    }
+
+    private func clearTranscript() {
+        excerpt = ""
+        transcript = nil
+        transcriptSection = nil
+        mappedTranscriptSections.removeAll()
+        transcriptEdits.removeAll()
+        #if DEBUG
+        managedImage = nil
+        isManagedImageResult = false
+        imageReviewAuthorization = nil
+        #endif
     }
 
     private func clearDiscussion() {
@@ -365,6 +457,87 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     #if DEBUG
+    func showManagedImage(_ image: Data, authorization: ManagedScreenshotSession.Authorization?) {
+        guard case .loading = phase, activeTime() != nil, let authorization, managedReviewAuthorization == authorization
+        else {
+            showLoadError("代管工作階段已變更，請重新分享截圖。")
+            return
+        }
+        managedImage = image
+        imageReviewAuthorization = authorization
+        phase = .review
+    }
+
+    func analyzeManagedImage() {
+        guard case .review = phase, let image = managedImage, let now = activeTime(), canStartModel,
+              let session = ManagedScreenshotSession.provisioned(at: now),
+              session.authorization == imageReviewAuthorization else {
+            notice = "代管工作階段已變更，請重新分享截圖。"
+            return
+        }
+        let id = UUID()
+        runningImageRequest = id
+        activeManagedMode = session.mode
+        mode = .reply
+        phase = .ready
+        notice = nil
+        cloudTask = Task { [weak self] in
+            defer { self?.finishImageRequest(id) }
+            do {
+                let (workspace, replies) = try await session.imageWorkspace(id: id, jpeg: image) { [weak self] in
+                    await self?.maySendImage(id: id, authorization: session.authorization) == true
+                }
+                guard let self, !Task.isCancelled, maySendImage(id: id, authorization: session.authorization) else { return }
+                guard let excerpt = workspace.imageExcerpt, let now = activeTime(),
+                      discussion.confirm(excerpt, capturedAt: capturedAt, at: now),
+                      let revision = discussion.confirmedRevision(at: now) else { throw ManagedScreenshotSession.Failure.invalidResult }
+                managedConversation = .init(id: id, excerpt: excerpt, workspace: workspace, supportsFollowUp: true)
+                cloudReplies = replies.enumerated().map { index, reply in
+                    .init(reply: reply, excerptRevision: revision, credentialRevision: session.revision,
+                          managedMode: session.mode, possibleReaction: workspace.candidates[index].possibleReaction)
+                }
+                managedImage = nil
+                imageReviewAuthorization = nil
+                isManagedImageResult = true
+            } catch {
+                guard let self, !Task.isCancelled, maySendImage(id: id, authorization: session.authorization) else { return }
+                phase = .review
+                activeManagedMode = nil
+                if case let .httpStatus(status)? = error as? ManagedScreenshotSession.Failure {
+                    notice = "AI 沒有完成這次圖片分析（HTTP \(status)）。"
+                } else {
+                    notice = "AI 沒有完成這次圖片分析。"
+                }
+            }
+        }
+        cloudTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(38))
+            guard !Task.isCancelled, let self, runningImageRequest == id else { return }
+            stopCloudRequest()
+            notice = "圖片分析逾時，請再試一次。"
+        }
+    }
+
+    private func maySendImage(id: UUID, authorization: ManagedScreenshotSession.Authorization) -> Bool {
+        guard case .ready = phase, runningImageRequest == id, managedImage != nil, activeTime() != nil else { return false }
+        return managedReviewAuthorization == authorization
+    }
+
+    private func finishImageRequest(_ id: UUID) {
+        if runningImageRequest == id {
+            runningImageRequest = nil
+            cloudTimeout?.cancel()
+            cloudTimeout = nil
+            if managedImage != nil, managedReviewAuthorization != imageReviewAuthorization {
+                managedImage = nil
+                imageReviewAuthorization = nil
+                activeManagedMode = nil
+                phase = .unavailable("這次圖片分析的工作階段已結束。請重新分享截圖。")
+            }
+        }
+        cloudTask = nil
+    }
+
     func saveCloudCredential(_ key: String, workspaceConfirmed: Bool, dedicatedKeyConfirmed: Bool) -> Bool {
         guard case .ready = phase, activeTime() != nil else {
             notice = "這次截圖已失效，請重新分享。"
@@ -571,6 +744,11 @@ final class ScreenshotPanelModel: ObservableObject {
             discussion.cancelQuestion(question)
         }
         runningCloudApproval = nil
+        if runningImageRequest != nil {
+            runningImageRequest = nil
+            activeManagedMode = nil
+            if managedImage != nil { phase = .review }
+        }
     }
 
     func copyCloudReply(_ reply: ScreenshotCloudReply, write: (String, Date) -> Bool) {

@@ -17,29 +17,7 @@ final class OfflineFlowUITests: XCTestCase {
         let composer = host.textFields["syntheticComposer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         XCTAssertEqual(composer.value as? String, "Hold this draft")
-        host.buttons["shareChatScreenshot"].tap()
-
-        let actionName = "ReplyKit 截圖助理"
-        let action = host.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@", actionName)
-        ).firstMatch
-        for _ in 0..<5 {
-            if action.isHittable { break }
-            host.swipeUp()
-        }
-        if !action.exists && host.buttons["editButton"].exists {
-            host.buttons["editButton"].tap()
-            let row = host.cells.containing(.staticText, identifier: actionName).firstMatch
-            if row.waitForExistence(timeout: 4), row.switches.firstMatch.value as? String == "0" {
-                row.switches.firstMatch.tap()
-            }
-            host.buttons["Done"].tap()
-        }
-        guard action.waitForExistence(timeout: 5) else {
-            XCTFail("ReplyKit screenshot action is unavailable in the system share sheet.")
-            return
-        }
-        action.tap()
+        openScreenshotAction(in: host)
 
         let excerpt = host.textViews["screenshotExcerpt"]
         XCTAssertTrue(excerpt.waitForExistence(timeout: 10))
@@ -171,6 +149,36 @@ final class OfflineFlowUITests: XCTestCase {
         let allowPaste = host.buttons["Allow Paste"].firstMatch
         if allowPaste.waitForExistence(timeout: 2) { allowPaste.tap() }
         XCTAssertEqual(composer.value as? String, "Hold this draft " + chosen)
+        XCTAssertNotEqual(replyKit.state, .runningForeground)
+    }
+
+    func testScreenshotActionSelectsOneSectionAndMapsItsSpeakers() {
+        let replyKit = XCUIApplication()
+        replyKit.launch()
+        replyKit.terminate()
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-share-reply-fixture", "--multi-section-screenshot"]
+        host.launch()
+        openScreenshotAction(in: host)
+
+        let picker = host.descendants(matching: .any)["screenshotTranscriptSection"].firstMatch
+        let excerpt = host.textViews["screenshotExcerpt"]
+        let mapping = host.switches["screenshotTranscriptRightIsMe"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertFalse(excerpt.exists)
+        XCTAssertFalse(mapping.exists)
+
+        chooseScreenshotSection(1, in: host, picker: picker)
+        XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
+        XCTAssertEqual(excerpt.value as? String, "左側：COFFEE TODAY\n右側：AFTER LUNCH")
+        XCTAssertEqual(mapping.value as? String, "0")
+
+        chooseScreenshotSection(2, in: host, picker: picker)
+        XCTAssertEqual(excerpt.value as? String, "左側：PROJECT UPDATE\n右側：READY SOON")
+        XCTAssertEqual(mapping.value as? String, "0")
+        scrollTo(mapping, in: host, upwards: true)
+        turnOn(mapping)
+        XCTAssertEqual(excerpt.value as? String, "對方：PROJECT UPDATE\n我：READY SOON")
         XCTAssertNotEqual(replyKit.state, .runningForeground)
     }
 
@@ -1690,6 +1698,37 @@ final class OfflineFlowUITests: XCTestCase {
         }
         let allowPaste = host.buttons["Allow Paste"].firstMatch
         if allowPaste.waitForExistence(timeout: 2) { allowPaste.tap() }
+    }
+
+    private func openScreenshotAction(in host: XCUIApplication) {
+        let share = host.buttons["shareChatScreenshot"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        share.tap()
+        let actionName = "ReplyKit 截圖助理"
+        let action = host.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", actionName)
+        ).firstMatch
+        for _ in 0..<5 {
+            if action.isHittable { break }
+            host.swipeUp()
+        }
+        if !action.exists && host.buttons["editButton"].exists {
+            host.buttons["editButton"].tap()
+            let row = host.cells.containing(.staticText, identifier: actionName).firstMatch
+            if row.waitForExistence(timeout: 4), row.switches.firstMatch.value as? String == "0" {
+                row.switches.firstMatch.tap()
+            }
+            host.buttons["Done"].tap()
+        }
+        XCTAssertTrue(action.waitForExistence(timeout: 5), "ReplyKit screenshot action is unavailable in the system share sheet.")
+        action.tap()
+    }
+
+    private func chooseScreenshotSection(_ number: Int, in host: XCUIApplication, picker: XCUIElement) {
+        picker.tap()
+        let item = host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "片段 \(number) ·")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        item.tap()
     }
 
     private func turnOn(_ toggle: XCUIElement) {

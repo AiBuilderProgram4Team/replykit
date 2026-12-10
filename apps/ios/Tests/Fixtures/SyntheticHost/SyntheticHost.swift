@@ -9,6 +9,7 @@ struct SyntheticHost: App {
     @State private var screenshotShareFinished = false
 
     private let screenshotShareFixture = ProcessInfo.processInfo.arguments.contains("--prepare-share-reply-fixture")
+    private let multiSectionScreenshot = ProcessInfo.processInfo.arguments.contains("--multi-section-screenshot")
 
     init() {
         if ProcessInfo.processInfo.arguments.contains("--prepare-import-fixture") {
@@ -93,14 +94,28 @@ struct SyntheticHost: App {
     }
 
     private func makeScreenshot() -> URL {
-        let size = CGSize(width: 640, height: 260)
-        let png = UIGraphicsImageRenderer(size: size).pngData { canvas in
+        let size = multiSectionScreenshot ? CGSize(width: 760, height: 780) : CGSize(width: 640, height: 260)
+        let format = UIGraphicsImageRendererFormat.default()
+        if multiSectionScreenshot { format.scale = 1 }
+        let png = UIGraphicsImageRenderer(size: size, format: format).pngData { canvas in
             UIColor.white.setFill()
             canvas.fill(CGRect(origin: .zero, size: size))
-            ("MEET AT THREE?" as NSString).draw(
-                at: CGPoint(x: 40, y: 40),
-                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 44), .foregroundColor: UIColor.black]
-            )
+            if multiSectionScreenshot {
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.boldSystemFont(ofSize: 32), .foregroundColor: UIColor.black
+                ]
+                for (leftText, rightText, top) in [("COFFEE TODAY", "AFTER LUNCH", 90.0), ("PROJECT UPDATE", "READY SOON", 500.0)] {
+                    (leftText as NSString).draw(at: CGPoint(x: 60, y: top), withAttributes: attributes)
+                    let incoming = rightText as NSString
+                    let width = incoming.size(withAttributes: attributes).width
+                    incoming.draw(at: CGPoint(x: 700 - width, y: top + 50), withAttributes: attributes)
+                }
+            } else {
+                ("MEET AT THREE?" as NSString).draw(
+                    at: CGPoint(x: 40, y: 40),
+                    withAttributes: [.font: UIFont.boldSystemFont(ofSize: 44), .foregroundColor: UIColor.black]
+                )
+            }
         }
         let url = URL.temporaryDirectory.appending(path: "Screenshot Reply Context.png")
         do {

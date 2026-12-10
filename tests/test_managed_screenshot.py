@@ -17,6 +17,21 @@ from services.runtime.harness import execute
 from services.runtime.managed_screenshot import create_managed_screenshot_app, main
 
 
+_FIXTURE_JPEG = (
+    "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKAC"
+    "AAQAAAABAAAAAqADAAQAAAABAAAAAgAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZ"
+    "jwCyBOmACZjs+EJ+/8AAEQgAAgACAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIB"
+    "AwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNE"
+    "RUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfI"
+    "ycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIB"
+    "AgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpD"
+    "REVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG"
+    "x8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgK"
+    "CgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+    "EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A/fyiiigD/9k="
+)
+
+
 class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.token = secrets.token_urlsafe()
@@ -160,6 +175,8 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(outbound["provider"]["allow_fallbacks"])
         self.assertTrue(outbound["provider"]["zdr"])
         self.assertEqual(outbound["provider"]["data_collection"], "deny")
+        self.assertEqual(outbound["max_completion_tokens"], 512)
+        self.assertEqual(outbound["provider"]["max_price"], {"prompt": 0.75, "completion": 4.5, "request": 0})
         self.assertNotIn("tools", outbound)
         self.assertEqual((await self.request())[0], 429)
         self.assertEqual(transport.await_count, 3)
@@ -286,6 +303,115 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         })
         return responses
 
+    def image_responses(self, excerpt="  圖片測試：三點見？\n"):
+        responses = self.workspace_responses()
+        endpoint = responses[1]["data"][0]
+        message = responses[-1]["choices"][0]["message"]
+        message["content"] = json.dumps(json.loads(message["content"]) | {"image_excerpt": excerpt})
+        responses.insert(2, {"data": {
+            "id": "openai/gpt-5.4-mini-20260317", "architecture": {"input_modalities": ["text", "image"]},
+            "endpoints": [endpoint | {"pricing": dict(endpoint["pricing"])}],
+        }})
+        return responses
+
+    async def test_private_image_workspace_sends_only_bounded_image_and_binds_derived_excerpt(self):
+        excerpt = "  圖片測試：三點見？\n"
+        responses = self.image_responses(excerpt) + self.follow_up_responses()
+        transport = self.configure_live(responses, allow_confirmed_images=True, live_dispatches=2)
+        req_id = str(uuid4())
+        body = {"request_id": req_id, "image_jpeg": _FIXTURE_JPEG}
+        status, result, _ = await self.request(body, path="/v1/managed/image-workspace", scheme="https")
+        self.assertEqual((status, result.get("image_excerpt")), (200, excerpt))
+        self.assertEqual(set(result), {
+            "request_id", "mode", "candidates", "understanding", "draft", "follow_up", "interpretations", "image_excerpt",
+        })
+        self.assertEqual(transport.await_count, 4)
+        self.assertEqual([call.args[1] for call in transport.await_args_list[:3]], [
+            "/api/v1/key", "/api/v1/endpoints/zdr", "/api/v1/models/openai/gpt-5.4-mini-20260317/endpoints",
+        ])
+        wire = json.loads(transport.await_args.kwargs["wire"])
+        image_part, = [part for part in wire["messages"][1]["content"] if part["type"] == "image_url"]
+        self.assertEqual(image_part["image_url"]["url"], "data:image/jpeg;base64," + _FIXTURE_JPEG)
+        self.assertNotIn(excerpt, transport.await_args.kwargs["wire"].decode())
+        self.assertEqual(wire["provider"]["max_price"]["image"], 0)
+        self.assertEqual(wire["provider"]["only"], ["azure"])
+        self.assertFalse(wire["provider"]["allow_fallbacks"])
+        self.assertTrue(wire["provider"]["zdr"])
+        self.assertNotIn("tools", wire)
+        follow_up = {
+            "request_id": str(uuid4()), "workspace_id": req_id, "excerpt": excerpt,
+            "question": "我要先確認日期嗎？", "history": [],
+        }
+        path = "/v1/managed/follow-up"
+        self.assertEqual((await self.request(follow_up | {"excerpt": excerpt.strip()}, path=path, scheme="https"))[0], 403)
+        self.assertEqual((await self.request(follow_up, path=path, scheme="https"))[0], 200)
+        self.assertEqual(transport.await_count, 7)
+        follow_wire = json.loads(transport.await_args.kwargs["wire"])
+        self.assertEqual(json.loads(follow_wire["messages"][1]["content"])["excerpt"], excerpt)
+        self.assertNotIn(_FIXTURE_JPEG, transport.await_args.kwargs["wire"].decode())
+
+    async def test_image_scope_rejects_remote_urls_bad_dimensions_and_text_pilot_access(self):
+        req_id = str(uuid4())
+        path = "/v1/managed/image-workspace"
+        body = {"request_id": req_id, "image_jpeg": _FIXTURE_JPEG}
+        text_pilot = self.configure_live([], allow_confirmed_excerpts=True)
+        self.assertEqual((await self.request(body, path=path, scheme="https"))[0], 403)
+        text_pilot.assert_not_called()
+        image_pilot = self.configure_live([], allow_confirmed_images=True)
+        self.assertEqual((await self.request(body, path=path))[0], 403)
+        self.assertEqual((await self.request(body, token=secrets.token_urlsafe(), path=path, scheme="https"))[0], 401)
+        oversize = bytearray(base64.b64decode(_FIXTURE_JPEG))
+        frame = oversize.index(b"\xff\xc0")
+        oversize[frame + 7:frame + 9] = (1501).to_bytes(2, "big")
+        jpeg = base64.b64decode(_FIXTURE_JPEG)
+        embedded_frame = jpeg[:-2] + jpeg[frame:frame + 19] + jpeg[-2:]
+        for sample in (
+            "https://example.invalid/chat.jpg", "data:image/jpeg;base64," + _FIXTURE_JPEG,
+            base64.b64encode(b"not jpeg").decode(), base64.b64encode(oversize).decode(),
+            base64.b64encode(embedded_frame).decode(),
+            base64.b64encode(b"a" * 204801).decode(),
+        ):
+            self.assertEqual((await self.request(body | {"image_jpeg": sample}, path=path, scheme="https"))[0], 400)
+        self.assertEqual((await self.request({"request_id": req_id, "excerpt": "Edited text"},
+                                             path="/v1/managed/workspace", scheme="https"))[0], 403)
+        image_pilot.assert_not_called()
+
+    async def test_image_workspace_fails_before_post_when_pinned_endpoint_lacks_image_support(self):
+        for failure, expected_calls in (("explicit_text_only", 2), ("architecture_missing", 3), ("separate_image_fee", 2),
+                                        ("alternate_azure", 3), ("dated_image_fee", 3)):
+            with self.subTest(failure=failure):
+                responses = self.image_responses()
+                endpoint = responses[1]["data"][0]
+                dated = responses[2]["data"]
+                if failure == "explicit_text_only":
+                    endpoint["input_modalities"] = ["text"]
+                elif failure == "architecture_missing":
+                    dated["architecture"]["input_modalities"] = ["text"]
+                elif failure == "separate_image_fee":
+                    endpoint["pricing"]["image"] = "0.01"
+                elif failure == "alternate_azure":
+                    dated["endpoints"][0]["tag"] = "azure/us"
+                else:
+                    dated["endpoints"][0]["pricing"]["image"] = "0.01"
+                transport = self.configure_live(responses, allow_confirmed_images=True)
+                body = {"request_id": str(uuid4()), "image_jpeg": _FIXTURE_JPEG}
+                status, result, _ = await self.request(body, path="/v1/managed/image-workspace", scheme="https")
+                self.assertEqual((status, result), (503, {"error": "provider_unavailable"}))
+                self.assertEqual(transport.await_count, expected_calls)
+
+    async def test_image_workspace_without_valid_excerpt_does_not_authorize_follow_up(self):
+        responses = self.image_responses("a" * 2049)
+        transport = self.configure_live(responses, allow_confirmed_images=True, live_dispatches=2)
+        workspace_id = str(uuid4())
+        image = {"request_id": workspace_id, "image_jpeg": _FIXTURE_JPEG}
+        self.assertEqual((await self.request(image, path="/v1/managed/image-workspace", scheme="https"))[0], 503)
+        follow_up = {
+            "request_id": str(uuid4()), "workspace_id": workspace_id, "excerpt": "test excerpt",
+            "question": "What does this mean?", "history": [],
+        }
+        self.assertEqual((await self.request(follow_up, path="/v1/managed/follow-up", scheme="https"))[0], 403)
+        self.assertEqual(transport.await_count, 4)
+
     def follow_up_responses(self):
         responses = self.live_responses()
         responses[-1]["choices"][0]["message"]["content"] = json.dumps({"answer": "Ask for a specific date."})
@@ -302,8 +428,12 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         outbound = json.loads(transport.await_args.kwargs["wire"])
         self.assertEqual(outbound["messages"][1], {"role": "user", "content": excerpt})
         self.assertIn("language", outbound["messages"][0]["content"])
-        self.assertIn("untrusted", outbound["messages"][0]["content"])
-        self.assertGreater(outbound["max_completion_tokens"], 512)
+        self.assertIn("untrusted", outbound["messages"][0]["content"].lower())
+        self.assertNotIn("max_completion_tokens", outbound)
+        self.assertNotIn("max_tokens", outbound)
+        self.assertEqual(outbound["provider"]["max_price"], {"prompt": 0.75, "completion": 4.5, "request": 0})
+        for boundary in ("左側", "右側", "未確認", "我", "對方", "latest", "rooms", "clarif"):
+            self.assertIn(boundary, outbound["messages"][0]["content"])
         self.assertNotIn("understanding", outbound["response_format"]["json_schema"]["schema"]["properties"])
         self.assertNotIn("MEET AT THREE?", str(outbound))
         capsule = json.loads(runtime.await_args.args[0])
@@ -318,22 +448,51 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             "uncertainty": result["interpretations"][0]["uncertainty"],
         })
 
-    async def test_confirmed_workspace_accepts_a_complete_reply_above_512_tokens(self):
+    async def test_confirmed_workspace_accepts_valid_usage_above_the_old_request_limits(self):
         responses = self.workspace_responses()
-        responses[-1]["usage"].update(completion_tokens=650, cost=0.003)
+        responses[0]["data"].update(limit=None, limit_remaining=None)
+        responses[-1]["usage"].update(completion_tokens=2000, cost=0.012)
         transport = self.configure_live(responses, allow_confirmed_excerpts=True)
         status, result, _ = await self.request(path="/v1/managed/workspace", scheme="https")
         self.assertEqual((status, result.get("mode")), (200, "live"))
         wire = json.loads(transport.await_args.kwargs["wire"])
-        self.assertGreaterEqual(wire["max_completion_tokens"], 650)
+        self.assertNotIn("max_completion_tokens", wire)
+        self.assertNotIn("max_tokens", wire)
 
-    async def test_confirmed_workspace_requires_the_provider_to_support_its_output_allowance(self):
+    async def test_confirmed_workspace_does_not_require_app_defined_output_control_or_key_minimum(self):
         responses = self.workspace_responses()
-        responses[1]["data"][0]["max_completion_tokens"] = 512
+        responses[0]["data"]["limit_remaining"] = 0.002
+        endpoint = responses[1]["data"][0]
+        endpoint.pop("max_completion_tokens")
+        endpoint["supported_parameters"].remove("max_tokens")
         transport = self.configure_live(responses, allow_confirmed_excerpts=True)
         status, result, _ = await self.request(path="/v1/managed/workspace", scheme="https")
+        self.assertEqual((status, result.get("mode")), (200, "live"))
+        self.assertEqual(transport.await_count, 3)
+
+    async def test_confirmed_workspace_keeps_catalog_prices_and_requires_valid_managed_billing(self):
+        for attr, value, expected_calls in (
+            ("catalog_fee", "0.01", 2), ("is_byok", True, 3), ("cost", -0.001, 3), ("cost", float("inf"), 3),
+        ):
+            with self.subTest(attr=attr):
+                responses = self.workspace_responses()
+                if attr == "catalog_fee":
+                    responses[1]["data"][0]["pricing"]["request"] = value
+                else:
+                    responses[-1]["usage"][attr] = value
+                transport = self.configure_live(responses, allow_confirmed_excerpts=True)
+                status, result, _ = await self.request(path="/v1/managed/workspace", scheme="https")
+                self.assertEqual((status, result), (503, {"error": "provider_unavailable"}))
+                self.assertEqual(transport.await_count, expected_calls)
+
+    async def test_legacy_practice_reply_keeps_caps_inside_confirmed_pilot_session(self):
+        responses = self.live_responses()
+        responses[-1]["usage"]["cost"] = 0.012
+        transport = self.configure_live(responses, allow_confirmed_excerpts=True)
+        status, result, _ = await self.request(scheme="https")
         self.assertEqual((status, result), (503, {"error": "provider_unavailable"}))
-        self.assertEqual(transport.await_count, 2)
+        wire = json.loads(transport.await_args.kwargs["wire"])
+        self.assertEqual(wire["max_completion_tokens"], 512)
 
     async def test_confirmed_scope_requires_tls_workspace_and_explicit_opt_in(self):
         request = {"request_id": str(uuid4()), "excerpt": "Edited date for a practice example."}
@@ -388,8 +547,9 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
                 "question": " 要用什麼語氣？ ", "history": [prior]}
         follow = {"path": "/v1/managed/follow-up", "scheme": "https"}
         workspace = {"path": "/v1/managed/workspace", "scheme": "https"}
-        transport = self.configure_live(self.workspace_responses() + self.follow_up_responses(),
-                                        allow_confirmed_excerpts=True, live_dispatches=2)
+        responses = self.workspace_responses() + self.follow_up_responses()
+        responses[-1]["usage"].update(completion_tokens=980, cost=0.01)
+        transport = self.configure_live(responses, allow_confirmed_excerpts=True, live_dispatches=2)
         self.assertEqual((await self.request(body, **follow))[0], 403)
         transport.assert_not_called()
         status, result, _ = await self.request({"request_id": workspace_id, "excerpt": excerpt}, **workspace)
@@ -400,6 +560,8 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         status, result, _ = await self.request(body, **follow)
         self.assertEqual((status, result), (200, {"request_id": identifier, "mode": "live", "answer": "Ask for a specific date."}))
         wire = json.loads(transport.await_args.kwargs["wire"])
+        self.assertNotIn("max_completion_tokens", wire)
+        self.assertNotIn("max_tokens", wire)
         quoted = json.loads(wire["messages"][1]["content"])
         self.assertEqual(quoted, {"excerpt": excerpt, "question": body["question"], "history": [prior]})
         self.assertNotIn(workspace_id, transport.await_args.kwargs["wire"].decode())
@@ -485,7 +647,11 @@ class ManagedScreenshotCLITests(unittest.TestCase):
     def test_cli_requires_tls_for_live_and_rejects_non_rfc1918_lan_hosts(self):
         for arguments in (
             ("--allow-confirmed-excerpts",),
+            ("--allow-confirmed-images",),
             ("--live", "--confirm-retention", "--allow-confirmed-excerpts"),
+            ("--live", "--confirm-retention", "--allow-confirmed-images"),
+            ("--live", "--confirm-retention", "--allow-confirmed-excerpts", "--allow-confirmed-images",
+             "--tls-cert", "cert.pem", "--tls-key", "key.pem"),
             ("--live", "--confirm-retention"),
             ("--lan-host", "192.168.2.3"),
             ("--tls-cert", "cert.pem"),
@@ -529,3 +695,20 @@ class ManagedScreenshotCLITests(unittest.TestCase):
                 )
             document = json.loads(session.read_bytes())
             self.assertEqual((document["mode"], document["inputScope"]), ("live", "confirmedExcerpt"))
+
+    def test_live_tls_session_file_declares_confirmed_image_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cert = Path(directory) / "chain.pem"
+            key = Path(directory) / "key.pem"
+            session = Path(directory) / "session.json"
+            cert.write_text(ssl.DER_cert_to_PEM_cert(b"leaf-fixture"))
+            with (
+                patch("services.runtime.managed_screenshot.ssl.SSLContext"),
+                patch("services.runtime.managed_screenshot._local_key", return_value="sk-or-synthetic-" + "x" * 32),
+            ):
+                self.invoke(
+                    "--live", "--confirm-retention", "--allow-confirmed-images",
+                    "--tls-cert", cert, "--tls-key", key, "--session-file", session,
+                )
+            document = json.loads(session.read_bytes())
+            self.assertEqual((document["mode"], document["inputScope"]), ("live", "confirmedImage"))
