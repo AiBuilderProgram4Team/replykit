@@ -14,8 +14,13 @@ Feature: Safe keyboard interaction
     When the user applies a suggestion
     Then direct insertion is denied
     And explicit copy fallback is offered with a warning
+  Scenario: Copy a fresh reply from within the keyboard
+    Given the user confirmed a fresh manual conversation excerpt and the keyboard can write to the local pasteboard
+    When the user selects a numbered reply and explicitly taps copy
+    Then the selected text is copied locally until its expiry
+    And the host draft is unchanged until the user pastes
   Scenario: Compare a reply in the keyboard and copy it from the app
-    Given the user confirmed a fresh manual conversation excerpt
+    Given the user confirmed a fresh manual conversation excerpt and keyboard pasteboard access is unavailable
     When the user selects a numbered reply in the keyboard
     Then the keyboard identifies the excerpt and the selected reply
     And the keyboard guides the user to select the same reply in the app and copy it explicitly
