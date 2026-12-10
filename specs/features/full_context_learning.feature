@@ -48,6 +48,13 @@ Feature: Verified context, learning, decision routing, and skills
     Then the existing session cannot provide or accept context
     And clock recovery cannot restore the ended session
 
+  @FR-FULL-014
+  Scenario: A manual append leaves the session review controls reachable
+    Given the user is entering a segment in the active session
+    When the user successfully adds the segment
+    Then the keyboard dismisses
+    And the user can reach the saved messages and review controls
+
   @FR-FULL-015
   Scenario: Retrieval is scoped and cites stored evidence
     Given same-name contacts with different consent and evidence

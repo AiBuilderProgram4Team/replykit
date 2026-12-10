@@ -613,6 +613,44 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
     }
 
+    func testSessionAppendDismissesReplyKitKeyboardAndOpensOutcomeReview() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        _ = activateReplyKitKeyboard(in: host)
+        XCTAssertTrue(host.buttons["Reply"].waitForExistence(timeout: 5))
+
+        app.activate()
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        app.buttons["startScopedSession"].tap()
+
+        let input = app.descendants(matching: .any)["sessionInput"].firstMatch
+        input.tap()
+        let keyboardReply = app.buttons["Reply"]
+        XCTAssertTrue(keyboardReply.waitForExistence(timeout: 5))
+        app.buttons["q"].tap()
+        XCTAssertEqual(input.value as? String, "q")
+        app.buttons["addSessionSegment"].tap()
+
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
+        XCTAssertTrue(keyboardReply.waitForNonExistence(timeout: 3),
+                      "A successful manual append should dismiss the active ReplyKit keyboard")
+
+        let review = app.buttons["reviewSessionOutcome"]
+        scrollTo(review, in: app, upwards: true)
+        review.tap()
+        XCTAssertTrue(app.textFields["outcomeGoal"].waitForExistence(timeout: 5))
+    }
+
     func testSessionCorrectionSavesExplicitSenderAndExactQuote() {
         let app = XCUIApplication()
         app.launch()

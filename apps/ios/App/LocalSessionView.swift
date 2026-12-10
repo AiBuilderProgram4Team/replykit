@@ -76,6 +76,7 @@ struct LocalSessionView: View {
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @AppStorage("localMemoryConversation") private var conversationID = ""
     @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isEnteringSegment: Bool
     @State private var session: CaptureSession?
     @State private var input = ""
     @State private var overlap: Overlap = .separate
@@ -119,6 +120,7 @@ struct LocalSessionView: View {
                         LabeledContent("對話代碼", value: sessionScope.conversationID.uuidString)
                     }
                     TextField("貼上對話，每行一則訊息", text: $input, axis: .vertical)
+                        .focused($isEnteringSegment)
                         .accessibilityIdentifier("sessionInput")
                     if !current.segments.isEmpty {
                         Picker("和上一段的重疊方式", selection: $overlap) {
@@ -455,6 +457,7 @@ struct LocalSessionView: View {
             session = active
             _ = refresh(at: now)
             input = ""
+            isEnteringSegment = false
             overlap = .separate
             overlapCount = 1
             status = ""
