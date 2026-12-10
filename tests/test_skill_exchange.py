@@ -136,6 +136,91 @@ class SkillExchangeTests(unittest.TestCase):
         self.assertEqual(self.exchange.current("synthetic-rules", scope=self.scope), base)
         self.assertEqual(self.exchange.current("synthetic-reply", scope=self.scope), dependent)
 
+    def test_installation_review_orders_exact_dependency_pins_and_contains_only_metadata(self):
+        foundations, foundation_permit = self.stage(self.make_package("z-foundations"))
+        reply, reply_permit = self.stage(
+            self.make_package("a-reply", dependencies=[foundations.package.pin]),
+            known_dependencies={"z-foundations": foundations.package},
+        )
+        permits = (reply_permit, foundation_permit)
+
+        review = self.exchange.review_installation(permits, scope=self.scope)
+
+        self.assertEqual(tuple(entry.pin for entry in review.entries), (foundations.package.pin, reply.package.pin))
+        self.assertEqual(review.entries[1].dependencies, (foundations.package.pin,))
+        self.assertEqual(review.entries[1].permissions, self.permissions)
+        self.assertEqual(review.entries[1].capabilities, {"reply"})
+        self.assertEqual(review.entries[1].context_requirements, {"selected_context"})
+        self.assertEqual(review.entries[1].license, "MIT")
+        self.assertEqual(review.entries[1].source, reply.package.source)
+        self.assertFalse(hasattr(review.entries[1], "documents"))
+        self.assertEqual(review, self.exchange.review_installation(tuple(reversed(permits)), scope=self.scope))
+        self.exchange.validate_installation_review(review, permits, scope=self.scope)
+        self.assertEqual(self.exchange.current("a-reply", scope=self.scope), reply)
+
+    def test_installation_review_rejects_stale_or_inexact_scope_and_authority(self):
+        folder = self.make_package()
+        original, original_permit = self.stage(folder)
+        reply, reply_permit = self.stage(self.make_package(version="2.0.0"))
+        _, other_permit = self.stage(self.make_package("synthetic-unrelated"))
+        permits = (reply_permit, other_permit)
+        review = self.exchange.review_installation(permits, scope=self.scope)
+
+        for invalid in (
+            (original_permit, other_permit),
+            (reply_permit, reply_permit),
+            (reply_permit,),
+            (replace(reply_permit, scope=self.other_scope), other_permit),
+            (replace(reply_permit, permission_ceiling=frozenset()), other_permit),
+            (replace(reply_permit, permission_ceiling=["selected_context"]), other_permit),
+            (replace(reply_permit, pin=replace(reply_permit.pin, name=[])), other_permit),
+        ):
+            with self.assertRaises(SkillExchangeRejected):
+                self.exchange.review_installation(invalid, scope=self.scope)
+            with self.assertRaises(SkillExchangeRejected):
+                self.exchange.validate_installation_review(review, invalid, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.validate_installation_review(review, permits, scope=self.other_scope)
+
+        self.assertEqual(self.exchange.current(reply.package.pin.name, scope=self.scope), reply)
+        self.assertNotEqual(original.package.pin, reply.package.pin)
+
+    def test_installation_review_cannot_be_tampered_with_replayed_or_reopened(self):
+        folder = self.make_package()
+        _, permit = self.stage(folder)
+        review = self.exchange.review_installation((permit,), scope=self.scope)
+        entry, = review.entries
+        altered = replace(review, entries=(replace(entry, source_revision="b" * 40),))
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.validate_installation_review(altered, (permit,), scope=self.scope)
+
+        checkpoint = self.root.resolve() / "installation-review.json"
+        digest = write_checkpoint(checkpoint, self.exchange, scope=self.scope)
+        reopened = reopen_checkpoint(checkpoint, expected_digest=digest, scope=self.scope, grants={
+            permit.pin: LocalRevisionGrant(permit, folder)
+        })
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.validate_installation_review(review, (permit,), scope=self.scope)
+
+        self.exchange.deselect(permit.pin, scope=self.scope)
+        self.exchange.restore(permit)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.validate_installation_review(review, (permit,), scope=self.scope)
+        fresh = self.exchange.review_installation((permit,), scope=self.scope)
+        self.assertEqual(fresh.entries, review.entries)
+        self.exchange.validate_installation_review(fresh, (permit,), scope=self.scope)
+
+    def test_installation_review_rejects_builtin_task_or_identity_shadowing(self):
+        for name in ("reply", "reply-strategy", "understand", "review", "firewall"):
+            with self.subTest(name=name):
+                quarantine = SkillQuarantine(self.scope)
+                folder = self.make_package(name)
+                permit = self.permit(folder)
+                staged = quarantine.stage_local(folder, permit)
+                with self.assertRaisesRegex(SkillExchangeRejected, "built-in"):
+                    quarantine.review_installation((permit,), scope=self.scope)
+                self.assertEqual(quarantine.current(name, scope=self.scope), staged)
+
     def test_deselection_preserves_dependency_edges_and_reopens_unselected_history(self):
         original_path = self.make_package("synthetic-rules")
         original, original_permit = self.stage(original_path)

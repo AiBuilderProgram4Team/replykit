@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
+from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -14,6 +15,7 @@ from zipfile import ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 import yaml
 
+from services.runtime.builtin_skills import _BUILT_INS
 from services.runtime.skill_git_source import GitImportPermit, GitSkillSourceRejected, read_git_skill
 from services.runtime.skill_package import (
     _FILE_LIMIT, _KNOWN_FILES, _REQUIRED,
@@ -26,6 +28,7 @@ class SkillExchangeRejected(ValueError):
 
 
 _ARCHIVE_LIMIT = len(_KNOWN_FILES) * (_FILE_LIMIT + 512)
+_RESERVED_SKILL_NAMES = frozenset(_BUILT_INS) | frozenset(name for name, _ in _BUILT_INS.values())
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,8 @@ class SkillRevisionEvidence:
     source_revision: str
     license: str = field(repr=False)
     permissions: frozenset[str]
+    capabilities: frozenset[str]
+    context_requirements: frozenset[str]
     dependencies: tuple[SkillPackagePin, ...]
     git_commit: str | None
 
@@ -81,6 +86,13 @@ class SkillUpdateReview:
     current: SkillRevisionEvidence
     proposed: SkillRevisionEvidence
     changed_files: tuple[SkillFileChange, ...]
+
+
+@dataclass(frozen=True)
+class SkillInstallationReview:
+    scope: UUID
+    selection_revision: UUID
+    entries: tuple[SkillRevisionEvidence, ...]
 
 
 @dataclass(frozen=True)
@@ -175,7 +187,7 @@ def _verify_archive(
 def _revision_evidence(package: VerifiedSkillPackage, git_commit: str | None) -> SkillRevisionEvidence:
     return SkillRevisionEvidence(
         package.pin, package.source, package.source_revision, package.license, package.permissions,
-        package.dependencies, git_commit,
+        package.capabilities, package.context_requirements, package.dependencies, git_commit,
     )
 
 
@@ -201,11 +213,12 @@ class SkillQuarantine:
         self._scope = scope
         self._history: dict[tuple[str, str], StagedSkill] = {}
         self._selected: dict[str, StagedSkill] = {}
+        self._selection_revision = uuid4()
         self._pending_share: _PendingShare | None = None
         self._lock = RLock()
 
     def _require_scope(self, scope: UUID) -> None:
-        if scope != self._scope:
+        if type(scope) is not UUID or scope != self._scope:
             raise SkillExchangeRejected("skill exchange scope mismatch")
 
     def current(self, name: str, *, scope: UUID) -> StagedSkill | None:
@@ -226,8 +239,7 @@ class SkillQuarantine:
             remaining = self._selected.copy()
             del remaining[expected.name]
             _check_selected(remaining)
-            self._selected = remaining
-            self._pending_share = None
+            self._replace_selection(remaining)
 
     def _has_history(self, name: str) -> bool:
         return any(pin_name == name for pin_name, _version in self._history)
@@ -244,6 +256,54 @@ class SkillQuarantine:
 
     def _selected_packages(self) -> dict[str, VerifiedSkillPackage]:
         return {name: skill.package for name, skill in self._selected.items()}
+
+    def review_installation(
+        self, permits: tuple[ImportPermit, ...], *, scope: UUID
+    ) -> SkillInstallationReview:
+        self._require_scope(scope)
+        with self._lock:
+            if type(permits) is not tuple or len(permits) != len(self._selected):
+                raise SkillExchangeRejected("installation review requires one permit per selected skill")
+            approved: set[str] = set()
+            for permit in permits:
+                if (type(permit) is not ImportPermit or type(permit.pin) is not SkillPackagePin
+                        or any(type(value) is not str for value in (
+                            permit.pin.name, permit.pin.version, permit.pin.digest,
+                        ))
+                        or type(permit.permission_ceiling) is not frozenset
+                        or any(type(permission) is not str for permission in permit.permission_ceiling)):
+                    raise SkillExchangeRejected("invalid installation review permit")
+                revision = self._authorized_revision(permit)
+                name = revision.package.pin.name
+                if name in approved or self._selected.get(name) != revision:
+                    raise SkillExchangeRejected("installation review requires exact selected pins")
+                if name in _RESERVED_SKILL_NAMES:
+                    raise SkillExchangeRejected("installation review cannot shadow a built-in skill")
+                approved.add(name)
+            _check_selected(self._selected)
+            dependencies = {
+                name: tuple(sorted(pin.name for pin in self._selected[name].package.dependencies))
+                for name in sorted(approved)
+            }
+            try:
+                order = tuple(TopologicalSorter(dependencies).static_order())
+            except CycleError:
+                raise SkillExchangeRejected("selected skill dependency cycle") from None
+            entries = tuple(
+                _revision_evidence(self._selected[name].package, self._selected[name].git_commit)
+                for name in order
+            )
+            return SkillInstallationReview(scope, self._selection_revision, entries)
+
+    def validate_installation_review(
+        self, review: SkillInstallationReview, permits: tuple[ImportPermit, ...], *, scope: UUID,
+    ) -> None:
+        self._require_scope(scope)
+        with self._lock:
+            if (type(review) is not SkillInstallationReview or review.scope != scope
+                    or review.selection_revision != self._selection_revision
+                    or review != self.review_installation(permits, scope=scope)):
+                raise SkillExchangeRejected("installation review is no longer valid")
 
     def _checkpoint(self, scope: UUID) -> tuple[tuple[StagedSkill, ...], tuple[SkillPackagePin, ...]]:
         self._require_scope(scope)
@@ -272,9 +332,13 @@ class SkillQuarantine:
         active = {**self._selected, pin.name: revision}
         _check_selected(active)
         self._history[identity] = revision
-        self._selected = active
-        self._pending_share = None
+        self._replace_selection(active)
         return revision
+
+    def _replace_selection(self, revisions: dict[str, StagedSkill]) -> None:
+        self._selected = revisions
+        self._selection_revision = uuid4()
+        self._pending_share = None
 
     def stage_local(self, directory: Path, permit: ImportPermit) -> StagedSkill:
         return self._stage(permit, partial(_verify_directory, directory, permit))
