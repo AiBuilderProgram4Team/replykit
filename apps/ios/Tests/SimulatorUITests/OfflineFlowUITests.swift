@@ -68,10 +68,10 @@ final class OfflineFlowUITests: XCTestCase {
         scrollTo(copy, in: app, upwards: true)
         XCTAssertFalse(copy.isEnabled)
         scrollTo(draft, in: app, upwards: false)
-        draft.tap()
+        tapVisible(draft, in: app)
         scrollTo(copy, in: app, upwards: true)
         XCTAssertTrue(copy.isEnabled)
-        copy.tap()
+        tapVisible(copy, in: app)
         let copied = app.staticTexts["modelReplyCopied"]
         scrollTo(copied, in: app, upwards: true)
         XCTAssertTrue(copied.exists)
@@ -84,7 +84,7 @@ final class OfflineFlowUITests: XCTestCase {
         app.activate()
         let revoke = app.buttons["revokeModelContext"]
         scrollTo(revoke, in: app, upwards: false)
-        revoke.tap()
+        tapVisible(revoke, in: app)
         let revoked = app.staticTexts["modelReplyStatus"]
         scrollTo(revoked, in: app, upwards: true)
         XCTAssertEqual(revoked.label, "已撤銷這段對話。")
@@ -1050,8 +1050,8 @@ final class OfflineFlowUITests: XCTestCase {
 
         app.activate()
         let revoke = app.buttons["revokeContext"]
-        app.swipeDown()
-        scrollTo(revoke, in: app, upwards: false)
+        scrollTo(shortcut, in: app, upwards: false)
+        scrollTo(revoke, in: app, upwards: true)
         tapVisible(revoke, in: app)
         XCTAssertEqual(app.staticTexts["contextStatus"].label, "已撤銷這段對話。")
 
@@ -1071,15 +1071,24 @@ final class OfflineFlowUITests: XCTestCase {
     }
 
     private func activateReplyKitKeyboard(in host: XCUIApplication) -> XCUIElement {
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        settings.terminate()
-        settings.launch()
-        for label in ["General", "Keyboard"] {
-            let row = settings.staticTexts[label].firstMatch
-            scrollTo(row, in: settings, upwards: true)
-            row.tap()
+        addTeardownBlock { @MainActor in
+            let settings = self.installedKeyboards()
+            let installed = settings.staticTexts["ReplyKit"].firstMatch
+            if installed.exists {
+                installed.swipeLeft()
+                let delete = settings.buttons["Delete"].firstMatch
+                XCTAssertTrue(delete.waitForExistence(timeout: 5))
+                delete.tap()
+                XCTAssertTrue(installed.waitForNonExistence(timeout: 5))
+            }
+            host.activate()
+            let composer = host.textFields["syntheticComposer"]
+            XCTAssertTrue(composer.waitForExistence(timeout: 5))
+            composer.tap()
+            XCTAssertTrue(host.keys["q"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(host.buttons["Reply"].exists)
         }
-        settings.buttons["KEYBOARDS"].firstMatch.tap()
+        let settings = installedKeyboards()
         let installed = settings.staticTexts["ReplyKit"].firstMatch
         if !installed.exists {
             settings.descendants(matching: .any)
@@ -1102,6 +1111,19 @@ final class OfflineFlowUITests: XCTestCase {
             host.descendants(matching: .any)["ReplyKit"].firstMatch.tap()
         }
         return composer
+    }
+
+    private func installedKeyboards() -> XCUIApplication {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.terminate()
+        settings.launch()
+        for label in ["General", "Keyboard"] {
+            let row = settings.staticTexts[label].firstMatch
+            scrollTo(row, in: settings, upwards: true)
+            row.tap()
+        }
+        settings.buttons["KEYBOARDS"].firstMatch.tap()
+        return settings
     }
 
     private func paste(in host: XCUIApplication, composer: XCUIElement) {
@@ -1149,9 +1171,11 @@ final class OfflineFlowUITests: XCTestCase {
 
     private func tapVisible(_ element: XCUIElement, in app: XCUIApplication) {
         let window = app.frame
+        let navigationBar = app.navigationBars.firstMatch
         let tabBar = app.tabBars.firstMatch
+        let top = navigationBar.exists ? max(window.minY, navigationBar.frame.maxY) : window.minY
         let bottom = tabBar.exists ? min(window.maxY, tabBar.frame.minY) : window.maxY
-        let viewport = CGRect(x: window.minX, y: window.minY, width: window.width, height: bottom - window.minY)
+        let viewport = CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
         for _ in 0..<3 {
             let visible = element.frame.intersection(viewport)
             if visible.height >= 24 {

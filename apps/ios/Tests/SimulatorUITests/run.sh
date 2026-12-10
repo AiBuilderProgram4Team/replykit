@@ -29,13 +29,17 @@ codesign --sign - "$host_app"
 xcrun simctl install "$simulator" "$host_app"
 
 result="$run_dir/OfflineFlow.xcresult"
+test_status=0
 xcodebuild -quiet -project "$ios_dir/CommunicationSpike.xcodeproj" -scheme CommunicationSpikeSimulator \
     -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO \
-    -collect-test-diagnostics never -derivedDataPath "$run_dir/Build" -resultBundlePath "$result" test
+    -collect-test-diagnostics never -derivedDataPath "$run_dir/Build" -resultBundlePath "$result" test || test_status=$?
 xcrun xcresulttool get test-results summary --path "$result" --compact | python3 -c '
 import json, sys
 summary = json.load(sys.stdin)
 passed, failed, skipped = (summary[key] for key in ("passedTests", "failedTests", "skippedTests"))
 print("Simulator UI tests:", passed, "passed,", failed, "failed,", skipped, "skipped")
+for failure in summary.get("testFailures", []):
+    print(failure["testIdentifierString"], failure["failureText"], sep="\n  ")
 sys.exit(passed < 2 or failed != 0 or skipped != 0)
 '
+exit "$test_status"
