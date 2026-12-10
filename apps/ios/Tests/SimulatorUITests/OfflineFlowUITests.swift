@@ -754,6 +754,63 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
     }
 
+    func testSessionCustomRectangleDisclosesBoundsAndExcludesOutsideText() {
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-import-fixture"]
+        host.launch()
+
+        let app = XCUIApplication()
+        app.launch()
+        let session = app.buttons["localSession"].firstMatch
+        scrollTo(session, in: app, upwards: true)
+        session.tap()
+        app.buttons["startLocalSession"].tap()
+
+        let region = app.descendants(matching: .any)["sessionImageRegion"].firstMatch
+        scrollTo(region, in: app, upwards: false)
+        region.tap()
+        app.buttons["自訂矩形"].firstMatch.tap()
+
+        for (edge, adjustment, taps) in [
+            ("Left", "Increment", 1), ("Top", "Increment", 1),
+            ("Right", "Decrement", 1), ("Bottom", "Decrement", 32)
+        ] {
+            let control = app.buttons["sessionImageCrop" + edge + "-" + adjustment]
+            scrollTo(control, in: app, upwards: true)
+            for _ in 0..<taps { control.tap() }
+        }
+
+        scrollTo(app.buttons["chooseSessionImage"], in: app, upwards: true)
+        chooseSyntheticSessionImage(in: app)
+        let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["sessionImageCoverage"].label,
+                       "辨識範圍為截圖從左 1% 至 99%、從上 1% 至 68%。其餘範圍未掃描。")
+        let recognizedLines = app.staticTexts.matching(
+            NSPredicate(format: "label IN %@", ["已確認文字", "文字未確認", "辨識可能有誤"])
+        )
+        XCTAssertEqual(recognizedLines.count, 1)
+        let inside = app.staticTexts["SYNTHETIC FILE TEST"]
+        let outside = app.staticTexts["SYNTHETIC HIDDEN BOTTOM"]
+        XCTAssertTrue(inside.exists)
+        XCTAssertFalse(outside.exists)
+        XCTAssertFalse(app.staticTexts["sessionSegment0"].exists)
+
+        let append = app.buttons["appendSessionImage"]
+        XCTAssertFalse(append.isEnabled)
+        let confirmation = app.descendants(matching: .any)["confirmSessionImageConversation"].firstMatch
+        let nativeSwitch = confirmation.switches.firstMatch
+        let switchControl = nativeSwitch.exists ? nativeSwitch : confirmation
+        switchControl.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: append)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 2), .completed)
+        append.tap()
+
+        XCTAssertTrue(app.staticTexts["sessionSegment0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(inside.exists)
+        XCTAssertFalse(outside.exists)
+    }
+
     private func chooseSyntheticSessionImage(in app: XCUIApplication) {
         let choose = app.buttons["chooseSessionImage"]
         scrollTo(choose, in: app, upwards: false)
