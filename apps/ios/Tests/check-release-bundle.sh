@@ -42,6 +42,7 @@ xcodebuild -quiet -project "$ios/CommunicationSpike.xcodeproj" -scheme Communica
 
 python3 - "$build/Build/Products/$product/CommunicationSpike.app" "$platform" "$policy" <<'PY'
 import plistlib
+import subprocess
 import sys
 from pathlib import Path
 
@@ -54,8 +55,10 @@ def require(condition, reason):
 app = Path(sys.argv[1])
 platform, policy = sys.argv[2:]
 keyboard = app / "PlugIns/SpikeKeyboard.appex"
+screenshot = app / "PlugIns/ReplyKitScreenshot.appex"
 app_info = plistlib.loads((app / "Info.plist").read_bytes())
 keyboard_info = plistlib.loads((keyboard / "Info.plist").read_bytes())
+screenshot_info = plistlib.loads((screenshot / "Info.plist").read_bytes())
 manifest = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
 manifest.setdefault("NSPrivacyTrackingDomains", [])
 require(app_info["CFBundleSupportedPlatforms"] == [platform], "Release target platform did not match")
@@ -80,16 +83,29 @@ require(manifest == {
 }, "Privacy manifest differs from the offline candidate's declarations")
 require(keyboard_info["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.keyboard-service", "Missing keyboard extension")
 require(keyboard_info["NSExtension"]["NSExtensionAttributes"]["RequestsOpenAccess"] is False, "Keyboard requested Full Access")
-for bundle, info in ((app, app_info), (keyboard, keyboard_info)):
+screenshot_extension = screenshot_info["NSExtension"]
+require(screenshot_extension["NSExtensionPointIdentifier"] == "com.apple.ui-services", "Missing screenshot action")
+require(screenshot_extension["NSExtensionAttributes"]["NSExtensionActivationRule"] == {
+    "NSExtensionActivationSupportsImageWithMaxCount": 1,
+}, "Screenshot action should accept one selected image")
+require(screenshot_info["MinimumOSVersion"] == app_info["MinimumOSVersion"], "Screenshot action changed iOS support")
+for bundle, info in ((app, app_info), (keyboard, keyboard_info), (screenshot, screenshot_info)):
     binary = (bundle / info["CFBundleExecutable"]).read_bytes()
     for marker in (b"/demo/reply", b"COMM_MODEL_DEMO_TOKEN", b"Generate practice replies"):
         require(marker not in binary, f"Debug model demo found in {bundle.name}")
     require(b"127.0.0.1:8765/healthz" not in binary, f"Debug gateway probe found in {bundle.name}")
     require(b"--synthetic-openrouter-reply-flow" not in binary, f"Synthetic OpenRouter reply found in {bundle.name}")
-    if bundle == keyboard:
+    if bundle != app:
         require(b"https://openrouter.ai" not in binary and b"kSecClassGenericPassword" not in binary,
-                "Keyboard includes model network or credential access")
-print(f"Release {platform} packaging passed: app icon, privacy manifest, and embedded offline keyboard.")
+                f"{bundle.name} includes cloud model or credential access")
+    if bundle == screenshot:
+        require(b"URLSession" not in binary and b"containerURLForSecurityApplicationGroupIdentifier" not in binary,
+                "Screenshot action includes network or App Group storage access")
+        loads = subprocess.check_output(("otool", "-l", bundle / info["CFBundleExecutable"]), text=True)
+        require(any("LC_LOAD_WEAK_DYLIB" in section and "/FoundationModels.framework/" in section
+                    for section in loads.split("Load command ")),
+                "Screenshot action must weak-link its optional on-device model")
+print(f"Release {platform} packaging passed: app icon, privacy manifest, embedded keyboard and screenshot action.")
 if policy:
     print("Privacy policy URL reached the containing app bundle.")
 PY

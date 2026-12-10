@@ -1,0 +1,145 @@
+import Foundation
+
+struct ScreenshotDiscussion {
+    static let maxQuestions = 4
+    static let maxQuestionBytes = 600
+    static let maxDraftBytes = 1500
+
+    struct Response: Equatable {
+        let answer: String
+        let replyDraft: String?
+
+        fileprivate var isValid: Bool {
+            !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && answer.utf8.count <= 3_000
+                && (replyDraft.map {
+                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && $0.utf8.count <= ScreenshotDiscussion.maxDraftBytes
+                } ?? true)
+        }
+    }
+
+    struct Turn: Identifiable, Equatable {
+        let id: UUID
+        let question: String
+        let response: Response
+    }
+
+    struct Question: Equatable {
+        fileprivate let id: UUID
+        let text: String
+        let excerpt: String
+        let history: [Turn]
+    }
+
+    struct ClipboardReply {
+        let text: String
+        let expiresAt: Date
+    }
+
+    struct ReplyCandidate: Identifiable, Equatable {
+        fileprivate let reply: OfflineReply
+        fileprivate let revision: UUID
+        var id: String { reply.strategy }
+        var text: String { reply.text }
+        var strategy: String { reply.strategy }
+        var tradeoff: String { reply.tradeoff }
+    }
+
+    private struct Session {
+        let excerpt: ManualSnapshot
+        var turns: [Turn] = []
+        var pending: Question?
+    }
+
+    private var session: Session?
+    var turns: [Turn] { session?.turns ?? [] }
+
+    @discardableResult
+    mutating func confirm(_ text: String, capturedAt: Date, at now: Date) -> Bool {
+        clear()
+        let excerpt = ManualSnapshot(text: text.trimmingCharacters(in: .whitespacesAndNewlines), createdAt: capturedAt)
+        guard excerpt.containsValidText, excerpt.isCurrent(at: now) else { return false }
+        session = Session(excerpt: excerpt)
+        return true
+    }
+
+    mutating func clear() {
+        session = nil
+    }
+
+    func confirmedText(at now: Date) -> String? {
+        currentExcerpt(at: now)?.text
+    }
+
+    func replies(at now: Date) -> [ReplyCandidate] {
+        guard let revision = currentExcerpt(at: now)?.revision,
+              case let .reply(primary, alternate) = offline(.reply, at: now) else { return [] }
+        return [ReplyCandidate(reply: primary, revision: revision), ReplyCandidate(reply: alternate, revision: revision)]
+    }
+
+    func understanding(at now: Date) -> OfflineSuggestion.Answer? {
+        offline(.understand, at: now)
+    }
+
+    func review(_ draft: String, at now: Date) -> OfflineToneReview? {
+        guard let excerpt = currentExcerpt(at: now), draft.utf8.count <= Self.maxDraftBytes else { return nil }
+        let snapshot = ManualSnapshot(text: draft, createdAt: excerpt.createdAt)
+        return OfflineToneReview(snapshot: snapshot, at: now)
+    }
+
+    mutating func beginQuestion(_ text: String, at now: Date) -> Question? {
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let excerpt = currentExcerpt(at: now), session?.pending == nil, turns.count < Self.maxQuestions,
+              !prompt.isEmpty, prompt.utf8.count <= Self.maxQuestionBytes else { return nil }
+        let question = Question(id: UUID(), text: prompt, excerpt: excerpt.text, history: turns)
+        session?.pending = question
+        return question
+    }
+
+    @discardableResult
+    mutating func accept(_ response: Response, for question: Question, at now: Date) -> Bool {
+        guard session?.pending?.id == question.id else { return false }
+        cancelQuestion(question)
+        guard currentExcerpt(at: now) != nil, response.isValid else { return false }
+        session?.turns.append(Turn(id: question.id, question: question.text, response: response))
+        return true
+    }
+
+    mutating func cancelQuestion(_ question: Question) {
+        guard session?.pending?.id == question.id else { return }
+        session?.pending = nil
+    }
+
+    func copyReply(_ reply: ReplyCandidate, at now: Date) -> ClipboardReply? {
+        guard currentExcerpt(at: now)?.revision == reply.revision else { return nil }
+        return clipboard(reply.text, at: now)
+    }
+
+    func copyDraft(for turn: Turn, at now: Date) -> ClipboardReply? {
+        guard let current = turns.first(where: { $0.id == turn.id }), let draft = current.response.replyDraft else {
+            return nil
+        }
+        return clipboard(draft, at: now)
+    }
+
+    private func currentExcerpt(at now: Date) -> ManualSnapshot? {
+        guard let excerpt = session?.excerpt, excerpt.isCurrent(at: now) else { return nil }
+        return excerpt
+    }
+
+    private func offline(_ action: AssistanceAction, at now: Date) -> OfflineSuggestion.Answer? {
+        guard let excerpt = currentExcerpt(at: now) else { return nil }
+        var assistance = OfflineAssistance()
+        assistance.request(
+            action, snapshot: excerpt, at: now, language: .traditionalChinese,
+            replyLanguage: .forReply(to: excerpt.text)
+        )
+        guard case let .result(suggestion) = assistance.state else { return nil }
+        return suggestion.answer
+    }
+
+    private func clipboard(_ text: String, at now: Date) -> ClipboardReply? {
+        guard let excerpt = currentExcerpt(at: now) else { return nil }
+        return ClipboardReply(text: text, expiresAt: min(excerpt.expiresAt, now.addingTimeInterval(120)))
+    }
+}
