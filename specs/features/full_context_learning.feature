@@ -26,6 +26,20 @@ Feature: Verified context, learning, decision routing, and skills
     And a later confirmation only permits this import while its session and revision are current
 
   @FR-FULL-014
+  Scenario: A confirmed screenshot overlap extends the last segment
+    Given the user imports a screenshot from the same room as the last segment
+    When the user confirms the room and identifies the displayed matching boundary lines as the same occurrences
+    Then the matched lines retain both source references in one segment
+    And unselected occurrences remain distinct in conversation order
+
+  @FR-FULL-014
+  Scenario: Mismatched screenshot boundaries leave the last segment unchanged
+    Given the active screenshot preview shows an overlap with different text or speaker evidence
+    When the user attempts to append that overlap
+    Then the last segment stays unchanged
+    And the user can revise the overlap or save the screenshot as a separate segment
+
+  @FR-FULL-014
   Scenario: An unchanged selected region can reuse the last local recognition
     Given one active Capture Session and a previously recognized screenshot region
     When a new image has the same selected pixels and full-frame geometry
