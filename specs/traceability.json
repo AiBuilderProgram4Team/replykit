@@ -229,7 +229,8 @@
   },
   "FR-FULL-037": {
     "unit": "U37",
-    "feature": "specs/features/full_production.feature"
+    "feature": "specs/features/full_production.feature",
+    "evidence": "evidence/U37.md"
   },
   "FR-FULL-038": {
     "unit": "U38",

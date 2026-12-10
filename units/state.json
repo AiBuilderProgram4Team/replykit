@@ -38,7 +38,7 @@
   "U34": {"state": "IN_PROGRESS", "reason": "Synthetic Docker fixture passed. Local model integration and state restoration still require validation."},
   "U35": {"state": "NOT_STARTED"},
   "U36": {"state": "NOT_STARTED"},
-  "U37": {"state": "NOT_STARTED"},
+  "U37": {"state": "IN_PROGRESS", "reason": "The Python lockfile SBOM is verified. Installed artefacts, native dependency coverage and the U32 service security gates remain open."},
   "U38": {"state": "NOT_STARTED"},
   "U39": {"state": "NOT_STARTED"},
   "U40": {"state": "NOT_STARTED"},
