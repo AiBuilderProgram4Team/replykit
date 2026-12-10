@@ -30,6 +30,16 @@ struct ScreenshotPanel: View {
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                if case .ready = model.phase, model.mode == .ask, ScreenshotOnDeviceModel.isAvailable,
+                   model.discussion.turns.count < ScreenshotDiscussion.maxQuestions {
+                    Divider()
+                    questionControls
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: 560)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(uiColor: .systemBackground))
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
@@ -252,22 +262,6 @@ struct ScreenshotPanel: View {
                         .disabled(model.isAsking || model.isStopping)
                         .accessibilityIdentifier("screenshotIncludeDraft")
                     editor("例如：對方在問什麼？", text: $model.question, id: "screenshotQuestion", height: 86)
-                    if model.isAsking {
-                        ProgressView("正在回答…")
-                        Button("停止回答", action: model.stopAsking).buttonStyle(.bordered)
-                    } else if model.isStopping {
-                        Text("正在停止前一次回答…")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        Button("詢問裝置端 AI") {
-                            isEditing = false
-                            model.ask()
-                        }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .disabled(!model.canAsk)
-                            .accessibilityIdentifier("screenshotAsk")
-                    }
                 } else {
                     Text("本次追問已結束。可重新分享截圖開始討論。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -276,6 +270,31 @@ struct ScreenshotPanel: View {
                 Text("這部裝置目前無法使用裝置端 AI。你仍可查看建議、理解對話或檢查草稿。")
                     .accessibilityIdentifier("screenshotAskUnavailable")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var questionControls: some View {
+        if model.isAsking {
+            HStack {
+                ProgressView("正在回答…")
+                Spacer()
+                Button("停止回答", action: model.stopAsking).buttonStyle(.bordered)
+            }
+        } else if model.isStopping {
+            Text("正在停止前一次回答…")
+                .font(.footnote).foregroundStyle(.secondary)
+        } else {
+            Button {
+                isEditing = false
+                model.ask()
+            } label: {
+                Text("詢問裝置端 AI").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!model.canAsk)
+            .accessibilityIdentifier("screenshotAsk")
         }
     }
 
