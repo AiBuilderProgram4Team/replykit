@@ -2,7 +2,7 @@
 
 ReplyKit includes a SwiftUI reply workspace, a UIKit keyboard extension, and encrypted per-conversation memory. It stages explicitly entered text for up to five minutes. The keyboard supports basic local input with Full Access off. To transfer staged text, copy it from the app and confirm the destination before pasting. [Manual import decision](../../docs/adr/ADR-002-manual-context-spike.md)
 
-Use **助理** to confirm an excerpt. The keyboard shows the chosen excerpt and its expiry. Pick a reply number, switch to **ReplyKit → 助理 → 選擇並複製回覆**, and pick the same number to copy. Return to the conversation and confirm the recipient before pasting. Full Access stays off.
+Use **助理** to confirm an excerpt. The keyboard shows the chosen excerpt and its expiry. Select a reply and tap **複製回覆**. Confirm the recipient and paste in the same chat app. If the keyboard cannot confirm the pasteboard write, use **ReplyKit → 助理 → 選擇並複製回覆** and pick the same number. The keyboard supports this flow with Full Access off in the verified Simulator configuration.
 
 The keyboard's **Agent** tab can check whether a confirmed sentence sounds too direct. Confirm just the sentence you want checked. The result includes advice, an observed reason, and a tradeoff. **設定 → 模型與連線** shows local, self-hosted and managed status. The Debug Simulator can explicitly check the local gateway at `127.0.0.1:8765` without running inference.
 
@@ -10,7 +10,7 @@ The keyboard's **Agent** tab can check whether a confirmed sentence sounds too d
 
 1. 到 **設定 → OpenRouter 自備金鑰** 儲存專用且已限額的金鑰。工作區要啟用 ZDR-only、關閉提示與回覆記錄及資料廣播，並使用 OpenRouter 提供的 Azure 路由。**檢查連線**只讀取金鑰與路由資料。
 2. 到 **助理** 確認要使用的片段，開啟 **AI 回覆**，核對要送出的文字後同意生成一次。ReplyKit 固定使用 GPT-5.4 Mini 的 Azure 路由。
-3. 在聊天 App 的 ReplyKit 鍵盤點 **回覆 → AI 回覆** 預覽。要使用某則候選時，切回主 App 的 **AI 回覆**，選同一個編號並複製，再回聊天 App 手動貼上。
+3. 在聊天 App 的 ReplyKit 鍵盤點 **回覆 → AI 回覆** 預覽。選好候選後，點 **複製回覆**，核對對象後手動貼上。若鍵盤無法確認寫入，在主 App 的 **AI 回覆** 選同一個編號複製。
 
 實際推論使用你的 OpenRouter 額度。iOS 鍵盤維持 Full Access 關閉。已知實測範圍見 [I03 證據](../../evidence/I03.md)。
 
@@ -73,7 +73,7 @@ Run `./dev verify ios` from the repository root. The OCR tests render synthetic 
 
 ## Offline actions and explicit copy
 
-Stage a synthetic phrase with a question mark in ReplyKit, then open **Synthetic Chat** and select the ReplyKit keyboard. **回覆**, **解析**, and **評估** show deterministic previews from that staged revision. **Agent** shows the keyboard guide. Use **返回鍵盤** for ordinary typing. Copy a selected reply from **回覆工作台** in the main app. The pasteboard item is local and expires with the staged revision. Check the recipient before pasting.
+Stage a synthetic phrase with a question mark in ReplyKit, then open **Synthetic Chat** and select the ReplyKit keyboard. **回覆**, **解析**, and **評估** show deterministic previews from that staged revision. **Agent** can check the tone of a confirmed excerpt. Use **返回鍵盤** for ordinary typing. Select a reply and tap **複製回覆**. The pasteboard item is local and expires with the staged revision. Check the recipient before pasting.
 
 **Cancel** or a change to the host draft or selection clears the keyboard preview. When the app revokes, replaces, or expires the staged snapshot, a pending suggestion cannot be copied, even if the text of the replacement matches. Close and reopen the keyboard to test the host lifecycle. The ordinary keys remain available without context or Full Access. The mock reads only explicitly staged input.
 
