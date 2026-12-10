@@ -44,6 +44,13 @@ struct LocalSessionView: View {
         }
     }
 
+    private enum ImageRegionChoice: String, CaseIterable {
+        case wholeImage = "整張"
+        case topHalf = "上半部"
+        case bottomHalf = "下半部"
+        case rectangle = "自訂矩形"
+    }
+
     private struct ImageTicket {
         let id = UUID()
         let sessionID: UUID
@@ -78,7 +85,11 @@ struct LocalSessionView: View {
     @State private var current: CaptureSession.View?
     @State private var sessionScope: PreferenceScope?
     @State private var outcomeReview: OutcomeReviewSource?
-    @State private var imageRegion: ContextParser.ImportRegion = .wholeImage
+    @State private var imageRegionChoice = ImageRegionChoice.wholeImage
+    @State private var cropLeft = 0
+    @State private var cropTop = 0
+    @State private var cropRight = 100
+    @State private var cropBottom = 100
     @State private var imageTicket: ImageTicket?
     @State private var imageRead: ImageRead?
     @State private var imagePreview: ImagePreview?
@@ -86,6 +97,17 @@ struct LocalSessionView: View {
     private var selectedScope: PreferenceScope? {
         guard let owner = UUID(uuidString: ownerID), let conversation = UUID(uuidString: conversationID) else { return nil }
         return PreferenceScope(ownerID: owner, conversationID: conversation)
+    }
+
+    private var imageRegion: ContextParser.ImportRegion? {
+        switch imageRegionChoice {
+        case .wholeImage: .wholeImage
+        case .topHalf: .topHalf
+        case .bottomHalf: .bottomHalf
+        case .rectangle:
+            ContextParser.ImportRectangle(left: cropLeft, top: cropTop, right: cropRight, bottom: cropBottom)
+                .map(ContextParser.ImportRegion.rectangle)
+        }
     }
 
     var body: some View {
@@ -109,16 +131,20 @@ struct LocalSessionView: View {
                     Button(overlap == .separate ? "新增對話段落" : "確認重疊並加入", action: append)
                         .accessibilityIdentifier("addSessionSegment")
                         .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Picker("截圖辨識範圍", selection: $imageRegion) {
-                        Text("整張").tag(ContextParser.ImportRegion.wholeImage)
-                        Text("上半部").tag(ContextParser.ImportRegion.topHalf)
-                        Text("下半部").tag(ContextParser.ImportRegion.bottomHalf)
+                    Picker("截圖辨識範圍", selection: $imageRegionChoice) {
+                        ForEach(ImageRegionChoice.allCases, id: \.self) { choice in
+                            Text(choice.rawValue).tag(choice)
+                        }
                     }
                     .accessibilityIdentifier("sessionImageRegion")
                     .disabled(imageRead != nil)
+                    if imageRegionChoice == .rectangle {
+                        importRectangleControls
+                            .disabled(imageRead != nil)
+                    }
                     Button("選擇對話截圖", action: chooseImage)
                         .accessibilityIdentifier("chooseSessionImage")
-                        .disabled(imageRead != nil)
+                        .disabled(imageRead != nil || imageRegion == nil)
                     if imageRead != nil { ProgressView("正在這部裝置辨識文字") }
                     Button("結束並清除對話內容", role: .destructive, action: stop)
                         .accessibilityIdentifier("stopLocalSession")
@@ -249,9 +275,25 @@ struct LocalSessionView: View {
         }
     }
 
+    private var importRectangleControls: some View {
+        Group {
+            Text("從左上角計算百分比，辨識只會使用選定範圍內的像素。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Stepper("左界 \(cropLeft)%", value: $cropLeft, in: 0...(cropRight - 1))
+                .accessibilityIdentifier("sessionImageCropLeft")
+            Stepper("上界 \(cropTop)%", value: $cropTop, in: 0...(cropBottom - 1))
+                .accessibilityIdentifier("sessionImageCropTop")
+            Stepper("右界 \(cropRight)%", value: $cropRight, in: (cropLeft + 1)...100)
+                .accessibilityIdentifier("sessionImageCropRight")
+            Stepper("下界 \(cropBottom)%", value: $cropBottom, in: (cropTop + 1)...100)
+                .accessibilityIdentifier("sessionImageCropBottom")
+        }
+    }
+
     private func chooseImage() {
         guard imageTicket == nil, sessionScope == nil || sessionScope == selectedScope,
-              refresh(at: Date()), let session
+              refresh(at: Date()), let session, let imageRegion
         else { return }
         imageTicket = ImageTicket(sessionID: session.id, version: session.version, region: imageRegion)
         status = ""
@@ -320,7 +362,11 @@ struct LocalSessionView: View {
             guard !Task.isCancelled, imageRead?.id == read.id,
                   matchingSession(read.ticket, at: Date()) != nil
             else { return }
-            status = "無法辨識這張截圖。請選擇 12 MB 以內的 PNG、JPEG 或 HEIC 圖片。"
+            if let parserError = error as? ContextParserError, case .emptyRegion = parserError {
+                status = "自訂範圍太窄，請調大辨識範圍。"
+            } else {
+                status = "無法辨識這張截圖。請選擇 12 MB 以內的 PNG、JPEG 或 HEIC 圖片。"
+            }
         }
     }
 
@@ -443,7 +489,11 @@ struct LocalSessionView: View {
 
     private func stop() {
         clearImageImport()
-        imageRegion = .wholeImage
+        imageRegionChoice = .wholeImage
+        cropLeft = 0
+        cropTop = 0
+        cropRight = 100
+        cropBottom = 100
         session = nil
         sessionScope = nil
         outcomeReview = nil
@@ -489,6 +539,8 @@ struct LocalSessionView: View {
             case .wholeImage: "辨識範圍為整張截圖。"
             case .topHalf: "辨識範圍為截圖上半部。下半部未掃描。"
             case .bottomHalf: "辨識範圍為截圖下半部。上半部未掃描。"
+            case .rectangle(let area):
+                "辨識範圍為截圖從左 \(area.left)% 至 \(area.right)%、從上 \(area.top)% 至 \(area.bottom)%。其餘範圍未掃描。"
             }
         }
 

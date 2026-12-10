@@ -12,6 +12,7 @@ enum SpeakerLayout {
 
 enum ContextParserError: Error {
     case invalidFrame
+    case emptyRegion
     case recognitionFailed
     case invalidObservation
     case invalidCorrection
@@ -78,6 +79,32 @@ enum ContextParser {
         case wholeImage
         case topHalf
         case bottomHalf
+        case rectangle(ImportRectangle)
+    }
+
+    struct ImportRectangle: Hashable, Sendable {
+        let left: Int
+        let top: Int
+        let right: Int
+        let bottom: Int
+
+        init?(left: Int, top: Int, right: Int, bottom: Int) {
+            guard left >= 0, left < right, right <= 100,
+                  top >= 0, top < bottom, bottom <= 100 else { return nil }
+            self.left = left
+            self.top = top
+            self.right = right
+            self.bottom = bottom
+        }
+
+        fileprivate func pixelBounds(width: Int, height: Int) throws -> CGRect {
+            let minX = (width * left + 99) / 100
+            let minY = (height * top + 99) / 100
+            let maxX = width * right / 100
+            let maxY = height * bottom / 100
+            guard minX < maxX, minY < maxY else { throw ContextParserError.emptyRegion }
+            return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        }
     }
 
     struct ImportedFrame {
@@ -127,6 +154,7 @@ enum ContextParser {
         case .wholeImage: bounds
         case .topHalf: halves.slice
         case .bottomHalf: halves.remainder
+        case .rectangle(let selection): try selection.pixelBounds(width: image.width, height: image.height)
         }
         let cropped = try croppedImage(image, to: crop)
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue

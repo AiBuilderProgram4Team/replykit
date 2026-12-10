@@ -203,6 +203,45 @@ final class ContextParserTests: XCTestCase {
         XCTAssertEqual(bottomLine.speaker, .unknown)
     }
 
+    func testCustomImportRectangleKeepsOnlyTheSelectedBilingualScreenshotRegion() throws {
+        let image = try SyntheticFrame.render(lines: [
+            .init("左上合成文字", speaker: .other, y: 730),
+            .init("Upper right", speaker: .me, y: 730),
+            .init("Lower left", speaker: .other, y: 240),
+        ], typeface: "PingFangTC-Regular", size: 58, dark: true)
+        let bytes = try SyntheticFrame.png(image)
+        let area = try XCTUnwrap(ContextParser.ImportRectangle(left: 0, top: 15, right: 48, bottom: 55))
+        let frame = try ContextParser.prepareImportedImage(bytes, region: .rectangle(area))
+        XCTAssertEqual(frame.identity.region, CGRect(x: 0, y: 150, width: 480, height: 400))
+        let result = try ContextParser.scanImportedImage(bytes, region: .rectangle(area), frameID: frameID)
+        XCTAssertEqual(result.messages.map(\.text), ["左上合成文字"])
+        let line = try XCTUnwrap(result.messages.first)
+        XCTAssertEqual(line.speaker, .unknown)
+        XCTAssertGreaterThanOrEqual(line.bounds.minX, 0)
+        XCTAssertLessThanOrEqual(line.bounds.maxX, 0.48)
+        XCTAssertGreaterThanOrEqual(line.bounds.minY, 0.45)
+        XCTAssertLessThanOrEqual(line.bounds.maxY, 0.85)
+    }
+
+    func testCustomImportRectangleRoundsInwardAndRejectsEmptyPixelRanges() throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 101, height: 103, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(gray: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 101, height: 103))
+        let bytes = try SyntheticFrame.png(XCTUnwrap(context.makeImage()))
+        let area = try XCTUnwrap(ContextParser.ImportRectangle(left: 12, top: 17, right: 58, bottom: 62))
+        let frame = try ContextParser.prepareImportedImage(bytes, region: .rectangle(area))
+        XCTAssertEqual(frame.identity.region, CGRect(x: 13, y: 18, width: 45, height: 45))
+        let subPixel = try XCTUnwrap(ContextParser.ImportRectangle(left: 1, top: 0, right: 2, bottom: 100))
+        XCTAssertThrowsError(try ContextParser.prepareImportedImage(bytes, region: .rectangle(subPixel)))
+        XCTAssertNil(ContextParser.ImportRectangle(left: -1, top: 0, right: 100, bottom: 100))
+        XCTAssertNil(ContextParser.ImportRectangle(left: 80, top: 0, right: 10, bottom: 100))
+        XCTAssertNil(ContextParser.ImportRectangle(left: 0, top: 50, right: 100, bottom: 50))
+        XCTAssertNil(ContextParser.ImportRectangle(left: 0, top: 0, right: 100, bottom: 101))
+    }
+
     private func line(_ text: String, x: CGFloat, y: CGFloat, confidence: Float = 0.98) -> RecognizedLine {
         RecognizedLine(text: text, bounds: CGRect(x: x, y: y, width: 0.16, height: 0.06), confidence: confidence)
     }

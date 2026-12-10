@@ -303,6 +303,44 @@ final class CaptureSessionTests: XCTestCase {
         XCTAssertNotEqual(top.messages.first?.id, topAgain.messages.first?.id)
     }
 
+    func testCustomCropCacheStaysWithinExactChosenRegion() throws {
+        var session = try makeSession()
+        let left = try XCTUnwrap(ContextParser.ImportRectangle(left: 0, top: 0, right: 49, bottom: 100))
+        let right = try XCTUnwrap(ContextParser.ImportRectangle(left: 51, top: 0, right: 100, bottom: 100))
+        let original = try SyntheticFrame.png(SyntheticFrame.render(lines: [
+            .init("Left message", speaker: .other, y: 730),
+            .init("Right before", speaker: .me, y: 730),
+        ]))
+        let outsideChanged = try SyntheticFrame.png(SyntheticFrame.render(lines: [
+            .init("Left message", speaker: .other, y: 730),
+            .init("Right after", speaker: .me, y: 730),
+        ]))
+        var runs = 0
+        let recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = { selected in
+            runs += 1
+            return try ContextParser.recognizeImportedImage(selected)
+        }
+        let initialID = UUID()
+        let repeatID = UUID()
+        let initial = try session.recognizeImportedFrame(
+            original, region: .rectangle(left), frameID: initialID, expectedVersion: 0, at: start, recognize: recognize
+        )
+        let repeated = try session.recognizeImportedFrame(
+            outsideChanged, region: .rectangle(left), frameID: repeatID, expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(initial.messages.map(\.text), ["Left message"])
+        XCTAssertEqual(repeated.messages.map(\.text), ["Left message"])
+        XCTAssertNotEqual(initial.messages.first?.id, repeated.messages.first?.id)
+        XCTAssertEqual(repeated.messages.first?.sourceRef, "\(repeatID.uuidString)#0")
+        XCTAssertEqual(runs, 1)
+
+        let newRegion = try session.recognizeImportedFrame(
+            outsideChanged, region: .rectangle(right), frameID: UUID(), expectedVersion: 0, at: start, recognize: recognize
+        )
+        XCTAssertEqual(newRegion.messages.map(\.text), ["Right after"])
+        XCTAssertEqual(runs, 2)
+    }
+
     func testImageOCRCacheReusesOnlyAnIdenticalSelectedRegion() throws {
         var session = try makeSession()
         let firstImage = try SyntheticFrame.render(lines: [
