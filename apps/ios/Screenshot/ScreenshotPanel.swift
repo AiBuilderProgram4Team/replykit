@@ -136,18 +136,22 @@ struct ScreenshotPanel: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             #if DEBUG
-            if let mode = model.reviewManagedMode {
-                if model.canUseManagedExcerpt {
-                    Text(mode == .live
-                         ? "確認後，ReplyKit 會把上方測試文字透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini，一次準備四個分頁。"
+            if let authorization = model.managedReviewAuthorization {
+                let canSend = authorization.inputScope.accepts(model.excerpt)
+                if canSend {
+                    Text(authorization.mode == .live
+                         ? "確認後，ReplyKit 會把上方文字透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini，一次準備四個分頁。"
                          : "確認後，ReplyKit 測試服務會用上方文字提供四個分頁的測試結果。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if authorization.inputScope == .confirmedExcerpt {
+                    Text("請保留要分享的文字，並將片段縮短至 2,048 UTF‑8 位元組以內。")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Text("這個代管測試工作階段只接受測試聊天的截圖。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                confirmExcerptButton("確認並使用這段對話") { model.confirmManagedWorkspace(mode: mode) }
-                    .disabled(!model.canUseManagedExcerpt)
+                confirmExcerptButton("確認並使用這段對話") { model.confirmManagedWorkspace(authorized: authorization) }
+                    .disabled(!canSend)
             } else {
                 confirmExcerptButton("使用這段對話", action: model.confirm)
             }
@@ -234,7 +238,8 @@ struct ScreenshotPanel: View {
     #if DEBUG
     @ViewBuilder
     private func managedContent(_ mode: ManagedScreenshotSession.Mode) -> some View {
-        if let workspace = model.managedWorkspace {
+        if let conversation = model.managedConversation {
+            let workspace = conversation.workspace
             VStack(alignment: .leading, spacing: 12) {
                 Text(mode == .live ? "GPT‑5.4 mini" : "ReplyKit 測試資料")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -242,21 +247,35 @@ struct ScreenshotPanel: View {
                 case .reply:
                     ForEach(Array(model.cloudReplies.enumerated()), id: \.element.id) { index, reply in
                         replyCard(strategy: reply.strategy, text: reply.text, tradeoff: reply.tradeoff,
-                                  copyID: index == 0 ? "screenshotCopyCloudPrimary" : "screenshotCopyCloudAlternate") {
+                                  possibleReaction: reply.possibleReaction,
+                                  copyID: index == 0 ? "screenshotCopyCloudPrimary" : "screenshotCopyCloudOption\(index + 1)") {
                             model.copyCloudReply(reply, write: copy)
                         }
                     }
                 case .understand:
-                    detail("對話含義", text: workspace.understanding.summary)
-                    detail("還不確定", text: workspace.understanding.uncertainty)
+                    if let interpretations = workspace.interpretations {
+                        ForEach(Array(interpretations.enumerated()), id: \.offset) { _, interpretation in
+                            VStack(alignment: .leading, spacing: 9) {
+                                Text(verbatim: interpretation.title).font(.headline)
+                                Text(verbatim: interpretation.reading)
+                                detail("文字線索", text: interpretation.basis)
+                                detail("還不確定", text: interpretation.uncertainty)
+                            }
+                            .padding(13)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                        }
+                    } else {
+                        detail("對話含義", text: workspace.understanding.summary)
+                        detail("還不確定", text: workspace.understanding.uncertainty)
+                    }
                 case .review:
                     replyCard(strategy: "可直接使用的草稿", text: workspace.draft.text, tradeoff: workspace.draft.note,
                               copyID: "screenshotCopyManagedDraft") {
                         model.copyManagedDraft(write: copy)
                     }
                 case .ask:
-                    detail("延伸問答", text: workspace.followUp.question)
-                    Text(verbatim: workspace.followUp.answer)
+                    managedChat(conversation)
                 }
             }
             .accessibilityIdentifier("screenshotManagedWorkspace")
@@ -269,6 +288,54 @@ struct ScreenshotPanel: View {
         } else {
             Text("這次沒有取得結果。可編輯並重新確認文字後再試。")
                 .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func managedChat(_ conversation: ManagedScreenshotConversation) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if conversation.turns.isEmpty {
+                detail("可以從這裡問起", text: conversation.workspace.followUp.question)
+                Text(verbatim: conversation.workspace.followUp.answer)
+                if conversation.supportsFollowUp {
+                    Button("用這個問題") { model.question = conversation.workspace.followUp.question }
+                        .buttonStyle(.bordered)
+                        .disabled(model.isCloudBusy)
+                }
+            }
+            ForEach(Array(conversation.turns.enumerated()), id: \.offset) { _, turn in
+                Text(verbatim: turn.question)
+                    .padding(12)
+                    .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                Text(verbatim: turn.answer)
+                    .padding(12)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if conversation.supportsFollowUp {
+                if model.isCloudBusy {
+                    HStack {
+                        ProgressView("AI 正在回答…")
+                        Spacer()
+                        Button("停止", action: model.stopCloudRequest).buttonStyle(.bordered)
+                    }
+                }
+                editor("問 AI 關於這段對話", text: $model.question, id: "screenshotManagedQuestion", height: 84)
+                    .disabled(model.isCloudBusy)
+                if !model.question.isEmpty && !model.isCloudBusy && !model.canAskManagedFollowUp {
+                    Text("請縮短問題或編輯已確認的片段後再試。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Text("送出時會附上已確認的片段、這個問題，以及可容納的上一輪問答。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("送出問題") {
+                    isEditing = false
+                    model.sendManagedFollowUp()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canAskManagedFollowUp)
+                .accessibilityIdentifier("screenshotManagedSendQuestion")
+            }
         }
     }
     #endif
@@ -364,11 +431,15 @@ struct ScreenshotPanel: View {
     }
     #endif
 
-    private func replyCard(strategy: String, text: String, tradeoff: String, copyID: String, action: @escaping () -> Void) -> some View {
+    private func replyCard(strategy: String, text: String, tradeoff: String, possibleReaction: String? = nil,
+                           copyID: String, action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: strategy).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
             Text(verbatim: text).font(.body.weight(.medium))
             Text(verbatim: tradeoff).font(.footnote).foregroundStyle(.secondary)
+            if let possibleReaction {
+                detail("對方可能的感受", text: possibleReaction)
+            }
             Button(action: action) {
                 Label("複製並返回", systemImage: "document.on.document")
                     .frame(minHeight: 38)

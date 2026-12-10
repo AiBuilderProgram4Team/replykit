@@ -16,6 +16,27 @@ Feature: Explicit model reply for a confirmed excerpt
     And the assistant labels the results as model-generated only when the Gateway returns a validated live result
     And a failure must surface without replacing it with a fixture response
 
+  Scenario: Send an edited excerpt in the private managed pilot
+    Given the device holds a live session that explicitly permits confirmed excerpts
+    When the user edits the recognized text and confirms the visible provider disclosure
+    Then one request contains exactly the final edited text
+    And the Gateway sends only that text to the pinned model and returns the four workspace sections
+    And a blank, oversized, unconfirmed or newly edited excerpt never reaches the provider
+
+  Scenario: Compare model-selected replies and interpretations in the private pilot
+    Given the user confirmed the excerpt and approved the indicated provider
+    When the managed workspace returns validated model output
+    Then the reply page shows each distinct strategy with a tradeoff and a possible reaction
+    And the understanding page shows each interpretation with evidence and uncertainty
+    And the user still chooses which draft to copy
+
+  Scenario: Ask a follow-up in the screenshot workspace
+    Given the private pilot has a current managed workspace for a confirmed excerpt
+    When the user enters a question and explicitly sends it
+    Then the request includes that exact excerpt, the question and at most one bounded prior exchange
+    And the AI answer appears in the same discussion
+    And changing or revoking the workspace prevents the old follow-up from being displayed
+
   Scenario: Choose OpenRouter in the iOS screenshot panel
     Given the user has separately set up a dedicated capped screenshot-assistant key
     And they confirmed an edited excerpt in the screenshot panel

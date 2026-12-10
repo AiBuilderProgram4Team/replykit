@@ -9,14 +9,60 @@ struct ManagedScreenshotSession: Sendable {
         case live
     }
 
+    enum InputScope: String, Decodable, Sendable {
+        case practice
+        case confirmedExcerpt
+
+        static let maxExcerptBytes = 2_048
+
+        func accepts(_ excerpt: String) -> Bool {
+            switch self {
+            case .practice:
+                return ManagedScreenshotSession.supportsPracticeExcerpt(excerpt)
+            case .confirmedExcerpt:
+                return ManagedScreenshotSession.acceptsText(excerpt, limit: Self.maxExcerptBytes)
+            }
+        }
+    }
+
+    struct Authorization: Equatable, Sendable {
+        let revision: UUID
+        let mode: Mode
+        let inputScope: InputScope
+    }
+
     struct Workspace: Decodable, Sendable {
         struct Understanding: Decodable, Sendable { let summary: String; let uncertainty: String }
         struct Draft: Decodable, Sendable { let text: String; let note: String }
         struct FollowUp: Decodable, Sendable { let question: String; let answer: String }
+        struct Candidate: Decodable, Sendable { let possibleReaction: String? }
+        struct Interpretation: Decodable, Sendable {
+            let title: String
+            let reading: String
+            let basis: String
+            let uncertainty: String
+        }
 
         let understanding: Understanding
         let draft: Draft
         let followUp: FollowUp
+        let candidates: [Candidate]
+        let interpretations: [Interpretation]?
+    }
+
+    struct Turn: Codable, Sendable {
+        let question: String
+        let answer: String
+    }
+
+    static let maxQuestionBytes = 480
+    private static let providerWireBytes = 4_096
+    private static let followUpProviderEnvelopeBytes = 1_014
+
+    private struct FollowUpContent: Encodable {
+        let excerpt: String
+        let question: String
+        let history: [Turn]
     }
 
     private struct Configuration: Decodable {
@@ -27,12 +73,14 @@ struct ManagedScreenshotSession: Sendable {
         let certificate: Data?
         let certificateAuthority: Data?
         let mode: Mode?
+        let inputScope: InputScope?
     }
 
     private let endpoint: URL
     private let token: String
-    let revision: UUID
-    let mode: Mode
+    let authorization: Authorization
+    var revision: UUID { authorization.revision }
+    var mode: Mode { authorization.mode }
     private let expiresAt: Date
     private let certificate: Data?
     private let certificateAuthority: Data?
@@ -40,11 +88,12 @@ struct ManagedScreenshotSession: Sendable {
 
     init?(origin: String, token: String, revision: UUID = UUID(), expiresAt: Date,
           certificate: Data? = nil, certificateAuthority: Data? = nil, mode: Mode = .fixture,
-          allowLoopback: Bool, now: Date) {
+          inputScope: InputScope = .practice, allowLoopback: Bool, now: Date) {
         guard let components = URLComponents(string: origin), let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
               ["", "/"].contains(components.percentEncodedPath),
               components.port.map({ (1...65_535).contains($0) }) ?? true,
+              inputScope == .practice || mode == .live,
               components.scheme == "https"
                   || (allowLoopback && mode == .fixture && components.scheme == "http" && host == "127.0.0.1"),
               token.range(of: #"\A[A-Za-z0-9_-]{32,256}\z"#, options: .regularExpression) != nil,
@@ -54,8 +103,7 @@ struct ManagedScreenshotSession: Sendable {
               let url = components.url else { return nil }
         endpoint = url.appending(path: "v1/managed/workspace")
         self.token = token
-        self.revision = revision
-        self.mode = mode
+        authorization = .init(revision: revision, mode: mode, inputScope: inputScope)
         self.expiresAt = expiresAt
         self.certificate = certificate
         self.certificateAuthority = certificateAuthority
@@ -81,29 +129,117 @@ struct ManagedScreenshotSession: Sendable {
         return Self(origin: fixture.origin, token: fixture.token, revision: fixture.revision,
                     expiresAt: fixture.expiresAt, certificate: fixture.certificate,
                     certificateAuthority: fixture.certificateAuthority, mode: fixture.mode ?? .fixture,
-                    allowLoopback: simulator, now: now)
+                    inputScope: fixture.inputScope ?? .practice, allowLoopback: simulator, now: now)
     }
 
-    static func supports(_ excerpt: String) -> Bool {
+    private static func supportsPracticeExcerpt(_ excerpt: String) -> Bool {
         guard excerpt.utf8.count <= 128 else { return false }
         let normalized = excerpt.replacingOccurrences(of: "？", with: "?")
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return normalized == "MEET AT THREE?" || normalized == "MEET AT THREE ?"
     }
 
+    static func acceptsText(_ text: String, limit: Int) -> Bool {
+        let scalars = text.unicodeScalars
+        return escapedLength(text) <= limit
+            && scalars.contains { !$0.properties.isWhitespace }
+            && scalars.allSatisfy { $0.properties.generalCategory != .control || [9, 10, 13].contains($0.value) }
+    }
+
+    private static func escapedLength(_ text: String) -> Int {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return (try? encoder.encode(text).count).map { $0 - 2 } ?? Int.max
+    }
+
+    static func acceptsFollowUp(excerpt: String, question: String) -> Bool {
+        InputScope.confirmedExcerpt.accepts(excerpt) && acceptsText(question, limit: maxQuestionBytes)
+            && fitsFollowUpProviderWire(excerpt: excerpt, question: question, history: [])
+    }
+
+    private static func fitsFollowUpProviderWire(excerpt: String, question: String, history: [Turn]) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let quoted = try? encoder.encode(FollowUpContent(excerpt: excerpt, question: question, history: history))
+        else { return false }
+        return escapedLength(String(decoding: quoted, as: UTF8.self)) <= providerWireBytes - followUpProviderEnvelopeBytes
+    }
+
     func request(id: UUID, excerpt: String, at now: Date) throws -> URLRequest {
-        guard Self.supports(excerpt), now < expiresAt else { throw Failure.invalidScope }
+        guard authorization.inputScope.accepts(excerpt), now < expiresAt else { throw Failure.invalidScope }
+        let body = try JSONEncoder().encode(["request_id": id.uuidString.lowercased(), "excerpt": excerpt])
+        return request(to: endpoint, body: body)
+    }
+
+    func followUpRequest(id: UUID, workspaceID: UUID, excerpt: String, question: String,
+                         previous: Turn?, at now: Date) throws -> URLRequest {
+        guard authorization.inputScope == .confirmedExcerpt, now < expiresAt,
+              Self.acceptsFollowUp(excerpt: excerpt, question: question)
+        else { throw Failure.invalidScope }
+        struct Body: Encodable {
+            let requestId: String
+            let workspaceId: String
+            let excerpt: String
+            let question: String
+            let history: [Turn]
+        }
+        let history = previous.map { turn in
+            Turn(question: Self.prefix(turn.question, limit: 280), answer: Self.prefix(turn.answer, limit: 480))
+        }.flatMap { turn -> Turn? in
+            guard Self.acceptsText(turn.question, limit: 280), Self.acceptsText(turn.answer, limit: 480),
+                  Self.fitsFollowUpProviderWire(excerpt: excerpt, question: question, history: [turn])
+            else { return nil }
+            return turn
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(Body(requestId: id.uuidString.lowercased(), workspaceId: workspaceID.uuidString.lowercased(),
+                                           excerpt: excerpt, question: question, history: history.map { [$0] } ?? []))
+        return request(to: endpoint.deletingLastPathComponent().appending(path: "follow-up"), body: body)
+    }
+
+    private static func prefix(_ text: String, limit: Int) -> String {
+        var end = text.startIndex
+        var bytes = 0
+        while end < text.endIndex {
+            let length = text[end].utf8.count
+            guard bytes + length <= limit else { break }
+            bytes += length
+            text.formIndex(after: &end)
+        }
+        return String(text[..<end])
+    }
+
+    private func request(to endpoint: URL, body: Data) -> URLRequest {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(["request_id": id.uuidString.lowercased(), "excerpt": excerpt])
+        request.httpBody = body
         return request
     }
 
     func workspace(id: UUID, excerpt: String, allowDispatch: @Sendable () async -> Bool)
         async throws -> (Workspace, [OfflineReply]) {
         let request = try request(id: id, excerpt: excerpt, at: Date())
+        let data = try await send(request, allowDispatch: allowDispatch)
+        return try Self.workspace(from: data, for: id, mode: mode, inputScope: authorization.inputScope)
+    }
+
+    func followUp(id: UUID, workspaceID: UUID, excerpt: String, question: String, previous: Turn?,
+                  allowDispatch: @Sendable () async -> Bool) async throws -> String {
+        let request = try followUpRequest(id: id, workspaceID: workspaceID, excerpt: excerpt, question: question,
+                                          previous: previous, at: Date())
+        let data = try await send(request, allowDispatch: allowDispatch)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: String],
+              Set(object.keys) == ["request_id", "mode", "answer"],
+              object["request_id"].flatMap(UUID.init(uuidString:)) == id, object["mode"] == Mode.live.rawValue,
+              let answer = object["answer"], answer.utf8.count <= 1_500,
+              !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.invalidResult }
+        return answer
+    }
+
+    private func send(_ request: URLRequest, allowDispatch: @Sendable () async -> Bool) async throws -> Data {
         guard await allowDispatch() else { throw Failure.invalidScope }
         try Task.checkCancellation()
         let data: Data
@@ -117,7 +253,7 @@ struct ManagedScreenshotSession: Sendable {
         }
         try Task.checkCancellation()
         guard Date() < expiresAt, await allowDispatch() else { throw Failure.invalidScope }
-        return try Self.workspace(from: data, for: id, mode: mode)
+        return data
     }
 
     private func load(_ request: URLRequest) async throws -> Data {
@@ -131,7 +267,7 @@ struct ManagedScreenshotSession: Sendable {
         let session = URLSession(configuration: configuration, delegate: ManagedScreenshotTransport(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
-        guard let response = response as? HTTPURLResponse, response.url == endpoint,
+        guard let response = response as? HTTPURLResponse, response.url == request.url,
               response.mimeType == "application/json", response.expectedContentLength <= Self.responseLimit
         else { throw Failure.unavailable }
         guard response.statusCode == 200 else { throw Failure.httpStatus(response.statusCode) }
@@ -143,20 +279,40 @@ struct ManagedScreenshotSession: Sendable {
         return data
     }
 
-    static func workspace(from data: Data, for id: UUID, mode: Mode = .fixture) throws -> (Workspace, [OfflineReply]) {
+    static func workspace(from data: Data, for id: UUID, mode: Mode = .fixture,
+                          inputScope: InputScope = .practice) throws -> (Workspace, [OfflineReply]) {
+        let flexible = inputScope == .confirmedExcerpt
+        var expected: Set<String> = ["request_id", "mode", "candidates", "understanding", "draft", "follow_up"]
+        var replyFields: Set<String> = ["strategy", "text", "tradeoff"]
+        if flexible {
+            expected.insert("interpretations")
+            replyFields.insert("possible_reaction")
+        }
         guard data.count <= responseLimit,
               let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(body.keys) == ["request_id", "mode", "candidates", "understanding", "draft", "follow_up"],
+              Set(body.keys) == expected,
               let identifier = body["request_id"] as? String, UUID(uuidString: identifier) == id,
-              body["mode"] as? String == mode.rawValue, let candidates = body["candidates"] as? [[String: String]],
-              candidates.count == 2 else { throw Failure.invalidResult }
+              body["mode"] as? String == mode.rawValue, let candidates = body["candidates"] as? [[String: String]]
+        else { throw Failure.invalidResult }
         let replies = try candidates.map { candidate in
-            guard Set(candidate.keys) == ["strategy", "text", "tradeoff"],
+            guard Set(candidate.keys) == replyFields,
                   let strategy = candidate["strategy"], let text = candidate["text"],
                   let tradeoff = candidate["tradeoff"] else { throw Failure.invalidResult }
             return OfflineReply(strategy: strategy, text: text, tradeoff: tradeoff)
         }
-        guard OfflineReply.isValidModelPair(replies) else { throw Failure.invalidResult }
+        guard OfflineReply.isValidModelChoices(replies, allowedCount: flexible ? 2...5 : 2...2)
+        else { throw Failure.invalidResult }
+        if flexible {
+            guard let interpretations = body["interpretations"] as? [[String: String]],
+                  (1...4).contains(interpretations.count),
+                  interpretations.allSatisfy({ item in
+                      Set(item.keys) == ["title", "reading", "basis", "uncertainty"]
+                          && item.values.allSatisfy { acceptsText($0, limit: 1_500) }
+                  }),
+                  candidates.allSatisfy({ candidate in
+                      candidate["possible_reaction"].map { acceptsText($0, limit: 600) } == true
+                  }) else { throw Failure.invalidResult }
+        }
         for (section, fields) in ["understanding": ["summary", "uncertainty"], "draft": ["text", "note"],
                                   "follow_up": ["question", "answer"]] {
             guard let values = body[section] as? [String: String], Set(values.keys) == Set(fields),

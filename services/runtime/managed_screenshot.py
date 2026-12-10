@@ -9,6 +9,7 @@ import ssl
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
+from hmac import compare_digest, digest
 from pathlib import Path
 from time import monotonic as _monotonic
 from uuid import UUID, uuid4
@@ -31,11 +32,18 @@ from services.runtime.gateway import (
 from services.runtime.harness import Authority, Budget, Failure, GENERATION_FIELDS, GenerationInput, Provider, _decode, execute
 from services.runtime.managed_screenshot_openrouter import (
     FIXTURE_EXCERPT,
+    MAX_CONFIRMED_EXCERPT_BYTES,
     MAX_COST_NANO_USD,
+    MAX_FOLLOW_UP_QUESTION_BYTES,
+    MAX_PRIOR_ANSWER_BYTES,
+    MAX_PRIOR_QUESTION_BYTES,
     MODEL,
+    ConfirmedModelInput,
     ManagedGeneration,
     Transport,
     create_live_generator,
+    prepare_confirmed_excerpt,
+    prepare_follow_up,
 )
 from services.runtime.model_demo import load_demo_exchange
 from services.runtime.openrouter_demo import _local_key, _request
@@ -46,6 +54,10 @@ _SESSION_LIFETIME = timedelta(minutes=15)
 _OWNER = "managed-screenshot-fixture"
 _LIMITS = AccountLimits(8, 30, 4, 0, 0)
 _BUDGET = Budget(max_request_bytes=4096, max_response_bytes=8192, timeout_seconds=5)
+_CONFIRMED_REQUEST_WIRE_BYTES = 6 * MAX_CONFIRMED_EXCERPT_BYTES + 128
+_FOLLOW_UP_REQUEST_WIRE_BYTES = _CONFIRMED_REQUEST_WIRE_BYTES + 6 * (
+    MAX_FOLLOW_UP_QUESTION_BYTES + MAX_PRIOR_QUESTION_BYTES + MAX_PRIOR_ANSWER_BYTES
+) + 192
 _LAN_SUBNETS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _FIXTURE_SECTIONS = {
     "understanding": {
@@ -63,18 +75,26 @@ _FIXTURE_SECTIONS = {
 }
 
 
-def _fixture_input(raw: bytes) -> tuple[UUID, str]:
+def _request_uuid(value: object) -> UUID:
+    if not isinstance(value, str):
+        raise ValueError
+    identifier = UUID(value)
+    if str(identifier) != value.lower() or identifier.version != 4:
+        raise ValueError
+    return identifier
+
+
+def _request_input(raw: bytes, *, follow_up: bool) -> tuple[UUID, str, dict]:
     request = _decode(raw)
-    if not isinstance(request, dict) or request.keys() != {"request_id", "excerpt"}:
+    fields = {"request_id", "excerpt"}
+    if follow_up:
+        fields.update(("workspace_id", "question", "history"))
+    if not isinstance(request, dict) or request.keys() != fields:
         raise ValueError
-    request_id, excerpt = request["request_id"], request["excerpt"]
-    if not isinstance(request_id, str) or not isinstance(excerpt, str):
+    excerpt = request["excerpt"]
+    if not isinstance(excerpt, str):
         raise ValueError
-    identifier = UUID(request_id)
-    if str(identifier) != request_id.lower() or identifier.version != 4:
-        raise ValueError
-    excerpt = " ".join(excerpt.replace("？", "?").split()).replace(" ?", "?")
-    return identifier, excerpt
+    return _request_uuid(request["request_id"]), excerpt, request
 
 
 def create_managed_screenshot_app(
@@ -82,6 +102,7 @@ def create_managed_screenshot_app(
     *,
     openrouter_key: str | None = None,
     confirm_retention: bool = False,
+    allow_confirmed_excerpts: bool = False,
     live_dispatches: int = 1,
     transport: Transport = _request,
     report_usage: bool = False,
@@ -93,11 +114,17 @@ def create_managed_screenshot_app(
     live = openrouter_key is not None
     if live and (confirm_retention is not True or type(live_dispatches) is not int or not 1 <= live_dispatches <= 4):
         raise ValueError("live managed screenshot requires authorized retention settings and a dispatch limit")
+    if type(allow_confirmed_excerpts) is not bool or (allow_confirmed_excerpts and not live):
+        raise ValueError("confirmed excerpts require the explicitly enabled live provider")
     token = bearer_token.encode("ascii")
     exchange = load_demo_exchange()
     fixture = exchange["request"]
     context = fixture["context"]
     fixed_message, = context["messages"]
+    owner = _OWNER
+    if allow_confirmed_excerpts:
+        owner = "managed-screenshot-private-pilot"
+        context = context | {"conversation_id": str(uuid4()), "session_id": str(uuid4())}
     fixture_result = json.dumps({field: exchange["result"][field] for field in GENERATION_FIELDS}).encode()
     expires_at = clock() + _SESSION_LIFETIME
     session_deadline = monotonic() + _SESSION_LIFETIME.total_seconds()
@@ -109,12 +136,15 @@ def create_managed_screenshot_app(
     def session_active() -> bool:
         return monotonic() < session_deadline and clock() < expires_at
 
-    async def generate_fixture(_prompt: GenerationInput, workspace: bool) -> ManagedGeneration:
+    async def generate_fixture(
+        _prompt: GenerationInput, workspace: bool, _confirmed: ConfirmedModelInput | None,
+    ) -> ManagedGeneration:
         return ManagedGeneration(fixture_result, _FIXTURE_SECTIONS if workspace else {})
 
     if live:
         generate = create_live_generator(
             openrouter_key, transport=transport, may_dispatch=session_active, report_usage=report_usage,
+            allow_confirmed_excerpts=allow_confirmed_excerpts,
         )
         provider_id, model_revision = "openrouter", MODEL
         limits = AccountLimits(8, 30, live_dispatches, live_dispatches * MAX_COST_NANO_USD, MAX_COST_NANO_USD)
@@ -126,7 +156,7 @@ def create_managed_screenshot_app(
         budget = _BUDGET
     mode = "live" if live else "fixture"
     authority = Authority(
-        _OWNER, binding, fixture["policy"]["consent_version"], expires_at,
+        owner, binding, fixture["policy"]["consent_version"], expires_at,
         frozenset({provider_id}), live, False,
     )
     policy = fixture["policy"] | {
@@ -140,13 +170,19 @@ def create_managed_screenshot_app(
     capacity = asyncio.Lock()
     usage = _AccountUsage(limits)
     dispatched_ids: set[UUID] = set()
+    workspace_digests: dict[UUID, bytes] = {}
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
-    async def managed(request: Request, *, workspace: bool) -> JSONResponse:
+    async def managed(request: Request, *, workspace: bool, follow_up: bool = False) -> JSONResponse:
         if not _authorized(request, token):
             return _error(401, "unauthorized")
         if authorized_scope() is None:
             return _error(403, "expired")
+        confirmed_scope = (workspace or follow_up) and allow_confirmed_excerpts
+        if follow_up and not confirmed_scope:
+            return _error(403, "policy_blocked")
+        if confirmed_scope and request.scope["scheme"] != "https":
+            return _error(403, "policy_blocked")
         if request.url.query:
             return _error(400, "invalid_request")
         if capacity.locked():
@@ -154,37 +190,60 @@ def create_managed_screenshot_app(
         if not usage.admit_attempt(monotonic()):
             return _error(429, "rate_limited")
 
-        sections: dict[str, dict[str, str]] = {}
+        generated: ManagedGeneration | None = None
+        confirmed: ConfirmedModelInput | None = None
 
         async def generate_for_request(prompt: GenerationInput) -> bytes:
-            nonlocal sections
-            generated = await generate(prompt, workspace)
-            sections = generated.sections
+            nonlocal generated
+            generated = await generate(prompt, workspace, confirmed)
             return generated.runtime
 
         async with capacity:
             try:
                 async with asyncio.timeout(budget.timeout_seconds) as deadline:
-                    raw = await _read_json_wire(request, 512)
+                    wire_limit = _CONFIRMED_REQUEST_WIRE_BYTES if confirmed_scope else 512
+                    if follow_up:
+                        wire_limit = _FOLLOW_UP_REQUEST_WIRE_BYTES
+                    raw = await _read_json_wire(request, wire_limit)
                     if isinstance(raw, Failure):
                         return _error(_HTTP_FAILURES[raw], raw.value)
                     try:
-                        identifier, excerpt = _fixture_input(raw)
+                        identifier, excerpt, body = _request_input(raw, follow_up=follow_up)
+                        if follow_up:
+                            workspace_id = _request_uuid(body["workspace_id"])
+                            confirmed = prepare_follow_up(excerpt, body["question"], body["history"])
+                        elif confirmed_scope:
+                            confirmed = prepare_confirmed_excerpt(excerpt)
                     except (RecursionError, ValueError):
                         return _error(400, "invalid_request")
-                    if excerpt != FIXTURE_EXCERPT:
-                        return _error(403, "policy_blocked")
+                    if confirmed is None:
+                        normalized_excerpt = " ".join(excerpt.replace("？", "?").split()).replace(" ?", "?")
+                        if normalized_excerpt != FIXTURE_EXCERPT:
+                            return _error(403, "policy_blocked")
                     if identifier in dispatched_ids:
                         return _error(409, "replayed_request")
+                    excerpt_digest = digest(token, excerpt.encode(), "sha256") if confirmed is not None else b""
+                    if follow_up and not compare_digest(workspace_digests.get(workspace_id, b""), excerpt_digest):
+                        return _error(403, "policy_blocked")
 
                     now = clock()
+                    message = fixed_message | {"text": FIXTURE_EXCERPT}
+                    intent = fixture["intent"]
+                    if confirmed is not None:
+                        message = {
+                            "id": "managed-confirmed-excerpt", "speaker": "unknown", "order": 0,
+                            "source_ref": "managed-confirmed-excerpt", "text": confirmed.text,
+                        }
+                        intent = "Help the user understand and respond to the confirmed excerpt."
                     capsule = fixture | {
                         "request_id": str(identifier),
                         "expires_at": (now + timedelta(seconds=30)).isoformat(),
+                        "intent": intent,
+                        "task": "understand" if follow_up else fixture["task"],
                         "policy": policy,
                         "context": context | {
                             "observed_at": now.isoformat(),
-                            "messages": [fixed_message | {"text": FIXTURE_EXCERPT}],
+                            "messages": [message],
                         },
                     }
 
@@ -200,7 +259,7 @@ def create_managed_screenshot_app(
                     result = await _run_until_disconnect(
                         request,
                         execute(
-                            json.dumps(capsule).encode(), owner_id=_OWNER, authorized_scope=authorized_scope,
+                            json.dumps(capsule, ensure_ascii=False).encode(), owner_id=owner, authorized_scope=authorized_scope,
                             provider=Provider(provider_id, model_revision, generate_for_request, is_cloud=live),
                             budget=replace(budget, timeout_seconds=remaining), clock=clock,
                             reserve_dispatch=reserve_dispatch,
@@ -217,16 +276,31 @@ def create_managed_screenshot_app(
                 return _error(_HTTP_FAILURES[result], result.value)
             if result is None:
                 return _error(400, "disconnected")
-            if result["status"] != "ok" or (workspace and not sections):
+            if result["status"] != "ok" or generated is None:
+                return _error(503, "provider_unavailable")
+            response = {"request_id": str(identifier), "mode": mode}
+            if follow_up:
+                if generated.answer is None:
+                    return _error(503, "provider_unavailable")
+                return JSONResponse(response | {"answer": generated.answer}, headers={"Cache-Control": "no-store"})
+            if workspace and not generated.sections:
                 return _error(503, "provider_unavailable")
             candidates = [
                 {key: item[key] for key in ("strategy", "text", "tradeoff")}
                 for item in result["candidates"]
             ]
-            return JSONResponse(
-                {"request_id": str(identifier), "mode": mode, "candidates": candidates} | sections,
+            if confirmed is not None:
+                if len(generated.reactions) != len(candidates):
+                    return _error(503, "provider_unavailable")
+                for candidate, reaction in zip(candidates, generated.reactions, strict=True):
+                    candidate["possible_reaction"] = reaction
+            completed = JSONResponse(
+                response | {"candidates": candidates} | generated.sections,
                 headers={"Cache-Control": "no-store"},
             )
+            if confirmed is not None:
+                workspace_digests[identifier] = excerpt_digest
+            return completed
 
     @app.post("/v1/managed/reply")
     async def reply(request: Request) -> JSONResponse:
@@ -235,6 +309,10 @@ def create_managed_screenshot_app(
     @app.post("/v1/managed/workspace")
     async def workspace(request: Request) -> JSONResponse:
         return await managed(request, workspace=True)
+
+    @app.post("/v1/managed/follow-up")
+    async def follow_up(request: Request) -> JSONResponse:
+        return await managed(request, workspace=False, follow_up=True)
 
     return app
 
@@ -255,11 +333,12 @@ def _certificate_pin(cert: Path) -> str:
 
 def _write_session(
     path: Path, *, origin: str, token: str, mode: str, certificate: str | None, expires_at: datetime,
-    authority: str | None = None,
+    authority: str | None = None, allow_confirmed_excerpts: bool = False,
 ) -> None:
     payload = {
         "origin": origin, "token": token, "mode": mode, "certificate": certificate, "certificateAuthority": authority,
         "revision": str(uuid4()), "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
+        "inputScope": "confirmedExcerpt" if allow_confirmed_excerpts else "practice",
     }
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -271,6 +350,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the local managed screenshot fixture.")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--confirm-retention", action="store_true")
+    parser.add_argument("--allow-confirmed-excerpts", action="store_true",
+                        help="enable confirmed excerpts for this private live HTTPS session")
     parser.add_argument("--live-dispatches", type=int, default=1)
     parser.add_argument("--lan-host", type=ipaddress.IPv4Address, help="bind to the specified RFC1918 IPv4 address")
     parser.add_argument("--tls-cert", type=Path, help="PEM certificate or chain with the server leaf first")
@@ -289,6 +370,8 @@ def main() -> None:
         parser.error("--lan-host must be an RFC1918 IPv4 address")
     if (args.lan_host is not None or args.live) and not tls:
         parser.error("HTTPS is required for a LAN listener or live verification")
+    if args.allow_confirmed_excerpts and not (args.live and args.confirm_retention and tls):
+        parser.error("--allow-confirmed-excerpts requires live verification, retention confirmation and HTTPS")
     host = str(args.lan_host) if args.lan_host is not None else "127.0.0.1"
     token = os.environ.get("COMM_MANAGED_SCREENSHOT_TOKEN", "")
     try:
@@ -304,12 +387,14 @@ def main() -> None:
         app = create_managed_screenshot_app(
             token, openrouter_key=_local_key() if args.live else None, live_dispatches=args.live_dispatches,
             confirm_retention=args.confirm_retention, report_usage=args.live,
+            allow_confirmed_excerpts=args.allow_confirmed_excerpts,
         )
         if args.session_file is not None:
             scheme = "https" if tls else "http"
             _write_session(
                 args.session_file, origin=f"{scheme}://{host}:{port}", token=token, certificate=certificate,
                 mode="live" if args.live else "fixture", expires_at=expires_at, authority=authority,
+                allow_confirmed_excerpts=args.allow_confirmed_excerpts,
             )
     except (OSError, ValueError):
         raise SystemExit("check the token, port, TLS files, live provider and unused session path") from None

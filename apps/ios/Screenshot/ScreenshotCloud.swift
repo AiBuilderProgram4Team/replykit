@@ -6,6 +6,7 @@ struct ScreenshotCloudApproval: Identifiable, Sendable {
     enum Operation: Sendable {
         case reply(String)
         case managedWorkspace(String, ManagedScreenshotSession.Mode)
+        case managedFollowUp(UUID, String, String, ManagedScreenshotSession.Turn?)
         case discussion(ScreenshotDiscussion.Question, String, ScreenshotOnDeviceModel.Prompt)
     }
 
@@ -15,13 +16,16 @@ struct ScreenshotCloudApproval: Identifiable, Sendable {
     let operation: Operation
 
     var managedMode: ManagedScreenshotSession.Mode? {
-        if case let .managedWorkspace(_, mode) = operation { return mode }
-        return nil
+        switch operation {
+        case let .managedWorkspace(_, mode): mode
+        case .managedFollowUp: .live
+        default: nil
+        }
     }
 
     var excerpt: String {
         switch operation {
-        case let .reply(excerpt), let .managedWorkspace(excerpt, _): excerpt
+        case let .reply(excerpt), let .managedWorkspace(excerpt, _), let .managedFollowUp(_, excerpt, _, _): excerpt
         case let .discussion(_, _, prompt): prompt.approvedExcerpt
         }
     }
@@ -45,9 +49,18 @@ struct ScreenshotCloudReply: Identifiable {
     let excerptRevision: UUID
     let credentialRevision: UUID
     let managedMode: ManagedScreenshotSession.Mode?
+    let possibleReaction: String?
     var text: String { reply.text }
     var strategy: String { reply.strategy }
     var tradeoff: String { reply.tradeoff }
+}
+
+struct ManagedScreenshotConversation {
+    let id: UUID
+    let excerpt: String
+    let workspace: ManagedScreenshotSession.Workspace
+    let supportsFollowUp: Bool
+    var turns: [ManagedScreenshotSession.Turn] = []
 }
 
 struct ScreenshotCloudCredentialStore {

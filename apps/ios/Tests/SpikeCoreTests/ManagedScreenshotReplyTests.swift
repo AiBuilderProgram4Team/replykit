@@ -20,6 +20,25 @@ final class ManagedScreenshotReplyTests: XCTestCase {
         XCTAssertThrowsError(try session.request(id: requestID, excerpt: "MEET AT THREE?", at: now.addingTimeInterval(60)))
     }
 
+    func testConfirmedExcerptSessionSendsEditedTextVerbatim() throws {
+        let session = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .live, inputScope: .confirmedExcerpt, allowLoopback: false, now: now
+        ))
+        let edited = "  改成週五下午四點？\n地點：校門口。  "
+        let request = try session.request(id: UUID(), excerpt: edited, at: now)
+        let data = try XCTUnwrap(request.httpBody)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+        XCTAssertEqual(body["excerpt"].map { Array($0.utf8) }, Array(edited.utf8))
+        XCTAssertThrowsError(try session.request(id: UUID(), excerpt: " \n\t", at: now))
+        XCTAssertThrowsError(try session.request(id: UUID(), excerpt: "Meeting\u{0000} details", at: now))
+        XCTAssertThrowsError(try session.request(id: UUID(), excerpt: String(repeating: "字", count: 683), at: now))
+        XCTAssertNil(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .fixture, inputScope: .confirmedExcerpt, allowLoopback: false, now: now
+        ))
+    }
+
     func testValidatesTransportAndRejectsUnboundOrMislabeledResults() throws {
         for origin in ["http://192.168.1.2:8766", "https://user@gateway.example", "https://gateway.example/path",
                        "https://gateway.example?secret=1"] {
@@ -65,5 +84,84 @@ final class ManagedScreenshotReplyTests: XCTestCase {
                         good.replacingOccurrences(of: "Content-Length:", with: "Transfer-Encoding: chunked\r\nContent-Length:")] {
             XCTAssertThrowsError(try ManagedPinnedGateway.decodeResponse(Data(invalid.utf8), limit: 2))
         }
+    }
+
+    func testEditableWorkspaceHasModelChosenInterpretationsAndReplyReactions() throws {
+        let id = UUID()
+        let output: [String: Any] = [
+            "request_id": id.uuidString, "mode": "live",
+            "understanding": ["summary": "The time is changing.", "uncertainty": "Their reason is unclear."],
+            "draft": ["text": "Four works.", "note": "Brief confirmation."],
+            "follow_up": ["question": "Should I check the location?", "answer": "Yes, it is missing."],
+            "interpretations": [
+                ["title": "Tentative proposal", "reading": "They are checking availability.",
+                 "basis": "A question mark", "uncertainty": "They did not explicitly reserve it."],
+            ],
+            "candidates": ["Confirm", "Ask for details", "Offer a different time"].enumerated().map { index, title in
+                ["strategy": title, "text": "Draft \(index)", "tradeoff": "This changes the tone.",
+                 "possible_reaction": "They may appreciate the clarity."]
+            },
+        ]
+        let data = try JSONSerialization.data(withJSONObject: output)
+        let (workspace, replies) = try ManagedScreenshotSession.workspace(
+            from: data, for: id, mode: .live, inputScope: .confirmedExcerpt
+        )
+        XCTAssertEqual(replies.count, 3)
+        XCTAssertEqual(workspace.interpretations?.first?.title, "Tentative proposal")
+        XCTAssertEqual(workspace.candidates.first?.possibleReaction, "They may appreciate the clarity.")
+        XCTAssertThrowsError(try ManagedScreenshotSession.workspace(from: data, for: id, mode: .live))
+    }
+
+    func testFollowUpRequiresConfirmedScopeAndKeepsOneBoundedPreviousTurn() throws {
+        let session = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .live, inputScope: .confirmedExcerpt, allowLoopback: false, now: now
+        ))
+        let workspaceID = UUID()
+        let previous = ManagedScreenshotSession.Turn(question: String(repeating: "問", count: 200), answer: "Earlier answer")
+        let request = try session.followUpRequest(id: UUID(), workspaceID: workspaceID, excerpt: "改約四點？",
+                                                   question: "我要先確認地點嗎？", previous: previous, at: now)
+        XCTAssertEqual(request.url?.path, "/v1/managed/follow-up")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["workspace_id"] as? String, workspaceID.uuidString.lowercased())
+        let history = try XCTUnwrap(body["history"] as? [[String: String]])
+        XCTAssertEqual(history.count, 1)
+        XCTAssertEqual(history[0]["question"]?.utf8.count, 279)
+        XCTAssertEqual(body["question"] as? String, "我要先確認地點嗎？")
+    }
+
+    func testFollowUpRejectsTextThatExceedsTwiceEscapedProviderWire() throws {
+        let session = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .live, inputScope: .confirmedExcerpt, allowLoopback: false, now: now
+        ))
+        let excerpt = String(repeating: "\\", count: 1_024)
+        let question = String(repeating: "\\", count: 240)
+        XCTAssertNoThrow(try session.request(id: UUID(), excerpt: excerpt, at: now))
+        XCTAssertFalse(ManagedScreenshotSession.acceptsFollowUp(excerpt: excerpt, question: question))
+        XCTAssertThrowsError(try session.followUpRequest(id: UUID(), workspaceID: UUID(), excerpt: excerpt,
+                                                        question: question, previous: nil, at: now))
+
+        let providerLimit = String(repeating: "\\", count: 252) + String(repeating: "A", count: 1_543)
+        let plainQuestion = String(repeating: "Q", count: 480)
+        XCTAssertTrue(ManagedScreenshotSession.acceptsFollowUp(excerpt: providerLimit, question: plainQuestion))
+        XCTAssertFalse(ManagedScreenshotSession.acceptsFollowUp(excerpt: providerLimit + "A", question: plainQuestion))
+    }
+
+    func testFollowUpDropsPriorTurnToKeepMultilineExcerptAndQuestionWithinProviderWire() throws {
+        let session = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .live, inputScope: .confirmedExcerpt, allowLoopback: false, now: now
+        ))
+        let excerpt = String(repeating: "Hi\n", count: 101) + String(repeating: "A", count: 1_644)
+        let question = String(repeating: "Q", count: 480)
+        let previous = ManagedScreenshotSession.Turn(question: String(repeating: "B", count: 100),
+                                                     answer: String(repeating: "C", count: 272))
+        let request = try session.followUpRequest(id: UUID(), workspaceID: UUID(), excerpt: excerpt,
+                                                   question: question, previous: previous, at: now)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["history"] as? [[String: String]], [])
+        XCTAssertEqual(body["excerpt"] as? String, excerpt)
+        XCTAssertEqual(body["question"] as? String, question)
     }
 }

@@ -47,11 +47,15 @@ struct OfflineReply: Codable, Equatable {
     let tradeoff: String
 
     static func isValidModelPair(_ replies: [Self]) -> Bool {
-        guard replies.count == 2 else { return false }
+        isValidModelChoices(replies, allowedCount: 2...2)
+    }
+
+    static func isValidModelChoices(_ replies: [Self], allowedCount: ClosedRange<Int>) -> Bool {
+        guard allowedCount.contains(replies.count) else { return false }
         let trimmed = { (value: String) in value.trimmingCharacters(in: .whitespacesAndNewlines) }
         let strategies = replies.map { trimmed($0.strategy).lowercased() }
         let drafts = replies.map { trimmed($0.text).lowercased() }
-        return strategies[0] != strategies[1] && drafts[0] != drafts[1] && replies.allSatisfy { reply in
+        return Set(strategies).count == replies.count && Set(drafts).count == replies.count && replies.allSatisfy { reply in
             [(reply.strategy, 120), (reply.text, 1500), (reply.tradeoff, 600)].allSatisfy { field, limit in
                 !trimmed(field).isEmpty && field.utf8.count <= limit
             }
