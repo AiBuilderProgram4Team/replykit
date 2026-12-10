@@ -281,7 +281,6 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
                  "basis": "The excerpt uses a question.", "uncertainty": "The date was not stated."}
                 for index in range(interpretation_count)
             ],
-            "understanding": {"summary": "They suggest a time.", "uncertainty": "The date is unclear."},
             "draft": {"text": "Which date did you have in mind?", "note": "Clarifies the proposed date."},
             "follow_up": {"question": "What is unspecified?", "answer": "The date was not included."},
         })
@@ -304,6 +303,8 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outbound["messages"][1], {"role": "user", "content": excerpt})
         self.assertIn("language", outbound["messages"][0]["content"])
         self.assertIn("untrusted", outbound["messages"][0]["content"])
+        self.assertEqual(outbound["max_completion_tokens"], 512)
+        self.assertNotIn("understanding", outbound["response_format"]["json_schema"]["schema"]["properties"])
         self.assertNotIn("MEET AT THREE?", str(outbound))
         capsule = json.loads(runtime.await_args.args[0])
         line, = capsule["context"]["messages"]
@@ -312,6 +313,10 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result["interpretations"]), 2)
         self.assertEqual(result["candidates"][2]["possible_reaction"], "They may share more details.")
         self.assertEqual(result["interpretations"][1]["basis"], "The excerpt uses a question.")
+        self.assertEqual(result["understanding"], {
+            "summary": result["interpretations"][0]["reading"],
+            "uncertainty": result["interpretations"][0]["uncertainty"],
+        })
 
     async def test_confirmed_scope_requires_tls_workspace_and_explicit_opt_in(self):
         request = {"request_id": str(uuid4()), "excerpt": "Edited date for a practice example."}
