@@ -2,10 +2,13 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
+from unittest.mock import patch
 
 from evaluations.decision_capabilities import (
     ContractTransport, build_bindings, capability_matrix, evaluate_bindings, main,
 )
+from evaluations.openrouter_decision import DECISIONS_PATH
 from services.runtime.decision_gateway import DecisionOperation
 
 
@@ -64,13 +67,19 @@ class DecisionCapabilityMatrixTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_openrouter_wires_disable_fallback_and_data_collection(self):
         report = await evaluate_bindings(self.bindings, self.transport)
-        policies = {policy["binding"]: policy for policy in report["wire_policies"]}
-        for name in ("openrouter-choice", "openrouter-jev"):
-            with self.subTest(binding=name):
-                self.assertIs(policies[name]["allow_fallbacks"], False)
-                self.assertEqual(policies[name]["data_collection"], "deny")
-                self.assertIs(policies[name]["zdr"], True)
-        self.assertEqual(set(policies), {"openrouter-choice", "openrouter-jev"})
+        policies = report["wire_policies"]
+        self.assertEqual(
+            {(policy["binding"], policy.get("operation")) for policy in policies},
+            {("openrouter-choice", "choice"), ("openrouter-jev", "score"),
+             ("openrouter-jev", "noul"), ("openrouter-jev", "batch")},
+        )
+        for policy in policies:
+            with self.subTest(binding=policy["binding"], operation=policy["operation"]):
+                self.assertIs(policy["allow_fallbacks"], False)
+                self.assertEqual(policy["data_collection"], "deny")
+                self.assertIs(policy["zdr"], True)
+                self.assertEqual(policy["only"], ["typesafe/zdr"])
+                self.assertEqual(policy["order"], ["typesafe/zdr"])
 
     async def test_unsupported_operation_preserves_the_shared_budget(self):
         report = await evaluate_bindings(self.bindings, self.transport)
@@ -95,3 +104,64 @@ class DecisionCapabilityMatrixTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(report["release_evidence"])
         self.assertEqual(report["summary"]["mismatches"], [])
         self.assertEqual(report["summary"]["max_transport_calls"], 1)
+
+    def test_cli_rejects_extra_dispatch_wrong_outcome_and_lost_budget(self):
+        for failure, operation in (
+            ("transport_calls", "choice"), ("outcome", "yes_no"), ("budget", "yes_no"),
+        ):
+            with self.subTest(failure=failure):
+                def defective_bindings(transport):
+                    first, *rest = build_bindings(transport)
+                    matching_attempts = 0
+
+                    async def execute(raw, get_lease):
+                        nonlocal matching_attempts
+                        outcome = await first.execute(raw, get_lease)
+                        if json.loads(raw)["kind"] != operation:
+                            return outcome
+                        matching_attempts += 1
+                        if failure == "transport_calls":
+                            transport.calls.append(("/synthetic-duplicate", {}))
+                        if failure == "outcome":
+                            return {**outcome, "status": "blocked"}
+                        if failure == "budget" and matching_attempts == 2:
+                            lease = get_lease()
+                            lease.admission.reserve(lease.spend)
+                        return outcome
+
+                    return (replace(first, execute=execute), *rest)
+
+                output = io.StringIO()
+                with (
+                    patch("evaluations.decision_capabilities.build_bindings", defective_bindings),
+                    redirect_stdout(output),
+                ):
+                    self.assertEqual(main([]), 1)
+                mismatches = json.loads(output.getvalue())["summary"]["mismatches"]
+                self.assertTrue(any(failure in row["failures"] for row in mismatches))
+
+    def test_cli_rejects_bad_or_missing_policy_in_later_openrouter_operation(self):
+        for drop_policy in (False, True):
+            with self.subTest(drop_policy=drop_policy):
+                class DefectiveBatchTransport(ContractTransport):
+                    async def __call__(self, path, payload):
+                        if path == DECISIONS_PATH:
+                            body = json.loads(payload)
+                            if len(body["questions"]) > 1:
+                                if drop_policy:
+                                    del body["provider"]
+                                else:
+                                    body["provider"]["zdr"] = False
+                                payload = json.dumps(body).encode()
+                        return await super().__call__(path, payload)
+
+                output = io.StringIO()
+                with (
+                    patch("evaluations.decision_capabilities.ContractTransport", DefectiveBatchTransport),
+                    redirect_stdout(output),
+                ):
+                    self.assertEqual(main([]), 1)
+                mismatches = json.loads(output.getvalue())["summary"]["mismatches"]
+                self.assertEqual(mismatches, [
+                    {"binding": "openrouter-jev", "operation": "batch", "failures": ["wire_policy"]},
+                ])

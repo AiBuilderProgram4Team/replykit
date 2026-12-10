@@ -13,7 +13,7 @@ from time import perf_counter
 from typing import Any
 
 from evaluations.decision_routes import openrouter_jev_choice_route
-from evaluations.openrouter_decision import openrouter_decision_port
+from evaluations.openrouter_decision import _ENDPOINT, _PROVIDER_ID, openrouter_decision_port
 from evaluations.structured_decision import OPENROUTER_JEV_CAPABILITIES, execute_structured_decision
 from evaluations.typesafe_decision import (
     execute_typesafe_choice, execute_typesafe_structured, typesafe_choice_capabilities,
@@ -183,28 +183,47 @@ def _lease(pin: DecisionPin, raw: bytes, account: DecisionAccountBudget) -> Deci
 
 async def _probe(
     binding: DecisionBinding, operation: DecisionOperation, transport: ContractTransport,
+    account: DecisionAccountBudget | None = None,
 ) -> dict[str, Any]:
     raw = _encode(operation)
-    lease = _lease(binding.capabilities.pin, raw, DecisionAccountBudget(OWNER_ID, MAXIMUM_USD))
+    lease = _lease(binding.capabilities.pin, raw, account or DecisionAccountBudget(OWNER_ID, MAXIMUM_USD))
     before = len(transport.calls)
     started = perf_counter()
     outcome = await binding.execute(raw, lambda: lease)
     elapsed_ms = (perf_counter() - started) * 1_000
     calls = len(transport.calls) - before
+    advertised = operation in binding.capabilities.operations
+    expected_limitation = "provider_unavailable" if advertised else "unsupported_decision"
+    status, limitations = outcome.get("status"), outcome.get("limitations")
+    policy = None
+    failures = []
+    if calls != int(advertised):
+        failures.append("transport_calls")
+    if status != "abstain" or limitations != [expected_limitation]:
+        failures.append("outcome")
+    if calls and binding.capabilities.pin.provider_id == _PROVIDER_ID:
+        policy = _policy(binding.name, operation, transport.calls[before][1])
+        if (
+            policy is None or policy["allow_fallbacks"] is not False
+            or policy["data_collection"] != "deny" or policy["zdr"] is not True
+            or policy["only"] != [_ENDPOINT] or policy["order"] != [_ENDPOINT]
+        ):
+            failures.append("wire_policy")
     return {
         "binding": binding.name,
         "operation": operation.value,
-        "advertised": operation in binding.capabilities.operations,
+        "advertised": advertised,
         "dispatched": calls > 0,
         "transport_calls": calls,
-        "status": outcome["status"],
-        "limitations": list(outcome["limitations"]),
+        "status": status,
+        "limitations": limitations,
         "elapsed_ms": round(elapsed_ms, 3),
-        "policy": _policy(binding.name, transport.calls[before][1]) if calls else None,
+        "policy": policy,
+        "failures": failures,
     }
 
 
-def _policy(binding: str, payload: Any) -> dict[str, Any] | None:
+def _policy(binding: str, operation: DecisionOperation, payload: Any) -> dict[str, Any] | None:
     try:
         wire = payload if isinstance(payload, dict) else json.loads(payload)
     except (TypeError, ValueError):
@@ -214,9 +233,12 @@ def _policy(binding: str, payload: Any) -> dict[str, Any] | None:
         return None
     return {
         "binding": binding,
+        "operation": operation.value,
         "allow_fallbacks": provider.get("allow_fallbacks"),
         "data_collection": provider.get("data_collection"),
         "zdr": provider.get("zdr"),
+        "only": provider.get("only"),
+        "order": provider.get("order"),
     }
 
 
@@ -230,34 +252,23 @@ async def _budget_check(binding: DecisionBinding, transport: ContractTransport) 
     if unsupported is None or supported is None:
         raise ValueError(f"binding {binding.name} cannot exercise both capability states")
     account = DecisionAccountBudget(OWNER_ID, MAXIMUM_USD)
-    raw = _encode(unsupported)
-    lease = _lease(binding.capabilities.pin, raw, account)
-    before = len(transport.calls)
-    await binding.execute(raw, lambda: lease)
-    unsupported_calls = len(transport.calls) - before
-    raw = _encode(supported)
-    lease = _lease(binding.capabilities.pin, raw, account)
-    before = len(transport.calls)
-    outcome = await binding.execute(raw, lambda: lease)
-    supported_calls = len(transport.calls) - before
+    unsupported_probe = await _probe(binding, unsupported, transport, account)
+    supported_probe = await _probe(binding, supported, transport, account)
     return {
         "binding": binding.name,
         "unsupported": unsupported.value,
         "supported": supported.value,
-        "unsupported_transport_calls": unsupported_calls,
-        "supported_transport_calls": supported_calls,
-        "preserved": (
-            unsupported_calls == 0 and supported_calls == 1
-            and outcome["limitations"] == ["provider_unavailable"]
-        ),
+        "unsupported_transport_calls": unsupported_probe["transport_calls"],
+        "supported_transport_calls": supported_probe["transport_calls"],
+        "preserved": not (unsupported_probe["failures"] or supported_probe["failures"]),
     }
 
 
 async def evaluate_bindings(bindings: Sequence[DecisionBinding], transport: ContractTransport) -> dict[str, Any]:
     bindings = tuple(bindings)
-    names = [binding.name for binding in bindings]
     if not bindings or any(not isinstance(binding, DecisionBinding) for binding in bindings):
         raise ValueError("decision bindings are required")
+    names = [binding.name for binding in bindings]
     if len(set(names)) != len(names):
         raise ValueError("duplicate binding name")
 
@@ -267,23 +278,20 @@ async def evaluate_bindings(bindings: Sequence[DecisionBinding], transport: Cont
         for operation in DecisionOperation
     ]
     budget_checks = [await _budget_check(binding, transport) for binding in bindings]
-    wire_policies = []
-    seen_policies = set()
-    for probe in probes:
-        policy = probe["policy"]
-        if policy is not None and policy["binding"] not in seen_policies:
-            seen_policies.add(policy["binding"])
-            wire_policies.append(policy)
     mismatches = [
-        {"binding": probe["binding"], "operation": probe["operation"]}
-        for probe in probes if probe["advertised"] != probe["dispatched"]
+        {"binding": probe["binding"], "operation": probe["operation"], "failures": probe["failures"]}
+        for probe in probes if probe["failures"]
     ]
+    mismatches.extend(
+        {"binding": check["binding"], "operation": check["supported"], "failures": ["budget"]}
+        for check in budget_checks if not check["preserved"]
+    )
     return {
         "origin": "synthetic_contract_evaluation",
         "release_evidence": False,
         "live_calls": 0,
         "matrix": capability_matrix(bindings),
-        "wire_policies": wire_policies,
+        "wire_policies": [probe["policy"] for probe in probes if probe["policy"] is not None],
         "probes": probes,
         "budget_checks": budget_checks,
         "summary": {

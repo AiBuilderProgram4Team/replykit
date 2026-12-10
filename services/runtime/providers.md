@@ -31,7 +31,7 @@ Each synthetic adapter binding exposes an immutable `DecisionCapabilities` value
 
 ### Capability matrix
 
-`python -m evaluations.decision_capabilities` prints the matrix below from the adapter descriptors and probes every binding against all six decision operations with a disabled synthetic transport. A supported operation dispatches at most once. An unsupported operation returns `unsupported_decision` without transport or spend. The report records `live_calls: 0` and `release_evidence: false`.
+`python -m evaluations.decision_capabilities` prints the matrix below from the adapter descriptors and probes every binding against all six decision operations with a disabled synthetic transport. A supported operation must dispatch once and abstain with `provider_unavailable`. An unsupported operation must return `unsupported_decision` without transport or spend. The command exits with status 1 on a dispatch, outcome, shared-budget or OpenRouter wire mismatch. The report records `live_calls: 0` and `release_evidence: false`.
 
 | Binding | Provider pin | Revision | Endpoint | Cloud | Circuit | Supported operations |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -41,6 +41,6 @@ Each synthetic adapter binding exposes an immutable `DecisionCapabilities` value
 | `typesafe-choice` | `typesafe-system-one` | `jev-1.14.0` (fixture) | `https://api.typesafe.ai/v1/systemone` | yes | yes | Choice |
 | `typesafe-numeric` | `typesafe-system-one` | `jev-1.14.0` (fixture) | `https://api.typesafe.ai/v1/systemone` | yes | yes | Score, Noul |
 
-Each row is an adapter binding. TypeSafe exposes its Choice and numeric entry points on one pinned endpoint, so discovery follows the binding rather than the pin alone. Both OpenRouter bindings send `allow_fallbacks: false`; the dated Jev binding also pins `typesafe/zdr`, `zdr: true` and `data_collection: deny`. The probe's single-dispatch ceiling covers retry or fallback inside these adapters, not a provider's internal behavior.
+TypeSafe exposes its Choice and numeric entry points on one pinned endpoint. The report checks each supported OpenRouter operation for `allow_fallbacks: false`, `zdr: true`, `data_collection: deny` and the exclusive `typesafe/zdr` route. The probe's single-dispatch ceiling covers retry or fallback inside these adapters.
 
 Further operation mapping, additional AnyJev variants, authorized multi-route policy and comparative qualification remain U18 acceptance work. Each live run needs separately approved egress, provider retention and money limits. [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions#question-primitives) · [Dated Jev model card](https://openrouter.ai/typesafe/jev-1.14-20261014) · [TypeSafe System One](https://docs.typesafe.ai/api/system-one) · [AnyJev](https://github.com/nokia-applied-research/AnyJev)
