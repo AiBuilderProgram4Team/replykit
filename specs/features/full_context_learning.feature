@@ -40,6 +40,14 @@ Feature: Verified context, learning, decision routing, and skills
     And the user can revise the overlap or save the screenshot as a separate segment
 
   @FR-FULL-014
+  Scenario: A selected screenshot segment becomes an editable reply excerpt
+    Given the assistant opens conversation import and the user confirms a screenshot belongs to the current Session
+    When the user chooses one current segment to use for a reply
+    Then the assistant shows the selected text for review and editing
+    And the keyboard has no usable context while the selected text awaits confirmation
+    And the exact reviewed text becomes available to the keyboard only after explicit confirmation
+
+  @FR-FULL-014
   Scenario: An unchanged selected region can reuse the last local recognition
     Given one active Capture Session and a previously recognized screenshot region
     When a new image has the same selected pixels and full-frame geometry
