@@ -147,6 +147,52 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(saved.exists)
     }
 
+    func testLocalMemoryRecordsAndRemovesAnExplicitConflict() {
+        let app = XCUIApplication()
+        app.launch()
+        let memory = app.buttons["localMemory"].firstMatch
+        scrollTo(memory, in: app, upwards: true)
+        memory.tap()
+        app.buttons["newLocalConversation"].tap()
+        app.buttons["enableLocalMemory"].tap()
+
+        let preferences = [("SYNTHETIC morning", "Observed once"), ("SYNTHETIC evening", "Confirmed later")]
+        for (value, evidence) in preferences {
+            let valueField = app.textFields["preferenceValue"]
+            scrollTo(valueField, in: app, upwards: false)
+            valueField.tap()
+            valueField.typeText(value)
+            let evidenceField = app.textFields["preferenceEvidence"]
+            evidenceField.tap()
+            evidenceField.typeText(evidence)
+            let save = app.buttons["savePreference"]
+            scrollTo(save, in: app, upwards: true)
+            save.tap()
+        }
+
+        for (index, pickerName) in ["firstLocalPreferenceConflictChoice", "secondLocalPreferenceConflictChoice"].enumerated() {
+            let picker = app.buttons[pickerName]
+            scrollTo(picker, in: app, upwards: true)
+            picker.tap()
+            let option = app.buttons["\(preferences[index].0) · \(preferences[index].1)"].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+        }
+        let mark = app.buttons["recordLocalPreferenceConflict"]
+        scrollTo(mark, in: app, upwards: true)
+        XCTAssertTrue(mark.isEnabled)
+        mark.tap()
+        let remove = app.buttons["removeLocalPreferenceConflict"]
+        scrollTo(remove, in: app, upwards: true)
+        remove.tap()
+        XCTAssertFalse(remove.exists)
+        for (value, _) in preferences {
+            let saved = app.staticTexts[value].firstMatch
+            scrollTo(saved, in: app, upwards: false)
+            XCTAssertTrue(saved.exists)
+        }
+    }
+
     func testLocalMemorySearchAndEvidenceCorrectionRequireConfirmation() {
         let app = XCUIApplication()
         app.launch()

@@ -32,6 +32,27 @@ struct LocalPreference: Encodable, Identifiable {
     fileprivate let revision: SHA256.Digest
 }
 
+struct LocalPreferenceConflict: Identifiable {
+    struct ID: Hashable {
+        let first: UUID
+        let second: UUID
+    }
+
+    let first: LocalPreference
+    let second: LocalPreference
+    let recordedAt: Date
+    fileprivate let consent: PreferenceConsent
+    fileprivate let revision: SHA256.Digest
+
+    var id: ID { ID(first: first.id, second: second.id) }
+    var expiresAt: Date { min(first.expiresAt, second.expiresAt) }
+}
+
+struct LocalPreferenceConflictPage {
+    let conflicts: [LocalPreferenceConflict]
+    let next: LocalPreferenceConflict?
+}
+
 struct PreferenceEvidenceReview {
     enum Removal {
         case preferenceOnly
@@ -135,6 +156,7 @@ final class LocalPreferenceStore {
         case missingEvidence
         case missingPreference
         case stalePreference
+        case staleConflict
         case missingGoal
         case staleGoal
         case unreadable
@@ -276,15 +298,7 @@ final class LocalPreferenceStore {
         ) { row in
             let preference = try PreferenceRecord(row: row, firstColumn: 0)
             let evidence = try PreferenceRecord(row: row, firstColumn: 4)
-            return transform(LocalPreference(
-                id: preference.id,
-                value: try openText(preference.payload, using: binding(preference, for: consent, evidenceID: evidence.id)),
-                evidenceID: evidence.id,
-                evidenceNote: try openText(evidence.payload, using: binding(evidence, for: consent)),
-                evidenceRecordedAt: evidence.createdAt,
-                expiresAt: preference.expiresAt,
-                revision: SHA256.hash(data: preference.payload)
-            ))
+            return transform(try decodedPreference(preference, evidence: evidence, for: consent))
         }
     }
 
@@ -305,6 +319,111 @@ final class LocalPreferenceStore {
         }
     }
 
+    func recordPreferenceConflict(
+        _ first: LocalPreference, _ second: LocalPreference, for consent: PreferenceConsent, at now: Date
+    ) throws {
+        guard first.id != second.id else { throw StoreError.invalidInput }
+        let pair = first.id.uuidString < second.id.uuidString ? (first, second) : (second, first)
+        try database.transaction {
+            try requireActive(consent, at: now)
+            let currentFirst = try resolvedPreference(pair.0.id, for: consent, at: now)
+            let currentSecond = try resolvedPreference(pair.1.id, for: consent, at: now)
+            guard currentFirst.revision == pair.0.revision, currentSecond.revision == pair.1.revision else {
+                throw StoreError.stalePreference
+            }
+            let binding = conflictBinding(currentFirst, currentSecond, for: consent, recordedAt: now)
+            let payload = try seal(Data(), using: binding)
+            try database.execute(
+                """
+                INSERT INTO preference_conflict VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (owner, conversation, first_id, second_id)
+                DO UPDATE SET recorded_at = excluded.recorded_at, payload = excluded.payload
+                """,
+                consent.scope.bindings + [.uuid(pair.0.id), .uuid(pair.1.id), .date(now), .blob(payload)]
+            )
+        }
+    }
+
+    func preferenceConflicts(for consent: PreferenceConsent, at now: Date, limit: Int = 20) throws -> [LocalPreferenceConflict] {
+        try preferenceConflictPage(for: consent, at: now, limit: limit).conflicts
+    }
+
+    func preferenceConflictPage(
+        for consent: PreferenceConsent, at now: Date, after cursor: LocalPreferenceConflict? = nil, limit: Int = 20
+    ) throws -> LocalPreferenceConflictPage {
+        guard (1...100).contains(limit) else { throw StoreError.invalidInput }
+        return try database.transaction {
+            try requireActive(consent, at: now)
+            let cursorFilter: String
+            var values = consent.scope.bindings + [.date(now)]
+            if let cursor {
+                try requireCurrentConflict(cursor, for: consent, at: now)
+                cursorFilter = "AND (recorded_at < ? OR (recorded_at = ? AND (first_id, second_id) > (?, ?)))"
+                values += [.date(cursor.recordedAt), .date(cursor.recordedAt), .uuid(cursor.id.first), .uuid(cursor.id.second)]
+            } else {
+                cursorFilter = ""
+            }
+            let rows = try database.collect(
+                """
+                SELECT first_id, second_id, recorded_at, payload FROM preference_conflict
+                WHERE owner = ? AND conversation = ? AND recorded_at <= ?
+                \(cursorFilter)
+                ORDER BY recorded_at DESC, first_id, second_id
+                """,
+                values,
+                limit: limit + 1
+            ) { row in
+                try decodeConflict(row, for: consent, at: now)
+            }
+            let page = Array(rows.prefix(limit))
+            return LocalPreferenceConflictPage(conflicts: page, next: rows.count > limit ? page.last : nil)
+        }
+    }
+
+    func removePreferenceConflict(_ conflict: LocalPreferenceConflict, for consent: PreferenceConsent, at now: Date) throws {
+        try database.transaction {
+            try requireActive(consent, at: now)
+            try requireCurrentConflict(conflict, for: consent, at: now)
+            try database.execute(
+                "DELETE FROM preference_conflict WHERE owner = ? AND conversation = ? AND first_id = ? AND second_id = ?",
+                consent.scope.bindings + [.uuid(conflict.id.first), .uuid(conflict.id.second)]
+            )
+        }
+    }
+
+    private func requireCurrentConflict(_ conflict: LocalPreferenceConflict, for consent: PreferenceConsent, at now: Date) throws {
+        guard conflict.consent == consent else { throw StoreError.inactiveConsent }
+        guard conflict.recordedAt <= now, now < conflict.expiresAt else { throw StoreError.staleConflict }
+        let current = try database.collect(
+            """
+            SELECT first_id, second_id, recorded_at, payload FROM preference_conflict
+            WHERE owner = ? AND conversation = ? AND first_id = ? AND second_id = ? AND recorded_at = ?
+            """,
+            consent.scope.bindings + [.uuid(conflict.id.first), .uuid(conflict.id.second), .date(conflict.recordedAt)],
+            limit: 1
+        ) { row in
+            try decodeConflict(row, for: consent, at: now)
+        }.first
+        guard current?.revision == conflict.revision else { throw StoreError.staleConflict }
+    }
+
+    private func decodeConflict(
+        _ row: PreferenceDatabase.Row, for consent: PreferenceConsent, at now: Date
+    ) throws -> LocalPreferenceConflict? {
+        do {
+            let first = try resolvedPreference(row.uuid(at: 0), for: consent, at: now)
+            let second = try resolvedPreference(row.uuid(at: 1), for: consent, at: now)
+            let recordedAt = try row.date(at: 2)
+            let payload = try row.blob(at: 3)
+            let binding = conflictBinding(first, second, for: consent, recordedAt: recordedAt)
+            guard try open(payload, using: binding).isEmpty else { throw StoreError.unreadable }
+            return LocalPreferenceConflict(first: first, second: second, recordedAt: recordedAt,
+                                           consent: consent, revision: SHA256.hash(data: payload))
+        } catch StoreError.missingPreference, StoreError.missingEvidence {
+            return nil
+        }
+    }
+
     func correctPreference(_ id: UUID, value: String, for consent: PreferenceConsent, at now: Date) throws {
         try database.transaction {
             try requireActive(consent, at: now)
@@ -315,6 +434,10 @@ final class LocalPreferenceStore {
             try database.execute(
                 "UPDATE preference SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
                 [.blob(payload)] + consent.scope.bindings + [.uuid(id)]
+            )
+            try database.execute(
+                "DELETE FROM preference_conflict WHERE owner = ? AND conversation = ? AND (first_id = ? OR second_id = ?)",
+                consent.scope.bindings + [.uuid(id), .uuid(id)]
             )
         }
     }
@@ -639,6 +762,37 @@ final class LocalPreferenceStore {
         return (record, evidenceID)
     }
 
+    private func resolvedPreference(
+        _ id: UUID, for consent: PreferenceConsent, at now: Date
+    ) throws -> LocalPreference {
+        let (preference, evidenceID) = try readablePreference(id, for: consent, at: now)
+        return try decodedPreference(preference, evidence: readableEvidence(evidenceID, for: consent, at: now), for: consent)
+    }
+
+    private func decodedPreference(
+        _ preference: PreferenceRecord, evidence: PreferenceRecord, for consent: PreferenceConsent
+    ) throws -> LocalPreference {
+        LocalPreference(
+            id: preference.id,
+            value: try openText(preference.payload, using: binding(preference, for: consent, evidenceID: evidence.id)),
+            evidenceID: evidence.id,
+            evidenceNote: try openText(evidence.payload, using: binding(evidence, for: consent)),
+            evidenceRecordedAt: evidence.createdAt,
+            expiresAt: preference.expiresAt,
+            revision: SHA256.hash(data: preference.payload)
+        )
+    }
+
+    private func conflictBinding(
+        _ first: LocalPreference, _ second: LocalPreference, for consent: PreferenceConsent, recordedAt: Date
+    ) -> Data {
+        Data([
+            "preference-conflict-v1", consent.scope.ownerID.uuidString, consent.scope.conversationID.uuidString,
+            consent.revision.uuidString, first.id.uuidString, second.id.uuidString, recordedAt.authenticationValue,
+            Data(first.revision).base64EncodedString(), Data(second.revision).base64EncodedString()
+        ].joined(separator: "\n").utf8)
+    }
+
     private func storedConsent(for scope: PreferenceScope) throws -> PreferenceConsent? {
         try database.query(
             "SELECT revision, created_at, expires_at, payload FROM memory_consent WHERE owner = ? AND conversation = ?",
@@ -756,7 +910,7 @@ final class LocalPreferenceStore {
             guard tables.isEmpty else { throw StoreError.unsupportedSchema }
             try database.exec(Self.schema)
             try database.execute("INSERT INTO store_key VALUES (1, ?)", [.blob(try seal(Data(), using: keyProof))])
-        case 1, 2:
+        case 1, 2, 3:
             guard let payload = try database.query("SELECT payload FROM store_key WHERE id = 1", row: {
                 try $0.blob(at: 0)
             }).first,
@@ -764,9 +918,12 @@ final class LocalPreferenceStore {
         default:
             throw StoreError.unsupportedSchema
         }
-        if version != 2 {
+        if version == 0 || version == 1 {
             try database.exec(Self.goalSchema)
-            try database.exec("PRAGMA user_version = 2")
+        }
+        if version != 3 {
+            try database.exec(Self.conflictSchema)
+            try database.exec("PRAGMA user_version = 3")
         }
     }
 
@@ -792,6 +949,17 @@ final class LocalPreferenceStore {
             FOREIGN KEY (owner, conversation, evidence_id) REFERENCES evidence ON DELETE CASCADE
         ) WITHOUT ROWID;
         CREATE INDEX preference_evidence ON preference (owner, conversation, evidence_id);
+        """
+
+    private static let conflictSchema = """
+        CREATE TABLE preference_conflict (
+            owner TEXT NOT NULL, conversation TEXT NOT NULL, first_id TEXT NOT NULL, second_id TEXT NOT NULL,
+            recorded_at REAL NOT NULL, payload BLOB NOT NULL,
+            CHECK (first_id < second_id), PRIMARY KEY (owner, conversation, first_id, second_id),
+            FOREIGN KEY (owner, conversation, first_id) REFERENCES preference ON DELETE CASCADE,
+            FOREIGN KEY (owner, conversation, second_id) REFERENCES preference ON DELETE CASCADE
+        ) WITHOUT ROWID;
+        CREATE INDEX preference_conflict_second ON preference_conflict (owner, conversation, second_id);
         """
 
     private static let goalSchema = """

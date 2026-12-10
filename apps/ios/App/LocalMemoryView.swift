@@ -110,6 +110,11 @@ struct LocalMemoryView: View {
     @State private var forgetRequest: PreferenceEvidenceReview?
     @State private var preferenceVersionChanged = false
     @State private var goals: [PresentedGoal] = []
+    @State private var conflicts: [LocalPreferenceConflict] = []
+    @State private var nextConflict: LocalPreferenceConflict?
+    @State private var firstConflictPreferenceID: UUID?
+    @State private var secondConflictPreferenceID: UUID?
+    @State private var conflictVersionChanged = false
     @State private var showingGoals = false
     @State private var goalSearchText = ""
     @State private var submittedGoalQuery = ""
@@ -133,7 +138,8 @@ struct LocalMemoryView: View {
     private var refreshDeadline: Date? {
         guard let consent = selectedConsent else { return nil }
         return [consent.expiresAt, preferences.map(\.expiresAt).min(), editor.expiresAt,
-                goals.map(\.goal.expiresAt).min(), goalEditor?.expiresAt].compactMap { $0 }.min()
+                goals.map(\.goal.expiresAt).min(), goalEditor?.expiresAt,
+                conflicts.map(\.expiresAt).min()].compactMap { $0 }.min()
     }
 
     private var searchQuery: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -191,6 +197,7 @@ struct LocalMemoryView: View {
                 preferenceEditor
                 preferenceSearch
                 preferenceList
+                conflictSection
                 goalSection
             }
 
@@ -265,9 +272,11 @@ struct LocalMemoryView: View {
             clearForget()
             clearGoalActions()
             clearGoalSearch()
+            clearConflicts()
             goals = []
         }
         .onChange(of: scope) {
+            clearConflicts()
             clearExport()
             clearForget()
             clearGoalActions()
@@ -285,6 +294,7 @@ struct LocalMemoryView: View {
                 clearGoalActions()
                 clearEditor()
                 clearSearches()
+                clearConflicts()
                 consent = nil
                 preferences = []
                 goals = []
@@ -298,6 +308,7 @@ struct LocalMemoryView: View {
             if let expiresAt = goalEditor?.expiresAt, expiresAt <= Date() { clearGoalActions() }
             reload()
             if selectedConsent == nil {
+                clearConflicts()
                 clearExport()
                 clearForget()
                 clearGoalActions()
@@ -418,6 +429,122 @@ struct LocalMemoryView: View {
                     .accessibilityIdentifier("forgetLocalPreference")
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var conflictSection: some View {
+        if preferences.count >= 2 || !conflicts.isEmpty || conflictVersionChanged {
+            Section {
+                if conflictVersionChanged {
+                    Text("偏好或衝突標記已變更，請重新選擇。")
+                }
+                if preferences.count >= 2 {
+                    conflictPicker("第一項偏好", selection: $firstConflictPreferenceID)
+                        .accessibilityIdentifier("firstLocalPreferenceConflictChoice")
+                    conflictPicker("第二項偏好", selection: $secondConflictPreferenceID)
+                        .accessibilityIdentifier("secondLocalPreferenceConflictChoice")
+                    Button("標註這兩項偏好互相衝突", action: recordConflict)
+                        .accessibilityIdentifier("recordLocalPreferenceConflict")
+                        .disabled(conflictChoices == nil)
+                }
+                ForEach(conflicts) { conflict in
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach([conflict.first, conflict.second]) { preference in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(preference.value).font(.headline)
+                                Text(preference.evidenceNote).font(.subheadline)
+                            }
+                        }
+                        Text("手動標註於 \(conflict.recordedAt.formatted())")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("localPreferenceConflictPair")
+                    .privacySensitive()
+                    Button("移除衝突標記", role: .destructive) {
+                        conflictVersionChanged = false
+                        change { store, consent in
+                            try store.removePreferenceConflict(conflict, for: consent, at: Date())
+                        }
+                    }
+                    .accessibilityIdentifier("removeLocalPreferenceConflict")
+                }
+                if nextConflict != nil {
+                    Button("顯示更多", action: loadMoreConflicts)
+                        .accessibilityIdentifier("loadMoreLocalPreferenceConflicts")
+                }
+            } header: {
+                Text("偏好衝突")
+            } footer: {
+                Text("標記會保留兩項偏好與各自的依據。")
+            }
+        }
+    }
+
+    private func conflictPicker(_ label: String, selection: Binding<UUID?>) -> some View {
+        Picker(label, selection: selection) {
+            Text("請選擇").tag(nil as UUID?)
+            ForEach(preferences) { preference in
+                let note = preference.evidenceNote.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                Text("\(String(preference.value.prefix(48))) · \(String(note.prefix(48)))")
+                    .tag(Optional(preference.id))
+            }
+        }
+        .pickerStyle(.menu)
+        .privacySensitive()
+    }
+
+    private var conflictChoices: (LocalPreference, LocalPreference)? {
+        guard let first = preferences.first(where: { $0.id == firstConflictPreferenceID }),
+              let second = preferences.first(where: { $0.id == secondConflictPreferenceID }),
+              first.id != second.id else { return nil }
+        return (first, second)
+    }
+
+    private func recordConflict() {
+        guard let (first, second) = conflictChoices else { return }
+        conflictVersionChanged = false
+        change { store, consent in
+            do {
+                try store.recordPreferenceConflict(first, second, for: consent, at: Date())
+            } catch LocalPreferenceStore.StoreError.stalePreference, LocalPreferenceStore.StoreError.missingPreference,
+                    LocalPreferenceStore.StoreError.missingEvidence {
+                throw LocalPreferenceStore.StoreError.staleConflict
+            }
+        }
+        firstConflictPreferenceID = nil
+        secondConflictPreferenceID = nil
+    }
+
+    private func clearConflicts() {
+        conflicts = []
+        nextConflict = nil
+        firstConflictPreferenceID = nil
+        secondConflictPreferenceID = nil
+        conflictVersionChanged = false
+    }
+
+    private func loadMoreConflicts() {
+        guard let consent = selectedConsent, let cursor = nextConflict else { return }
+        do {
+            guard let store = try LocalMemoryPersistence.open() else {
+                reload()
+                return
+            }
+            let page = try store.preferenceConflictPage(for: consent, at: Date(), after: cursor)
+            var ids = Set(conflicts.map(\.id))
+            conflicts += page.conflicts.filter { ids.insert($0.id).inserted }
+            nextConflict = page.next
+            conflictVersionChanged = false
+        } catch LocalPreferenceStore.StoreError.staleConflict {
+            reload()
+            conflictVersionChanged = selectedConsent == consent
+        } catch LocalPreferenceStore.StoreError.inactiveConsent {
+            reload()
+        } catch {
+            reload()
+            unavailable = true
         }
     }
 
@@ -651,6 +778,9 @@ struct LocalMemoryView: View {
             reload()
             clearGoalActions()
             goalVersionChanged = true
+        } catch LocalPreferenceStore.StoreError.staleConflict {
+            reload()
+            conflictVersionChanged = true
         } catch LocalPreferenceStore.StoreError.stalePreference, LocalPreferenceStore.StoreError.missingPreference,
                 LocalPreferenceStore.StoreError.missingEvidence {
             reload()
@@ -668,6 +798,10 @@ struct LocalMemoryView: View {
         consent = nil
         preferences = []
         goals = []
+        conflicts = []
+        nextConflict = nil
+        firstConflictPreferenceID = nil
+        secondConflictPreferenceID = nil
         unavailable = false
         defer { if selectedConsent == nil { clearGoalSearch() } }
         guard let scope else { return }
@@ -676,8 +810,14 @@ struct LocalMemoryView: View {
             let now = Date()
             try store.purgeExpired(at: now)
             guard let current = try store.activeConsent(for: scope, at: now) else { return }
-            if current != previousConsent { clearGoalSearch() }
+            if current != previousConsent {
+                clearGoalSearch()
+                clearConflicts()
+            }
             consent = current
+            let firstPage = try store.preferenceConflictPage(for: current, at: now)
+            conflicts = firstPage.conflicts
+            nextConflict = firstPage.next
             if submittedQuery.isEmpty {
                 preferences = try store.preferences(for: current, at: now)
             } else {

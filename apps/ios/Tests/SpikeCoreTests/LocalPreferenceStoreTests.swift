@@ -84,6 +84,175 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertTrue(try store.preferences(for: consent, at: now).isEmpty)
     }
 
+    func testOnlyExplicitConflictPersistsAsOneUnorderedPairWithoutChangingPreferences() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let other = try store.optIn(for: PreferenceScope(ownerID: scope.ownerID, conversationID: UUID()),
+                                   until: end, at: now)
+        _ = try store.savePreference("Synthetic brief reply", evidenceNote: "Synthetic instruction A",
+                                     for: consent, until: end, at: now)
+        _ = try store.savePreference("Synthetic detailed reply", evidenceNote: "Synthetic instruction B",
+                                     for: consent, until: end, at: now)
+        let preferences = try store.preferences(for: consent, at: now)
+        let export = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
+        XCTAssertTrue(try store.preferenceConflicts(for: consent, at: now).isEmpty)
+        XCTAssertThrowsError(try store.recordPreferenceConflict(preferences[0], preferences[0], for: consent, at: now))
+        XCTAssertThrowsError(try store.recordPreferenceConflict(preferences[0], preferences[1], for: other, at: now))
+        try store.recordPreferenceConflict(preferences[0], preferences[1], for: consent, at: now)
+        let prior = try XCTUnwrap(store.preferenceConflicts(for: consent, at: now).first)
+        try store.recordPreferenceConflict(preferences[1], preferences[0], for: consent, at: now)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        let conflicts = try reopened.preferenceConflicts(for: consent, at: now)
+        XCTAssertEqual(conflicts.count, 1)
+        let current = try XCTUnwrap(conflicts.first)
+        XCTAssertEqual(Set([current.first.id, current.second.id]), Set(preferences.map(\.id)))
+        XCTAssertEqual(Set([current.first.evidenceID, current.second.evidenceID]), Set(preferences.map(\.evidenceID)))
+        XCTAssertTrue(try reopened.preferenceConflicts(for: other, at: now).isEmpty)
+        XCTAssertEqual(try reopened.withPreferenceExport(for: consent, clock: { now }) { $0 }, export)
+        XCTAssertThrowsError(try reopened.removePreferenceConflict(prior, for: consent, at: now))
+        try reopened.removePreferenceConflict(current, for: consent, at: now)
+        XCTAssertTrue(try reopened.preferenceConflicts(for: consent, at: now).isEmpty)
+        XCTAssertEqual(try reopened.withPreferenceExport(for: consent, clock: { now }) { $0 }, export)
+    }
+
+    func testConflictPaginationReachesOlderMarkersAndRemovalPreservesNewerOnes() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        for index in 0..<7 {
+            _ = try store.savePreference("Synthetic preference \(index)", evidenceNote: "Synthetic source \(index)",
+                                         for: consent, until: end, at: now)
+        }
+        let preferences = try store.preferences(for: consent, at: now)
+        var index = 0
+        for first in preferences.indices {
+            for second in preferences.indices where second > first {
+                index += 1
+                let time = now.addingTimeInterval(TimeInterval(index <= 2 ? 1 : index))
+                try store.recordPreferenceConflict(preferences[first], preferences[second], for: consent, at: time)
+            }
+        }
+
+        let later = now.addingTimeInterval(30)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        let firstPage = try reopened.preferenceConflictPage(for: consent, at: later)
+        XCTAssertEqual(firstPage.conflicts.count, 20)
+        let cursor = try XCTUnwrap(firstPage.next)
+        let secondPage = try reopened.preferenceConflictPage(for: consent, at: later, after: cursor)
+        let older = try XCTUnwrap(secondPage.conflicts.first)
+        XCTAssertEqual(secondPage.conflicts.count, 1)
+        XCTAssertNil(secondPage.next)
+        XCTAssertEqual(cursor.recordedAt, older.recordedAt)
+        XCTAssertTrue(cursor.id.first.uuidString < older.id.first.uuidString ||
+                      (cursor.id.first == older.id.first && cursor.id.second.uuidString < older.id.second.uuidString))
+        XCTAssertEqual(Set((firstPage.conflicts + secondPage.conflicts).map(\.id)).count, 21)
+
+        try reopened.removePreferenceConflict(older, for: consent, at: later)
+        let remaining = try reopened.preferenceConflictPage(for: consent, at: later)
+        XCTAssertEqual(remaining.conflicts.map(\.id), firstPage.conflicts.map(\.id))
+        XCTAssertNil(remaining.next)
+        XCTAssertEqual(try reopened.preferences(for: consent, at: later).map(\.id), preferences.map(\.id))
+    }
+
+    func testConflictPageRejectsWrongScopeStaleCursorAndRevokedConsent() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let other = try store.optIn(for: PreferenceScope(ownerID: scope.ownerID, conversationID: UUID()),
+                                   until: end, at: now)
+        for index in 0..<3 {
+            _ = try store.savePreference("Synthetic preference \(index)", evidenceNote: "Synthetic source \(index)",
+                                         for: consent, until: end, at: now)
+        }
+        let preferences = try store.preferences(for: consent, at: now)
+        try store.recordPreferenceConflict(preferences[0], preferences[1], for: consent, at: now)
+        try store.recordPreferenceConflict(preferences[0], preferences[2], for: consent, at: now)
+        let page = try store.preferenceConflictPage(for: consent, at: now, limit: 1)
+        let cursor = try XCTUnwrap(page.next)
+        XCTAssertThrowsError(try store.preferenceConflictPage(for: other, at: now, after: cursor)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+
+        let secondConnection = try LocalPreferenceStore(url: url, key: key)
+        try secondConnection.recordPreferenceConflict(cursor.first, cursor.second, for: consent, at: now)
+        XCTAssertThrowsError(try store.preferenceConflictPage(for: consent, at: now, after: cursor)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .staleConflict)
+        }
+        let refreshed = try store.preferenceConflictPage(for: consent, at: now, limit: 1)
+        let current = try XCTUnwrap(refreshed.next)
+        try secondConnection.revoke(consent)
+        XCTAssertThrowsError(try store.preferenceConflictPage(for: consent, at: now, after: current)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .inactiveConsent)
+        }
+    }
+
+    func testConflictSaveRejectsStaleSelectionsAndCorrectionInvalidatesCurrentConflict() throws {
+        let firstStore = try LocalPreferenceStore(url: url, key: key)
+        let secondStore = try LocalPreferenceStore(url: url, key: key)
+        let consent = try firstStore.optIn(for: scope, until: end, at: now)
+        let id = try firstStore.savePreference("Synthetic first", evidenceNote: "Synthetic first source",
+                                             for: consent, until: end, at: now)
+        _ = try firstStore.savePreference("Synthetic second", evidenceNote: "Synthetic second source",
+                                          for: consent, until: end, at: now)
+        let stalePair = try firstStore.preferences(for: consent, at: now)
+        try secondStore.correctPreference(id, value: "Synthetic first correction", for: consent, at: now)
+        XCTAssertThrowsError(try firstStore.recordPreferenceConflict(stalePair[0], stalePair[1], for: consent, at: now)) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .stalePreference)
+        }
+        XCTAssertTrue(try firstStore.preferenceConflicts(for: consent, at: now).isEmpty)
+        let pair = try firstStore.preferences(for: consent, at: now)
+        try firstStore.recordPreferenceConflict(pair[0], pair[1], for: consent, at: now)
+        XCTAssertEqual(try firstStore.preferenceConflicts(for: consent, at: now).count, 1)
+        try secondStore.correctPreference(id, value: "Synthetic newer correction", for: consent, at: now)
+        XCTAssertTrue(try firstStore.preferenceConflicts(for: consent, at: now).isEmpty)
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM preference_conflict"), 0)
+    }
+
+    func testConflictsDisappearOnEvidenceDeletionExpiryAndConsentRevocation() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        let expiry = now.addingTimeInterval(5)
+        _ = try store.savePreference("Synthetic brief", evidenceNote: "Synthetic expiring source",
+                                     for: consent, until: expiry, at: now)
+        _ = try store.savePreference("Synthetic detailed", evidenceNote: "Synthetic stable source",
+                                     for: consent, until: end, at: now)
+        let pair = try store.preferences(for: consent, at: now)
+        try store.recordPreferenceConflict(pair[0], pair[1], for: consent, at: now)
+        let prior = try XCTUnwrap(store.preferenceConflicts(for: consent, at: now).first)
+        XCTAssertTrue(try store.preferenceConflicts(for: consent, at: expiry).isEmpty)
+        XCTAssertThrowsError(try store.removePreferenceConflict(prior, for: consent, at: expiry))
+        XCTAssertThrowsError(try store.recordPreferenceConflict(pair[0], pair[1], for: consent, at: expiry))
+        try store.purgeExpired(at: expiry)
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM preference_conflict"), 0)
+        _ = try store.savePreference("Synthetic third", evidenceNote: "Synthetic third source",
+                                     for: consent, until: end, at: expiry)
+        let nextPair = try store.preferences(for: consent, at: expiry)
+        try store.recordPreferenceConflict(nextPair[0], nextPair[1], for: consent, at: expiry)
+        try store.deleteEvidence(nextPair[1].evidenceID, for: consent)
+        XCTAssertTrue(try store.preferenceConflicts(for: consent, at: expiry).isEmpty)
+        _ = try store.savePreference("Synthetic fourth", evidenceNote: "Synthetic fourth source",
+                                     for: consent, until: end, at: expiry)
+        let finalPair = try store.preferences(for: consent, at: expiry)
+        try store.recordPreferenceConflict(finalPair[0], finalPair[1], for: consent, at: expiry)
+        try store.revoke(consent)
+        XCTAssertThrowsError(try store.preferenceConflicts(for: consent, at: expiry))
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM preference_conflict"), 0)
+    }
+
+    func testConflictCiphertextCannotBeTransplantedAcrossPreferencePairs() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        for index in 1...3 {
+            _ = try store.savePreference("Synthetic preference \(index)", evidenceNote: "Synthetic source \(index)",
+                                         for: consent, until: end, at: now)
+        }
+        let preferences = try store.preferences(for: consent, at: now)
+        try store.recordPreferenceConflict(preferences[0], preferences[1], for: consent, at: now)
+        try store.recordPreferenceConflict(preferences[0], preferences[2], for: consent, at: now.addingTimeInterval(1))
+        try execute("UPDATE preference_conflict SET payload = (SELECT payload FROM preference_conflict ORDER BY recorded_at LIMIT 1)")
+        XCTAssertThrowsError(try store.preferenceConflicts(for: consent, at: now.addingTimeInterval(1))) {
+            XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .unreadable)
+        }
+    }
+
     func testContextualRetrievalReturnsScopedMatchesWithEvidence() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let consent = try store.optIn(for: scope, until: end, at: now)
@@ -637,7 +806,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
     func testMigrationInitializesOnceAndRejectsFutureSchema() throws {
         try execute("PRAGMA user_version = 0")
         let store = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 2)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 3)
         _ = try store.optIn(for: scope, until: end, at: now)
         _ = try LocalPreferenceStore(url: url, key: key)
         XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
@@ -645,6 +814,28 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: key))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 77)
         XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
+    }
+
+    func testConflictMigrationFromVersionTwoPreservesPreferencesAndGoals() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let consent = try store.optIn(for: scope, until: end, at: now)
+        _ = try store.savePreference("Synthetic v2 preference", evidenceNote: "Synthetic preference source",
+                                     for: consent, until: end, at: now)
+        let goal = try store.saveCommunicationGoal("Synthetic v2 goal", evidenceNote: "Synthetic goal source",
+                                                   for: consent, until: end, at: now)
+        let previousPreferences = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
+        let previousGoals = try store.withCommunicationGoalExport(for: consent, clock: { now }) { $0 }
+        try execute("DROP TABLE preference_conflict; PRAGMA user_version = 2")
+        XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 2)
+        XCTAssertEqual(try scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name = 'preference_conflict'"), 0)
+
+        let migrated = try LocalPreferenceStore(url: url, key: key)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 3)
+        XCTAssertEqual(try migrated.withPreferenceExport(for: consent, clock: { now }) { $0 }, previousPreferences)
+        XCTAssertEqual(try migrated.withCommunicationGoalExport(for: consent, clock: { now }) { $0 }, previousGoals)
+        XCTAssertEqual(try migrated.communicationGoals(for: consent, at: now).map(\.id), [goal])
+        XCTAssertTrue(try migrated.preferenceConflicts(for: consent, at: now).isEmpty)
     }
 
     func testGoalMigrationAuthenticatesBeforeUpgradingAndPreservesLegacyPreferenceExport() throws {
@@ -655,7 +846,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         let before = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
         let evidence = try textValue("SELECT hex(payload) FROM evidence")
         let preference = try textValue("SELECT hex(payload) FROM preference")
-        try execute("DROP TABLE IF EXISTS communication_goal; PRAGMA user_version = 1")
+        try execute("DROP TABLE preference_conflict; DROP TABLE communication_goal; PRAGMA user_version = 1")
 
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 1)
@@ -667,7 +858,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         try execute("DROP TABLE communication_goal")
 
         let migrated = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 2)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 3)
         XCTAssertEqual(try textValue("SELECT hex(payload) FROM evidence"), evidence)
         XCTAssertEqual(try textValue("SELECT hex(payload) FROM preference"), preference)
         XCTAssertEqual(try migrated.withPreferenceExport(for: consent, clock: { now }) { $0 }, before)
