@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ReplyKit 是 iOS 對話助理。核對聊天截圖中的文字，從不同角度理解對話、比較回覆，再用自己的方式回答。">
+  <meta name="theme-color" content="#faf9f1">
+  <meta property="og:title" content="ReplyKit｜把心裡的話，好好說出口。">
+  <meta property="og:description" content="從一張聊天截圖開始，理解對話、比較回覆，找到你想說的那一句。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="/replykit-icon.png" type="image/png">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+  <title>ReplyKit｜把心裡的話，好好說出口。</title>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main-content">跳到主要內容</a>
+  <header class="header wrap">
+    <a class="wordmark" href="#top" aria-label="ReplyKit 首頁"><img src="/replykit-icon.png" width="34" height="34" alt=""><span>ReplyKit<span class="wordmark-dot" aria-hidden="true">.</span></span></a>
+    <nav aria-label="主選單">
+      <a class="nav-flow" href="#how">使用方式</a>
+      <a class="nav-privacy" href="#privacy">隱私</a>
+      <a class="nav-demo" href="#demo">玩玩看 <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="intro-label"><span class="status-dot" aria-hidden="true"></span> iOS 對話助理</p>
+        <h1 id="hero-title"><span>把心裡的話，</span><span class="hero-accent">好好說出口<span class="hero-period">。</span></span></h1>
+        <p class="hero-description">從一張聊天截圖開始。看懂對方可能的意思、比較幾種回法，再選出你想說的那一句。</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#demo">試玩互動預覽 <span aria-hidden="true">↗</span></a>
+          <a class="quiet-link" href="#how">怎麼使用 <span aria-hidden="true">↓</span></a>
+        </div>
+        <div class="hero-note"><span class="lock-icon" aria-hidden="true"></span>先核對分享文字，訊息由你親手送出。</div>
+      </div>
+
+      <figure class="demo" id="demo" aria-label="手機互動預覽">
+        <div class="demo-stage">
+          <p class="demo-marker"><span class="status-dot" aria-hidden="true"></span> 互動預覽</p>
+          <div class="studio-art" aria-hidden="true">
+            <div class="orbit orbit-outer"></div><div class="orbit orbit-inner"></div>
+            <div class="sparkle sparkle-one"></div><div class="sparkle sparkle-two"></div><div class="sparkle sparkle-three"></div>
+            <div class="bubble-mascot"><i></i><i></i><b></b></div>
+            <div class="small-bubble"><i></i><i></i><i></i></div>
+          </div>
+          <div class="phone">
+            <div class="phone-screen">
+              <div class="phone-status" aria-hidden="true"><span>9:41</span><i></i><span class="phone-signal"><b></b><b></b><b></b></span></div>
+              <div class="phone-content" id="phone-content">
+                <div class="conversation-head">
+                  <span class="avatar avatar-mint" aria-hidden="true">M</span>
+                  <div><strong>週末小聚</strong><small>你和 Mina</small></div>
+                </div>
+                <p class="chat-time">今天 14:28</p>
+                <div class="thread">
+                  <p class="message message-incoming">週六還要一起去看展嗎？</p>
+                  <p class="message message-outgoing">我可以！你想先訂票嗎？</p>
+                  <p class="message message-incoming">都可以，你決定就好。</p>
+                </div>
+                <div class="phone-share">
+                  <div class="share-title"><img src="/replykit-icon.png" width="27" height="27" alt=""> <strong>ReplyKit 截圖助理</strong></div>
+                  <p>一起想想，這句話怎麼接。</p>
+                  <button class="phone-button" type="button" data-action="review">分享截圖 <span aria-hidden="true">↗</span></button>
+                </div>
+              </div>
+              <div class="phone-home" aria-hidden="true"></div>
+            </div>
+          </div>
+        </div>
+        <figcaption class="demo-caption">
+          <span>換一段對話</span>
+          <div class="scene-picker" role="group" aria-label="切換預覽情境">
+            <button type="button" data-scene="plans" aria-pressed="true">約行程</button>
+            <button type="button" data-scene="work" aria-pressed="false">聊工作</button>
+            <button type="button" data-scene="friend" aria-pressed="false">跟朋友聊</button>
+          </div>
+        </figcaption>
+        <p class="sr-only" id="demo-status" role="status" aria-live="polite"></p>
+        <noscript><p class="script-note">開啟 JavaScript 後即可操作預覽。</p></noscript>
+      </figure>
+    </section>
+
+    <section class="flow wrap" id="how" aria-labelledby="flow-title">
+      <div class="flow-heading">
+        <h2 id="flow-title">留幾秒，<br>想好再回。</h2>
+        <p>當一句話有好幾種讀法，先看看有哪些選擇，再決定要怎麼答。</p>
+      </div>
+      <ol class="steps">
+        <li class="step step-capture">
+          <div class="step-illustration capture-art" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+          <h3>分享聊天截圖</h3>
+          <p>從 iOS 分享選單開啟 ReplyKit 截圖助理。</p>
+        </li>
+        <li class="step step-read">
+          <div class="step-illustration read-art" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+          <h3>核對內容、比較回法</h3>
+          <p>修正辨識文字後再確認，看看不同解讀與回覆可能帶來的感受。</p>
+        </li>
+        <li class="step step-return">
+          <div class="step-illustration return-art" aria-hidden="true"><i></i><b></b></div>
+          <h3>回原聊天室貼上</h3>
+          <p>選中喜歡的草稿，複製回原聊天室。最後一句由你決定。</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="privacy wrap" id="privacy" aria-labelledby="privacy-title">
+      <div class="privacy-card">
+        <div>
+          <div class="privacy-icon" aria-hidden="true"><span class="lock-icon"></span></div>
+          <h2 id="privacy-title">你的對話，由你掌握。</h2>
+        </div>
+        <dl>
+          <div><dt>截圖在手機上辨識</dt><dd>先看清楚辨識出的文字，刪去暱稱、通知或這次用不到的內容。</dd></div>
+          <div><dt>分享前先確認</dt><dd>使用代管 AI 時，畫面會告訴你哪些文字會傳送，以及由哪個模型處理。</dd></div>
+          <div><dt>由你複製、貼上和送出</dt><dd>可以在原聊天室把建議改成自己的語氣，再自己決定要不要送出。</dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer wrap">
+    <a class="wordmark" href="#top" aria-label="ReplyKit 回到頁首"><img src="/replykit-icon.png" width="30" height="30" alt=""><span>ReplyKit<span class="wordmark-dot" aria-hidden="true">.</span></span></a>
+    <p>網站預覽使用範例對話，操作在瀏覽器內完成。</p>
+    <a class="quiet-link footer-link" href="https://github.com/AiBuilderProgram4Team/replykit">GitHub <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>
