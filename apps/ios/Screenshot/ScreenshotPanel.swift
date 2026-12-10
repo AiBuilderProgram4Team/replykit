@@ -6,6 +6,7 @@ struct ScreenshotPanel: View {
     let cancel: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var isEditing: Bool
 
     var body: some View {
         switch model.phase {
@@ -87,7 +88,10 @@ struct ScreenshotPanel: View {
                 Text("文字太長，請只留下這次要討論的訊息。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            Button("使用這段對話", action: model.confirm)
+            Button("使用這段對話") {
+                isEditing = false
+                model.confirm()
+            }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(!model.canConfirm)
@@ -136,6 +140,7 @@ struct ScreenshotPanel: View {
         HStack(spacing: 6) {
             ForEach(modes, id: \.self) { mode in
                 Button {
+                    isEditing = false
                     model.mode = mode
                 } label: {
                     Text(mode.rawValue)
@@ -201,7 +206,10 @@ struct ScreenshotPanel: View {
             Text("輸入一句想檢查的話，保留你的原意。")
                 .font(.footnote).foregroundStyle(.secondary)
             editor("想檢查的草稿", text: $model.draft, id: "screenshotDraft", height: 102)
-            Button("檢查語氣", action: model.reviewDraft)
+            Button("檢查語氣") {
+                isEditing = false
+                model.reviewDraft()
+            }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(!model.canReview)
@@ -226,8 +234,8 @@ struct ScreenshotPanel: View {
                 Text("由裝置端 AI 回答。").font(.footnote).foregroundStyle(.secondary)
                 ForEach(model.discussion.turns) { turn in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(turn.question).font(.subheadline.weight(.semibold))
-                        Text(turn.response.answer)
+                        Text(verbatim: turn.question).font(.subheadline.weight(.semibold))
+                        Text(verbatim: turn.response.answer)
                         if let draft = turn.response.replyDraft {
                             detail("可用的回覆草稿", text: draft)
                             Button("複製草稿並返回") { model.copyDraft(for: turn, write: copy) }
@@ -247,7 +255,10 @@ struct ScreenshotPanel: View {
                         Text("正在停止前一次回答…")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
-                        Button("詢問裝置端 AI", action: model.ask)
+                        Button("詢問裝置端 AI") {
+                            isEditing = false
+                            model.ask()
+                        }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
                             .disabled(!model.canAsk)
@@ -269,6 +280,7 @@ struct ScreenshotPanel: View {
             Text(title).font(.subheadline.weight(.medium))
             TextEditor(text: text)
                 .font(.body)
+                .focused($isEditing)
                 .frame(minHeight: height, maxHeight: height)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
