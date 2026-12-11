@@ -75,7 +75,14 @@ class SkillMarketplace:
                 or any(type(field) is not str for field in fields.values())
                 or type(digest) is not str or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
             raise SkillExchangeRejected("invalid marketplace review pin")
-        entry = self._entries.get(SkillPackagePin(**fields))
-        if entry is None or entry.archive_digest != digest:
-            raise SkillExchangeRejected("marketplace review requires an exact approved archive")
+        entry = self._require_entry(SkillPackagePin(**fields), digest)
         return entry.archive
+
+    def require_approved_entry(self, pin: SkillPackagePin, archive_digest: str) -> None:
+        self._require_entry(pin, archive_digest)
+
+    def _require_entry(self, pin: SkillPackagePin, digest: str) -> _MarketplaceEntry:
+        entry = self._entries.get(pin)
+        if entry is None or entry.archive_digest != digest:
+            raise SkillExchangeRejected("marketplace requires an exact approved archive")
+        return entry

@@ -13,6 +13,7 @@ struct SkillArchiveImportView: View {
     @State private var marketplacePhase = MarketplacePhase.idle
     @State private var marketplaceQuery = ""
     @State private var marketplaceCapability: SkillOperatorClient.Capability?
+    @State private var marketplaceReportTarget: MarketplaceReportTarget?
     @State private var isPickerPresented = false
     @State private var isConfirmationPresented = false
     @State private var isRollbackConfirmationPresented = false
@@ -64,6 +65,11 @@ struct SkillArchiveImportView: View {
             if case .loading = self { return true }
             return false
         }
+    }
+
+    private struct MarketplaceReportTarget: Identifiable {
+        let entry: SkillOperatorClient.MarketplaceEntry
+        var id: SkillOperatorClient.Pin { entry.package.pin }
     }
 
     private enum ActivationPhase {
@@ -150,6 +156,12 @@ struct SkillArchiveImportView: View {
             switch result {
             case .success(let file): phase = .selected(file)
             case .failure: phase = .failed("無法開啟檔案，請重新選擇 ZIP。")
+            }
+        }
+        .sheet(item: $marketplaceReportTarget) { target in
+            MarketplaceReportSheet(client: client, entry: target.entry) {
+                guard case .loaded(let entries) = marketplacePhase else { return }
+                marketplacePhase = .loaded(entries.filter { $0.package.pin != target.id })
             }
         }
         .alert("確定安裝這個技能版本？", isPresented: $isConfirmationPresented) {
@@ -265,6 +277,12 @@ struct SkillArchiveImportView: View {
                 .buttonStyle(.bordered)
                 .disabled(isBusy)
                 .accessibilityIdentifier("skillMarketplaceReview-\(package.pin.name)-\(package.pin.version)")
+            Button("回報問題", systemImage: "flag") {
+                marketplaceReportTarget = MarketplaceReportTarget(entry: entry)
+            }
+            .buttonStyle(.borderless)
+            .disabled(isBusy)
+            .accessibilityIdentifier("skillMarketplaceReport-\(package.pin.name)-\(package.pin.version)")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -768,6 +786,142 @@ struct SkillArchiveImportView: View {
                     activationPhase = .failed("無法確認停用結果。請檢查審查服務狀態。")
                 }
             }
+        }
+    }
+}
+
+private struct MarketplaceReportSheet: View {
+    let client: SkillOperatorClient
+    let entry: SkillOperatorClient.MarketplaceEntry
+    let onListingUnavailable: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var reason: SkillOperatorClient.MarketplaceReportReason?
+    @State private var phase = Phase.selecting
+    @State private var operation: Task<Void, Never>?
+
+    private enum Phase: Equatable {
+        case selecting
+        case sending
+        case received
+        case failed(String, retryable: Bool)
+
+        var canChooseReason: Bool {
+            switch self {
+            case .selecting, .failed(_, true): true
+            default: false
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("技能版本") {
+                    Text(verbatim: "\(entry.package.pin.name) \(entry.package.pin.version)")
+                    Text("回報只包含技能版本、套件摘要與所選原因。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                statusSection
+
+                if phase.canChooseReason || phase == .sending {
+                    Section("問題類型") {
+                        ForEach(SkillOperatorClient.MarketplaceReportReason.allCases, id: \.self) { choice in
+                            Button {
+                                reason = choice
+                                phase = .selecting
+                            } label: {
+                                Label(title(choice), systemImage: reason == choice ? "checkmark.circle.fill" : "circle")
+                            }
+                            .accessibilityAddTraits(reason == choice ? .isSelected : [])
+                            .accessibilityIdentifier("skillMarketplaceReportReason-\(choice.rawValue)")
+                            .disabled(phase == .sending)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("回報技能問題")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if phase.canChooseReason || phase == .sending {
+                        Button("取消", role: .cancel) { dismiss() }
+                            .accessibilityIdentifier("skillMarketplaceReportCancel")
+                            .disabled(phase == .sending)
+                    } else {
+                        Button("完成") { dismiss() }
+                            .accessibilityIdentifier("skillMarketplaceReportDone")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if phase.canChooseReason || phase == .sending {
+                        Button("送出回報", action: submit)
+                            .accessibilityIdentifier("skillMarketplaceReportSubmit")
+                            .disabled(reason == nil || phase == .sending)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(phase == .sending)
+        .onDisappear { operation?.cancel() }
+    }
+
+    @ViewBuilder
+    private var statusSection: some View {
+        switch phase {
+        case .selecting:
+            EmptyView()
+        case .sending:
+            Section { ProgressView("正在送出回報") }
+        case .received:
+            Section {
+                Label("已收到回報", systemImage: "checkmark.circle")
+                    .accessibilityIdentifier("skillMarketplaceReportReceived")
+            }
+        case .failed(let message, _):
+            Section {
+                Label { Text(verbatim: message) } icon: { Image(systemName: "exclamationmark.circle") }
+                    .accessibilityIdentifier("skillMarketplaceReportFailure")
+            }
+        }
+    }
+
+    private func submit() {
+        guard phase.canChooseReason, let reason else { return }
+        phase = .sending
+        operation = Task {
+            do {
+                try await client.reportMarketplace(entry, reason: reason)
+                try Task.checkCancellation()
+                phase = .received
+            } catch {
+                guard !Task.isCancelled else { return }
+                switch error {
+                case SkillOperatorClient.Failure.skillWithdrawn:
+                    onListingUnavailable()
+                    phase = .failed("這個技能版本已下架。", retryable: false)
+                case SkillOperatorClient.Failure.marketplaceEntryUnavailable:
+                    onListingUnavailable()
+                    phase = .failed("這個技能版本已變更。請重新載入市集。", retryable: false)
+                case SkillOperatorClient.Failure.pairingUnavailable:
+                    phase = .failed("配對已失效。請重新配對後再回報。", retryable: false)
+                case SkillOperatorClient.Failure.marketplaceReportingUnavailable:
+                    phase = .failed("本機審查服務目前無法接受回報。請稍後再試。", retryable: true)
+                default:
+                    phase = .failed("無法確認回報結果。請檢查連線後重試。", retryable: true)
+                }
+            }
+        }
+    }
+
+    private func title(_ reason: SkillOperatorClient.MarketplaceReportReason) -> LocalizedStringKey {
+        switch reason {
+        case .security: "安全疑慮"
+        case .privacy: "隱私疑慮"
+        case .misleading: "資訊不實"
+        case .other: "其他問題"
         }
     }
 }

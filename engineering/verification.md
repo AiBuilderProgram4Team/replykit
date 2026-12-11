@@ -3,6 +3,8 @@
 
 `./dev verify ios-simulator-case testLocalSessionKeepsUnconfirmedRepeatedLines` replays a named `OfflineFlowUITests` method on a fresh Simulator. Pass additional method names to replay them together. Record focused and full suite results separately.
 
+`./dev verify ios-marketplace` starts an isolated loopback operator with synthetic skill archives and replays exact-version withdrawal and explicit issue reporting on a fresh iPhone Simulator.
+
 `./dev verify gateway` runs both synthetic HTTP checks on loopback. `./dev verify self-host` uses Docker Compose to replay that contract across container startup and recreation. Both use fixture providers.
 
 `./dev verify external-agents` runs the locked offline checks, the fixture SDK tests using Node 26 and the frozen external-agent rehearsal. The synthetic endpoints must not be used for live provider or private conversation evidence.

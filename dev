@@ -210,6 +210,8 @@ def main():
         run(sys.executable, '-m', 'services.runtime.smoke_gateway', '--limited-fixture')
     elif args == ['verify', 'self-host']:
         run(sys.executable, '-m', 'deploy.fixture.verify')
+    elif args == ['verify', 'ios-marketplace']:
+        run(sys.executable, '-m', 'apps.ios.Tests.SimulatorUITests.run_marketplace')
     elif len(args) > 2 and args[:2] == ['verify', 'ios-simulator-case']:
         run('apps/ios/Tests/SimulatorUITests/run.sh', *args[2:])
     elif args in (['verify', 'ios'], ['verify', 'ios-simulator']):
@@ -231,7 +233,7 @@ def main():
     else:
         raise ValueError(
             'Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | '
-            'verify offline|external-agents|gateway|self-host|ios|ios-simulator|android|android-emulator | '
+            'verify offline|external-agents|gateway|self-host|ios|ios-simulator|ios-marketplace|android|android-emulator | '
             'verify ios-simulator-case testMethod [testMethod ...] | '
             'pstack prepare | pstack install SHA | pstack verify'
         )

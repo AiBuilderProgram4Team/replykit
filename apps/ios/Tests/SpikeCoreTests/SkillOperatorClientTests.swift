@@ -147,6 +147,123 @@ final class SkillOperatorClientTests: XCTestCase {
         }
     }
 
+    func testMarketplaceReportOnlySendsTheExactListingAndChosenReason() throws {
+        let client = try makeClient()
+        let entry = try XCTUnwrap(client.decodeMarketplace(json(["entries": [marketplaceEntryWire()]])).first)
+        for reason in SkillOperatorClient.MarketplaceReportReason.allCases {
+            let request = try client.marketplaceReportRequest(entry, reason: reason)
+            XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/marketplace-report")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+            XCTAssertFalse(request.httpShouldHandleCookies)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            XCTAssertEqual(Set(fields.keys), ["pin", "archive_digest", "reason"])
+            XCTAssertEqual(fields["pin"] as? [String: String], wirePin())
+            XCTAssertEqual(fields["archive_digest"] as? String, entry.archiveDigest)
+            XCTAssertEqual(fields["reason"] as? String, reason.rawValue)
+        }
+        XCTAssertEqual(Set(SkillOperatorClient.MarketplaceReportReason.allCases.map(\.rawValue)),
+                       ["security", "privacy", "misleading", "other"])
+    }
+
+    func testMarketplaceReportCannotReuseAListingAcrossPairingsOrAfterExpiry() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: SkillOperatorClient.pairingFilename)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let bytes = try json(pairing())
+        try bytes.write(to: file)
+        let client = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        let entry = try XCTUnwrap(client.decodeMarketplace(json(["entries": [marketplaceEntryWire()]])).first)
+        XCTAssertNoThrow(try client.marketplaceReportRequest(entry, reason: .privacy, at: now))
+
+        func assertUnavailable(_ contender: SkillOperatorClient, at date: Date) {
+            XCTAssertThrowsError(try contender.marketplaceReportRequest(entry, reason: .privacy, at: date)) {
+                guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else {
+                    return XCTFail("Expected expired or changed pairing to reject the report")
+                }
+            }
+        }
+
+        assertUnavailable(client, at: now.addingTimeInterval(600))
+        assertUnavailable(try makeClient(), at: now)
+        try (bytes + Data("\n".utf8)).write(to: file)
+        assertUnavailable(client, at: now)
+        assertUnavailable(try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now)), at: now)
+    }
+
+    func testMarketplaceReportRequiresTheExactCanonicalReceipt() throws {
+        let id = reviewID.uuidString.lowercased()
+        XCTAssertEqual(try SkillOperatorClient.decodeMarketplaceReportReceipt(
+            Data(#"{"report_id":"\#(id)","status":"received"}"#.utf8)
+        ), reviewID)
+
+        for body in [
+            #"{"report_id":"\#(id.uppercased())","status":"received"}"#,
+            #"{"report_id":"819e4e4c-e120-120f-bb33-5f62609f0135","status":"received"}"#,
+            #"{"report_id":"819e4e4c-e120-420f-1b33-5f62609f0135","status":"received"}"#,
+            #"{"report_id":"\#(id)","status":"queued"}"#,
+            #"{"report_id":"\#(id)","status":"received","status":"received"}"#,
+            #"{"report_id":"\#(id)","status":"received","extra":"value"}"#,
+            #"{"status":"received"}"#,
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.decodeMarketplaceReportReceipt(Data(body.utf8)), body)
+        }
+    }
+
+    func testMarketplaceReportDistinguishesExactStaleAndUnavailableFailures() {
+        let stale = Data(#"{"error":"marketplace_entry_unavailable"}"#.utf8)
+        let unavailable = Data(#"{"error":"marketplace_reporting_unavailable"}"#.utf8)
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 409, jsonBody: stale, marketplaceReport: true)) {
+            guard case SkillOperatorClient.Failure.marketplaceEntryUnavailable = $0 else {
+                return XCTFail("Expected a stale marketplace entry")
+            }
+        }
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 503, jsonBody: unavailable, marketplaceReport: true)) {
+            guard case SkillOperatorClient.Failure.marketplaceReportingUnavailable = $0 else {
+                return XCTFail("Expected marketplace reporting to be unavailable")
+            }
+        }
+        for (status, body) in [(409, unavailable), (503, stale), (503, Data(#"{"error":"marketplace_reporting_unavailable","error":"marketplace_reporting_unavailable"}"#.utf8))] {
+            XCTAssertThrowsError(try SkillOperatorClient.responseBody(
+                status: status, jsonBody: body, marketplaceReport: true
+            )) {
+                guard case SkillOperatorClient.Failure.invalidResponse = $0 else {
+                    return XCTFail("Unexpected response classification: \($0)")
+                }
+            }
+        }
+    }
+
+    func testMarketplaceReportDistinguishesAnAuthoritativePairingDenial() {
+        let blocked = Data(#"{"error":"policy_blocked"}"#.utf8)
+        let unauthorized = Data(#"{"error":"unauthorized"}"#.utf8)
+        for (status, body) in [(403, blocked), (401, unauthorized)] {
+            XCTAssertThrowsError(try SkillOperatorClient.responseBody(
+                status: status, jsonBody: body, marketplaceReport: true
+            )) {
+                guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else {
+                    return XCTFail("Expected the report's pairing to be rejected")
+                }
+            }
+            XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: status, jsonBody: body)) {
+                guard case SkillOperatorClient.Failure.invalidResponse = $0 else {
+                    return XCTFail("Unexpected response classification: \($0)")
+                }
+            }
+        }
+        for (status, body) in [(401, blocked), (403, unauthorized), (403, Data(#"{"error":"policy_blocked","error":"policy_blocked"}"#.utf8))] {
+            XCTAssertThrowsError(try SkillOperatorClient.responseBody(
+                status: status, jsonBody: body, marketplaceReport: true
+            )) {
+                guard case SkillOperatorClient.Failure.invalidResponse = $0 else {
+                    return XCTFail("Unexpected response classification: \($0)")
+                }
+            }
+        }
+    }
+
     func testPairedReviewUsesOnlyPrivateHTTPSAndExpiresWithTheExactPairingFile() throws {
         let directory = try pairingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

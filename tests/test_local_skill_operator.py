@@ -132,6 +132,96 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual((status, reads), (403, 0))
 
+    async def test_marketplace_reporting_is_explicitly_unavailable_without_a_report_store(self):
+        bundle = archive()
+        pin = SkillPackagePin(**LocalSkillOperator().review(bundle)["package"]["pin"])
+        marketplace = SkillMarketplace(((pin, bundle),), permission_ceiling=frozenset({"selected_context"}))
+        self.app = create_app(self.token, self.operator, marketplace=marketplace)
+        _, catalog, _ = await self.post("/v1/local-skills/marketplace", b"", method="GET")
+        entry, = catalog["entries"]
+        report = json.dumps({
+            "pin": entry["package"]["pin"], "archive_digest": entry["archive_digest"], "reason": "privacy",
+        }).encode()
+        path = "/v1/local-skills/marketplace-report"
+        self.assertEqual((await self.post(path, report, token="wrong"))[::2], (401, 0))
+        self.assertEqual((await self.post(path, report))[:2], (503, {"error": "marketplace_reporting_unavailable"}))
+
+    async def test_marketplace_reporting_is_unavailable_without_withdrawal_policy(self):
+        marketplace, reports, _, payload = self.report_fixture()
+        self.app = create_app(self.token, LocalSkillOperator(), marketplace=marketplace, market_reports=reports)
+        self.assertEqual((await self.post("/v1/local-skills/marketplace-report", json.dumps(payload).encode()))[:2],
+                         (503, {"error": "marketplace_reporting_unavailable"}))
+        self.assertEqual(reports.rows(), [])
+
+    def report_fixture(self):
+        from services.runtime.skill_marketplace_reports import MarketplaceReports
+        from services.runtime.skill_marketplace_withdrawals import SkillMarketplaceWithdrawals
+        from tests.test_skill_marketplace_reports import empty_queue
+
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        private = Path(folder.name).resolve()
+        reports = MarketplaceReports(empty_queue(private / "reports.json"))
+        withdrawals = private / "withdrawals.json"
+        withdrawals.write_text(json.dumps({"format": "replykit-skill-withdrawals/v1", "pins": []}))
+        withdrawals.chmod(0o600)
+        self.operator = LocalSkillOperator(clock=lambda: self.now, withdrawals=SkillMarketplaceWithdrawals(withdrawals))
+        bundle = archive()
+        pin = SkillPackagePin(**LocalSkillOperator().review(bundle)["package"]["pin"])
+        marketplace = SkillMarketplace(((pin, bundle),), permission_ceiling=frozenset({"selected_context"}))
+        entry, = marketplace.catalog()["entries"]
+        payload = {"pin": entry["package"]["pin"], "archive_digest": entry["archive_digest"], "reason": "security"}
+        return marketplace, reports, withdrawals, payload
+
+    async def test_marketplace_report_accepts_only_exact_public_metadata_and_does_not_install(self):
+        marketplace, reports, withdrawals, payload = self.report_fixture()
+        self.app = create_app(self.token, self.operator, marketplace=marketplace, market_reports=reports)
+        path = "/v1/local-skills/marketplace-report"
+        self.assertEqual((await self.post(path, json.dumps(payload).encode(), token="wrong"))[::2], (401, 0))
+        self.assertEqual((await self.post(path, json.dumps(payload).encode(), peer="192.168.40.81"))[::2], (403, 0))
+        for invalid in (payload | {"reason": "please see synthetic text"}, payload | {"note": "synthetic text"},
+                        payload | {"reason": ["security"]}):
+            self.assertEqual((await self.post(path, json.dumps(invalid).encode()))[:2], (400, {"error": "invalid_request"}))
+        self.assertEqual((await self.post(
+            path, json.dumps(payload).encode().replace(b'"security"', b'"security","reason":"privacy"'),
+        ))[:2], (400, {"error": "invalid_request"}))
+        for stale in (payload | {"archive_digest": "0" * 64}, payload | {"pin": payload["pin"] | {"version": "2.0.0"}}):
+            self.assertEqual((await self.post(path, json.dumps(stale).encode()))[:2],
+                             (409, {"error": "marketplace_entry_unavailable"}))
+        self.assertEqual(reports.rows(), [])
+        body = json.dumps(payload).encode()
+        status, receipt, _ = await self.post(path, body)
+        self.assertEqual(status, 200)
+        self.assertEqual(receipt.keys(), {"report_id", "status"})
+        self.assertEqual(receipt["status"], "received")
+        self.assertEqual(UUID(receipt["report_id"]).version, 4)
+        self.assertEqual((await self.post(path, body))[:2], (200, receipt))
+        self.assertEqual(reports.rows(), [{"report_id": receipt["report_id"], **payload}])
+        self.assertEqual(self.operator.installed.pins, ())
+        withdrawals.write_text(json.dumps({"format": "replykit-skill-withdrawals/v1", "pins": [payload["pin"]]}))
+        self.assertEqual((await self.post(path, body))[:2], (410, {"error": "skill_withdrawn"}))
+        self.assertEqual(len(reports.rows()), 1)
+        withdrawals.unlink()
+        self.assertEqual((await self.post(path, body))[:2], (503, {"error": "marketplace_reporting_unavailable"}))
+
+    async def test_report_rechecks_pairing_immediately_before_publication(self):
+        marketplace, reports, _, payload = self.report_fixture()
+        self.pair_operator(marketplace=marketplace, market_reports=reports)
+        verify = self.operator.withdrawn_pins
+
+        def read_policy_at_expiry():
+            pins = verify()
+            self.now += 120
+            return pins
+
+        with patch.object(self.operator, "withdrawn_pins", side_effect=read_policy_at_expiry):
+            response = await self.post(
+                "/v1/local-skills/marketplace-report", json.dumps(payload).encode(), peer="192.168.40.81",
+                host=b"192.168.40.12:8767", scheme="https",
+            )
+        self.assertEqual(response[:2], (403, {"error": "policy_blocked"}))
+        self.assertEqual(reports.rows(), [])
+
     async def test_marketplace_withdrawal_hides_exact_pin_and_denies_dependent_active_lease(self):
         core, other = archive("synthetic-core"), archive("synthetic-other")
         core_pin = SkillPackagePin(**LocalSkillOperator().review(core)["package"]["pin"])
@@ -616,12 +706,13 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(status, denial)
                 self.assertEqual(self.operator.installed, original)
 
-    def pair_operator(self, lifetime=120, *, marketplace=None):
+    def pair_operator(self, lifetime=120, *, marketplace=None, market_reports=None):
         from services.runtime.local_skill_operator import PrivateSkillPairing
 
         pairing = PrivateSkillPairing(IPv4Address("192.168.40.12"), 8767, IPv4Address("192.168.40.81"),
                                       self.now, self.now + lifetime)
-        self.app = create_app(self.token, self.operator, pairing=pairing, clock=lambda: self.now, marketplace=marketplace)
+        self.app = create_app(self.token, self.operator, pairing=pairing, clock=lambda: self.now,
+                              marketplace=marketplace, market_reports=market_reports)
 
     async def test_new_review_expiry_and_wrong_digest_cannot_install(self):
         _, first, _ = await self.review(archive())

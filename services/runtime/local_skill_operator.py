@@ -37,6 +37,9 @@ from services.runtime.skill_exchange import (
     _ARCHIVE_LIMIT, ImportPermit, InstalledSkillSet, SkillExchangeRejected, SkillInstallationApproval, SkillQuarantine,
     SkillRevisionEvidence, SkillRollbackReview,
 )
+from services.runtime.skill_marketplace_reports import (
+    MARKETPLACE_REPORT_LIMIT, MarketplaceReport, MarketplaceReports, MarketplaceReportsUnavailable,
+)
 from services.runtime.skill_marketplace_withdrawals import SkillMarketplaceWithdrawals
 from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 
@@ -161,6 +164,11 @@ class LocalSkillOperator:
         self._require_unwithdrawn(pins)
         if self._withdrawals is not None and authorize is not None:
             authorize()
+
+    def authorize_marketplace_report(self, pin: SkillPackagePin, authorize: Callable[[], None]) -> None:
+        if self._withdrawals is None:
+            raise SkillExchangeRejected("marketplace reporting requires a withdrawal ledger")
+        self._authorize_publication((pin,), authorize)
 
     @staticmethod
     def _dependency_closure(pin: SkillPackagePin,
@@ -478,7 +486,8 @@ def _receipt(installed: InstalledSkillSet) -> JSONResponse:
 
 def create_app(token: str, operator: LocalSkillOperator | None = None, *,
                pairing: PrivateSkillPairing | None = None, clock: Callable[[], float] = monotonic,
-               lifespan: Lifespan[FastAPI] | None = None, marketplace: SkillMarketplace | None = None) -> FastAPI:
+               lifespan: Lifespan[FastAPI] | None = None, marketplace: SkillMarketplace | None = None,
+               market_reports: MarketplaceReports | None = None) -> FastAPI:
     if type(token) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
         raise ValueError("configure a distinct local skill operator bearer")
     expected = token.encode("ascii")
@@ -581,6 +590,36 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
         except SkillExchangeRejected:
             return _error(409, "marketplace_entry_unavailable")
         return preview_archive(archive)
+
+    @app.post("/v1/local-skills/marketplace-report")
+    async def marketplace_report(request: Request) -> JSONResponse:
+        if marketplace is None or market_reports is None:
+            denial = request_denial(request)
+            return denial if denial is not None else _error(503, "marketplace_reporting_unavailable")
+        data = await read(request, MARKETPLACE_REPORT_LIMIT, "application/json")
+        if isinstance(data, JSONResponse):
+            return data
+        try:
+            if request.scope.get("query_string"):
+                raise ValueError("marketplace report only accepts JSON")
+            report = MarketplaceReport.from_wire(data)
+        except (ValueError, RecursionError):
+            return _error(400, "invalid_request")
+        try:
+            marketplace.require_approved_entry(report.pin, report.archive_digest)
+        except SkillExchangeRejected:
+            return _error(409, "marketplace_entry_unavailable")
+        try:
+            identifier = market_reports.record(
+                report, authorize=lambda: operator.authorize_marketplace_report(report.pin, require_pairing),
+            )
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        except SkillWithdrawn:
+            return _error(410, "skill_withdrawn")
+        except (SkillExchangeRejected, MarketplaceReportsUnavailable, OSError):
+            return _error(503, "marketplace_reporting_unavailable")
+        return _json({"report_id": identifier, "status": "received"})
 
     @app.post("/v1/local-skills/install")
     async def install_archive(request: Request) -> JSONResponse:
@@ -767,6 +806,7 @@ def main() -> None:
     parser.add_argument("--rollback-revision", nargs=3, metavar=("NAME", "VERSION", "SHA256"))
     parser.add_argument("--marketplace-revision", action="append", nargs=4, default=[], metavar=("NAME", "VERSION", "SHA256", "ARCHIVE"))
     parser.add_argument("--marketplace-withdrawals", type=Path, help="read the private, append-only withdrawal ledger")
+    parser.add_argument("--marketplace-reports", type=Path, help="accept reports into the private prepared queue")
     args = parser.parse_args()
     port_value = os.environ.get("REPLYKIT_SKILL_OPERATOR_PORT", "")
     if re.fullmatch(r"[0-9]{1,5}", port_value) is None or not 1 <= (port := int(port_value)) <= 65535:
@@ -776,6 +816,8 @@ def main() -> None:
         parser.error("private pairing requires a host, peer, TLS certificate, key, CA and pairing file")
     if args.marketplace_revision and args.marketplace_withdrawals is None:
         parser.error("a curated marketplace requires a private withdrawal ledger")
+    if args.marketplace_reports is not None and not args.marketplace_revision:
+        parser.error("marketplace reporting requires a curated marketplace")
     try:
         withdrawals = SkillMarketplaceWithdrawals(args.marketplace_withdrawals) if args.marketplace_withdrawals else None
     except (OSError, ValueError):
@@ -793,6 +835,10 @@ def main() -> None:
         ), permission_ceiling=_PERMISSIONS) if args.marketplace_revision else None
     except (OSError, ValueError):
         parser.error("marketplace requires bounded, verified archives for exact approved pins")
+    try:
+        market_reports = MarketplaceReports(args.marketplace_reports) if args.marketplace_reports is not None else None
+    except MarketplaceReportsUnavailable:
+        parser.error("provide a valid private marketplace report queue")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -819,7 +865,8 @@ def main() -> None:
             issued_at = datetime.now(timezone.utc).replace(microsecond=0)
             pairing = PrivateSkillPairing(args.lan_host, port, args.peer, now, now + _PAIRING_LIFETIME)
             token = secrets.token_urlsafe(32)
-            app = create_app(token, operator=operator, pairing=pairing, lifespan=lifespan, marketplace=marketplace)
+            app = create_app(token, operator=operator, pairing=pairing, lifespan=lifespan, marketplace=marketplace,
+                             market_reports=market_reports)
             _write_pairing(args.pairing_file, pairing, token=token, leaf=leaf, authority=authority, issued_at=issued_at)
         except (OSError, ValueError):
             parser.error("provide valid private addresses, TLS files and a new pairing path")
@@ -828,7 +875,7 @@ def main() -> None:
     else:
         try:
             app = create_app(os.environ.get("REPLYKIT_SKILL_OPERATOR_TOKEN", ""), operator=operator,
-                             lifespan=lifespan, marketplace=marketplace)
+                             lifespan=lifespan, marketplace=marketplace, market_reports=market_reports)
         except ValueError:
             parser.error("configure a distinct local skill operator bearer")
         config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, proxy_headers=False)

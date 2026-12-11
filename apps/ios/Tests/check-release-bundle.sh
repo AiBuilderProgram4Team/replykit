@@ -111,7 +111,8 @@ for bundle, info in ((app, app_info), (keyboard, keyboard_info), (screenshot, sc
         require(marker not in binary, f"Debug model demo found in {bundle.name}")
     for marker in (b"v1/local-skills", b"REPLYKIT_SKILL_OPERATOR_TOKEN", b"replykit-skill-pairing.json",
                    b"skillArchiveChoose", b"skillActivationConfirm", b"installedSkillRun",
-                   b"skillMarketplaceLoad", b"marketplace-review", b"installedSkillStatus", b"skill_withdrawn"):
+                   b"skillMarketplaceLoad", b"marketplace-review", b"installedSkillStatus", b"skill_withdrawn",
+                   b"skillMarketplaceReport", b"marketplace-report"):
         require(marker not in binary, f"Debug skill import found in {bundle.name}")
     for marker in (b"personMemoryManagedReview", b"personMemoryManagedConfirm", b"replykit-managed-test.json",
                    b"memory-review", b"memory-reply", b"workspaceManagedModelPicker"):

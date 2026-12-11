@@ -9,6 +9,7 @@ struct SkillOperatorClient: Sendable {
     private static let responseLimit = 135_168
     private static let catalogResponseLimit = 2_097_152
     private static let errorResponseLimit = 128
+    private static let reportResponseLimit = 128
     private static let pairingLimit = 16_384
     private static let timeout: TimeInterval = 10
     private static let identityKey = SymmetricKey(size: .bits256)
@@ -18,6 +19,8 @@ struct SkillOperatorClient: Sendable {
         case invalidResponse
         case pairingUnavailable
         case skillWithdrawn
+        case marketplaceEntryUnavailable
+        case marketplaceReportingUnavailable
     }
 
     enum Permission: String, Decodable, Sendable {
@@ -29,6 +32,10 @@ struct SkillOperatorClient: Sendable {
 
     enum Capability: String, Codable, Sendable {
         case reply, understand, review
+    }
+
+    enum MarketplaceReportReason: String, CaseIterable, Encodable, Sendable {
+        case security, privacy, misleading, other
     }
 
     struct Pin: Hashable, Codable, Sendable {
@@ -232,6 +239,12 @@ struct SkillOperatorClient: Sendable {
         let archive_digest: String
     }
 
+    private struct MarketplaceReportRequest: Encodable {
+        let pin: Pin
+        let archive_digest: String
+        let reason: MarketplaceReportReason
+    }
+
     private struct RollbackReviewResponse: Decodable {
         let review_id: String
         let generation: String
@@ -417,6 +430,13 @@ struct SkillOperatorClient: Sendable {
         try await decodeMarketplaceReview(send(marketplaceReviewRequest(entry)), entry: entry)
     }
 
+    func reportMarketplace(_ entry: MarketplaceEntry, reason: MarketplaceReportReason) async throws {
+        let data = try await send(
+            marketplaceReportRequest(entry, reason: reason), limit: Self.reportResponseLimit, marketplaceReport: true
+        )
+        _ = try Self.decodeMarketplaceReportReceipt(data)
+    }
+
     func reviewRollback(of catalog: Catalog) async throws -> RollbackReview {
         try await Self.decodeRollbackReview(send(rollbackReviewRequest(catalog)), catalog: catalog)
     }
@@ -461,6 +481,18 @@ struct SkillOperatorClient: Sendable {
         }
         let body = try JSONEncoder().encode(MarketplaceReviewRequest(pin: entry.package.pin, archive_digest: entry.archiveDigest))
         return request("marketplace-review", type: "application/json", body: body)
+    }
+
+    func marketplaceReportRequest(
+        _ entry: MarketplaceEntry, reason: MarketplaceReportReason, at now: Date = Date()
+    ) throws -> URLRequest {
+        guard authorizesDispatch(at: now), entry.authorization == marketplaceAuthorization else {
+            throw Failure.pairingUnavailable
+        }
+        let body = try JSONEncoder().encode(MarketplaceReportRequest(
+            pin: entry.package.pin, archive_digest: entry.archiveDigest, reason: reason
+        ))
+        return request("marketplace-report", type: "application/json", body: body)
     }
 
     func rollbackReviewRequest(_ catalog: Catalog) throws -> URLRequest {
@@ -574,6 +606,16 @@ struct SkillOperatorClient: Sendable {
         guard review.package == entry.package else { throw Failure.invalidResponse }
         review.pairingDigest = pairing?.digest
         return review
+    }
+
+    static func decodeMarketplaceReportReceipt(_ data: Data) throws -> UUID {
+        guard data.count <= reportResponseLimit,
+              let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+              let reportID = fields["report_id"], let identifier = canonicalUUID(reportID),
+              identifier.uuid.6 >> 4 == 4, identifier.uuid.8 & 0xc0 == 0x80,
+              data == Data(#"{"report_id":"\#(reportID)","status":"received"}"#.utf8)
+        else { throw Failure.invalidResponse }
+        return identifier
     }
 
     private static func hasMarketplacePackageShape(_ value: Any?) -> Bool {
@@ -739,7 +781,9 @@ struct SkillOperatorClient: Sendable {
         return request
     }
 
-    private func send(_ request: URLRequest, limit: Int = SkillOperatorClient.responseLimit) async throws -> Data {
+    private func send(
+        _ request: URLRequest, limit: Int = SkillOperatorClient.responseLimit, marketplaceReport: Bool = false
+    ) async throws -> Data {
         if let pairing {
             try Task.checkCancellation()
             guard authorizesDispatch(at: Date()) else { throw Failure.pairingUnavailable }
@@ -761,7 +805,9 @@ struct SkillOperatorClient: Sendable {
             try Task.checkCancellation()
             guard authorizesDispatch(at: Date()) else { throw Failure.pairingUnavailable }
             let bodyLimit = response.status == 200 ? limit : Self.errorResponseLimit
-            return try Self.responseBody(status: response.status, jsonBody: response.jsonBody(upTo: bodyLimit))
+            return try Self.responseBody(
+                status: response.status, jsonBody: response.jsonBody(upTo: bodyLimit), marketplaceReport: marketplaceReport
+            )
         }
 
         let configuration = URLSessionConfiguration.ephemeral
@@ -777,7 +823,8 @@ struct SkillOperatorClient: Sendable {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse,
               http.url == request.url, http.mimeType == "application/json",
-              http.statusCode == 200 || http.statusCode == 410 else { throw Failure.invalidResponse }
+              [200, 410].contains(http.statusCode) || (marketplaceReport && [401, 403, 409, 503].contains(http.statusCode))
+        else { throw Failure.invalidResponse }
         let bodyLimit = http.statusCode == 200 ? limit : Self.errorResponseLimit
         guard http.expectedContentLength <= bodyLimit else { throw Failure.invalidResponse }
         var data = Data()
@@ -786,14 +833,25 @@ struct SkillOperatorClient: Sendable {
             data.append(byte)
         }
         try Task.checkCancellation()
-        return try Self.responseBody(status: http.statusCode, jsonBody: data)
+        return try Self.responseBody(status: http.statusCode, jsonBody: data, marketplaceReport: marketplaceReport)
     }
 
-    static func responseBody(status: Int, jsonBody: Data?) throws -> Data {
+    static func responseBody(status: Int, jsonBody: Data?, marketplaceReport: Bool = false) throws -> Data {
         guard let jsonBody else { throw Failure.invalidResponse }
         if status == 200 { return jsonBody }
         if status == 410, jsonBody == Data(#"{"error":"skill_withdrawn"}"#.utf8) {
             throw Failure.skillWithdrawn
+        }
+        guard marketplaceReport else { throw Failure.invalidResponse }
+        if (status == 401 && jsonBody == Data(#"{"error":"unauthorized"}"#.utf8))
+            || (status == 403 && jsonBody == Data(#"{"error":"policy_blocked"}"#.utf8)) {
+            throw Failure.pairingUnavailable
+        }
+        if status == 409, jsonBody == Data(#"{"error":"marketplace_entry_unavailable"}"#.utf8) {
+            throw Failure.marketplaceEntryUnavailable
+        }
+        if status == 503, jsonBody == Data(#"{"error":"marketplace_reporting_unavailable"}"#.utf8) {
+            throw Failure.marketplaceReportingUnavailable
         }
         throw Failure.invalidResponse
     }

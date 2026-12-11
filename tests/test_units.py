@@ -108,6 +108,7 @@ class UnitPlanningTests(unittest.TestCase):
                 call(sys.executable, "-m", "services.runtime.smoke_gateway", "--limited-fixture"),
             ],
             "self-host": [call(sys.executable, "-m", "deploy.fixture.verify")],
+            "ios-marketplace": [call(sys.executable, "-m", "apps.ios.Tests.SimulatorUITests.run_marketplace")],
         }
         cli = DEV["main"]
         for gate, expected in checks.items():

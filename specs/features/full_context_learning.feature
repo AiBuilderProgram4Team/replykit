@@ -563,3 +563,13 @@ Feature: Verified context, learning, decision routing, and skills
     When the operator cannot validate its withdrawal ledger
     Then marketplace discovery, installation and execution are unavailable
     And installed package provenance remains reviewable
+
+  @FR-FULL-024
+  Scenario: A paired user can report a specific controlled catalog revision
+    Given a paired user has an available listing from the controlled catalog
+    When the user selects a problem category and explicitly submits the report
+    Then the local report queue records the exact pin, archive digest and selected category
+    And retrying the same request returns the same receipt
+    And choosing a category and cancelling does not create a report
+    And reporting cannot install, activate or withdraw a skill
+    And a request that includes conversation content is rejected
