@@ -13,6 +13,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -120,7 +121,7 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         catalog = SkillMarketplace((), permission_ceiling=frozenset({"selected_context"}))
         self.pair_operator(marketplace=catalog)
 
-        def expired_catalog():
+        def expired_catalog(*, excluding=()):
             self.now += 120
             return {"entries": []}
 
@@ -130,6 +131,87 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
                 host=b"192.168.40.12:8767", scheme="https",
             )
         self.assertEqual((status, reads), (403, 0))
+
+    async def test_marketplace_withdrawal_hides_exact_pin_and_denies_dependent_active_lease(self):
+        core, other = archive("synthetic-core"), archive("synthetic-other")
+        core_pin = SkillPackagePin(**LocalSkillOperator().review(core)["package"]["pin"])
+        other_pin = SkillPackagePin(**LocalSkillOperator().review(other)["package"]["pin"])
+        policy = set()
+        self.operator = LocalSkillOperator(clock=lambda: self.now, withdrawals=SimpleNamespace(snapshot=lambda: frozenset(policy)))
+        marketplace = SkillMarketplace(((core_pin, core), (other_pin, other)), permission_ceiling=frozenset({"selected_context"}))
+        self.app = create_app(self.token, self.operator, marketplace=marketplace)
+        core_package, _ = await self.install_skill(core)
+        child, receipt = await self.install_skill(archive("synthetic-child", dependencies=(core_package["pin"],)))
+        _, preview, _ = await self.activation_review(child, receipt)
+        _, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 200)
+
+        policy.add(core_pin)
+        catalog_path = "/v1/local-skills/marketplace"
+        _, catalog, _ = await self.post(catalog_path, b"", method="GET")
+        self.assertEqual([entry["package"]["pin"]["name"] for entry in catalog["entries"]], ["synthetic-other"])
+        installed = self.operator.installed_catalog()
+        self.assertEqual(installed["generation"], receipt["generation"])
+        self.assertTrue(any(package["pin"] == core_package["pin"] for package in installed["packages"]))
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[:2],
+                         (410, {"error": "skill_withdrawn"}))
+        self.assertEqual((await self.activation_review(child, receipt))[:2], (410, {"error": "skill_withdrawn"}))
+        self.assertEqual((await self.review(core))[:2], (410, {"error": "skill_withdrawn"}))
+        market_request = {"pin": core_package["pin"], "archive_digest": sha256(core).hexdigest()}
+        self.assertEqual((await self.post("/v1/local-skills/marketplace-review", json.dumps(market_request).encode()))[:2],
+                         (410, {"error": "skill_withdrawn"}))
+        _, still_ready, _ = await self.review(other)
+        self.assertEqual((await self.confirm(still_ready))[0], 200)
+
+    async def test_marketplace_withdrawal_during_install_or_rollback_publication_is_denied(self):
+        policy = set()
+        self.operator = LocalSkillOperator(clock=lambda: self.now, withdrawals=SimpleNamespace(snapshot=lambda: frozenset(policy)))
+        self.app = create_app(self.token, self.operator)
+        first, old = await self.install_skill(archive())
+        first_pin = SkillPackagePin(**first["pin"])
+        _, proposed, _ = await self.review(archive(version="2.0.0"))
+        proposed_pin = SkillPackagePin(**proposed["package"]["pin"])
+        with self.assertRaisesRegex(SkillExchangeRejected, "withdrawn"):
+            self.operator.install(UUID(proposed["review_id"]), proposed["archive_digest"], authorize=lambda: policy.add(proposed_pin))
+        self.assertEqual(str(self.operator.installed.generation), old["generation"])
+
+        _, current = await self.install_skill(archive(version="3.0.0"))
+        rollback = self.operator.review_rollback(UUID(current["generation"]), authorize=lambda: None)
+        with self.assertRaisesRegex(SkillExchangeRejected, "withdrawn"):
+            self.operator.rollback(UUID(rollback["review_id"]), UUID(rollback["generation"]), authorize=lambda: policy.add(first_pin))
+        self.assertEqual(str(self.operator.installed.generation), current["generation"])
+        self.assertIsNone(self.operator.installed_catalog()["rollback"])
+
+    async def test_marketplace_does_not_offer_rollback_to_an_unwithdrawn_pin_with_withdrawn_dependency(self):
+        policy = set()
+        self.operator = LocalSkillOperator(clock=lambda: self.now, withdrawals=SimpleNamespace(snapshot=lambda: frozenset(policy)))
+        self.app = create_app(self.token, self.operator)
+        parent, _ = await self.install_skill(archive("synthetic-parent"))
+        first, _ = await self.install_skill(archive("synthetic-dependent", dependencies=(parent["pin"],)))
+        _, receipt = await self.install_skill(archive("synthetic-dependent", version="2.0.0"))
+        self.assertEqual(self.operator.installed_catalog()["rollback"], first["pin"])
+        policy.add(SkillPackagePin(**parent["pin"]))
+        self.assertIsNone(self.operator.installed_catalog()["rollback"])
+        status, _, _ = await self.post("/v1/local-skills/rollback-review", json.dumps({"generation": receipt["generation"]}).encode())
+        self.assertEqual(status, 410)
+
+    async def test_pairing_expiry_during_the_final_withdrawal_read_prevents_installation(self):
+        times = []
+
+        def snapshot():
+            if times:
+                self.now = times.pop(0)
+            return frozenset()
+
+        self.operator = LocalSkillOperator(clock=lambda: self.now, withdrawals=SimpleNamespace(snapshot=snapshot))
+        self.pair_operator(lifetime=10)
+        endpoint = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+        _, preview, _ = await self.post("/v1/local-skills/review", archive(), media_type=b"application/zip", **endpoint)
+        times.extend((self.now, self.now + 10))
+        payload = {field: preview[field] for field in ("review_id", "archive_digest")}
+        status, _, _ = await self.post("/v1/local-skills/install", json.dumps(payload).encode(), **endpoint)
+        self.assertEqual(status, 403)
+        self.assertEqual(self.operator.installed.pins, ())
 
     async def test_operator_restart_reopens_exact_installed_state_under_fresh_authority(self):
         first, second, unpublished = archive(), archive(version="2.0.0"), archive(version="3.0.0")
@@ -620,6 +702,22 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LocalSkillCheckpointCommandTests(unittest.TestCase):
+    def test_marketplace_cli_refuses_to_serve_a_catalog_without_a_private_withdrawal_ledger(self):
+        from services.runtime.local_skill_operator import main
+
+        bundle = archive()
+        pin = LocalSkillOperator().review(bundle)["package"]["pin"]
+        with TemporaryDirectory() as tmp:
+            archive_path = Path(tmp).resolve() / "fixture.zip"
+            archive_path.write_bytes(bundle)
+            argv = ["local_skill_operator", "--marketplace-revision", pin["name"], pin["version"], pin["digest"], str(archive_path)]
+            env = {"REPLYKIT_SKILL_OPERATOR_PORT": "8767", "REPLYKIT_SKILL_OPERATOR_TOKEN": secrets.token_urlsafe()}
+            with (patch("sys.argv", argv), patch.dict(os.environ, env), patch("uvicorn.Server.run") as run,
+                  patch("sys.stderr"), self.assertRaises(SystemExit) as refusal):
+                main()
+        self.assertEqual(refusal.exception.code, 2)
+        run.assert_not_called()
+
     def test_graceful_sigterm_saves_the_checkpoint_and_its_receipt(self):
         with TemporaryDirectory() as tmp, socket.socket() as reservation:
             checkpoint_path = Path(tmp).resolve() / "installed.json"

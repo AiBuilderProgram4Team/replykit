@@ -53,8 +53,8 @@ class SkillMarketplace:
             identities.add(identity)
         self._entries = MappingProxyType(entries)
 
-    def catalog(self) -> dict:
-        pins = sorted(self._entries, key=lambda pin: (pin.name, _version_number(pin.version)))
+    def catalog(self, *, excluding: frozenset[SkillPackagePin] = frozenset()) -> dict:
+        pins = sorted(self._entries.keys() - excluding, key=lambda pin: (pin.name, _version_number(pin.version)))
         return {"entries": [
             {"package": package_summary(self._entries[pin].package),
              "archive_digest": self._entries[pin].archive_digest}

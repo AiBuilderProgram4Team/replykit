@@ -7,7 +7,7 @@ import re
 import secrets
 import ssl
 import stat
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -35,8 +35,9 @@ from services.runtime.skill_checkpoint import (
 )
 from services.runtime.skill_exchange import (
     _ARCHIVE_LIMIT, ImportPermit, InstalledSkillSet, SkillExchangeRejected, SkillInstallationApproval, SkillQuarantine,
-    SkillRollbackReview,
+    SkillRevisionEvidence, SkillRollbackReview,
 )
+from services.runtime.skill_marketplace_withdrawals import SkillMarketplaceWithdrawals
 from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 
 
@@ -54,6 +55,10 @@ class StaleSkillReview(ValueError):
 
 
 class SkillPairingExpired(ValueError):
+    pass
+
+
+class SkillWithdrawn(SkillExchangeRejected):
     pass
 
 
@@ -125,7 +130,8 @@ class _ActivationGrant:
 
 
 class LocalSkillOperator:
-    def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
+    def __init__(self, *, clock: Callable[[], float] = monotonic,
+                 withdrawals: "SkillMarketplaceWithdrawals | None" = None) -> None:
         self._scope = uuid4()
         self._registry = SkillQuarantine(self._scope)
         self._clock = clock
@@ -135,11 +141,48 @@ class LocalSkillOperator:
         self._pending_activation: _ActivationGrant | None = None
         self._active_activation: _ActivationGrant | None = None
         self._attempted_installs = 0
+        self._withdrawals = withdrawals
         self._lock = Lock()
 
     @property
     def installed(self) -> InstalledSkillSet:
         return self._registry.installed(scope=self._scope)
+
+    def withdrawn_pins(self) -> frozenset[SkillPackagePin]:
+        return self._withdrawals.snapshot() if self._withdrawals is not None else frozenset()
+
+    def _require_unwithdrawn(self, pins: Iterable[SkillPackagePin]) -> None:
+        if not self.withdrawn_pins().isdisjoint(pins):
+            raise SkillWithdrawn("skill revision or its dependency was withdrawn")
+
+    def _authorize_publication(self, pins: Iterable[SkillPackagePin], authorize: Callable[[], None] | None) -> None:
+        if authorize is not None:
+            authorize()
+        self._require_unwithdrawn(pins)
+        if self._withdrawals is not None and authorize is not None:
+            authorize()
+
+    @staticmethod
+    def _dependency_closure(pin: SkillPackagePin,
+                            dependencies: Mapping[SkillPackagePin, tuple[SkillPackagePin, ...]],
+                            *, complete: bool = True) -> set[SkillPackagePin]:
+        closure: set[SkillPackagePin] = set()
+        remaining = [pin]
+        while remaining:
+            current = remaining.pop()
+            if current in closure:
+                continue
+            if complete and current not in dependencies:
+                raise SkillExchangeRejected("skill requires exact installed dependency pins")
+            closure.add(current)
+            remaining.extend(dependencies.get(current, ()))
+        return closure
+
+    def _candidate_closure(self, package: VerifiedSkillPackage | SkillRevisionEvidence, installed: InstalledSkillSet,
+                           *, complete: bool = True) -> set[SkillPackagePin]:
+        dependencies = {revision.pin: revision.dependencies for revision in installed.revisions}
+        dependencies[package.pin] = package.dependencies
+        return self._dependency_closure(package.pin, dependencies, complete=complete)
 
     def save_installed_checkpoint(self, path: Path) -> dict:
         with self._lock:
@@ -152,11 +195,12 @@ class LocalSkillOperator:
     def reopen_installed(
         cls, path: Path, *, expected_digest: str, scope: UUID, archives: Mapping[SkillPackagePin, bytes],
         rollback: SkillPackagePin | None = None, clock: Callable[[], float] = monotonic,
+        withdrawals: "SkillMarketplaceWithdrawals | None" = None,
     ) -> "LocalSkillOperator":
         if any(type(data) is not bytes or not 0 < len(data) <= _ARCHIVE_LIMIT for data in archives.values()):
             raise SkillExchangeRejected("restore requires bounded, independently approved archives")
         grants = {pin: ArchiveRevisionGrant(ImportPermit(scope, pin, _PERMISSIONS), data) for pin, data in archives.items()}
-        operator = cls(clock=clock)
+        operator = cls(clock=clock, withdrawals=withdrawals)
         operator._registry = reopen_installed_checkpoint(path, expected_digest=expected_digest, scope=scope, grants=grants)
         operator._scope = scope
         if rollback is not None:
@@ -180,9 +224,10 @@ class LocalSkillOperator:
                 permissions, capabilities = installed.permissions_and_capabilities(previous_pin)
                 previous_package = {"pin": asdict(previous_pin), "permissions": sorted(permissions),
                                     "capabilities": sorted(capabilities)}
-            if authorize is not None:
-                authorize()
             pending = _ArchiveReview(uuid4(), sha256(data).hexdigest(), now, data, package.pin, installed.generation)
+            self._authorize_publication(self._candidate_closure(package, installed, complete=False), authorize)
+            if not pending.is_current(self._clock()):
+                raise StaleSkillReview("skill archive review is no longer current")
             self._pending = pending
             return {"review_id": str(pending.id), "archive_digest": pending.digest, "package": _package_summary(package),
                     "guidance": package.guidance(), "previous_version": previous_pin.version if previous_pin else None,
@@ -201,15 +246,17 @@ class LocalSkillOperator:
                 raise StaleSkillReview("skill archive review is no longer current")
             self._pending = None
             self._attempted_installs += 1
+            self._require_unwithdrawn((pending.pin,))
             pins = [pin for pin in installed.pins if pin.name != pending.pin.name] + [pending.pin]
             permits = tuple(ImportPermit(self._scope, pin, _PERMISSIONS) for pin in pins)
             self._registry.stage_archive(pending.data, permits[-1])
             review = self._registry.review_installation(permits, scope=self._scope)
             approval = SkillInstallationApproval(self._scope, review.review_id)
+            dependencies = {revision.pin: revision.dependencies for revision in review.entries}
+            proposed = self._dependency_closure(pending.pin, dependencies)
 
             def authorize_publication() -> None:
-                if authorize is not None:
-                    authorize()
+                self._authorize_publication(proposed, authorize)
                 if not pending.is_current(self._clock()):
                     raise StaleSkillReview("skill archive review is no longer current")
 
@@ -229,6 +276,13 @@ class LocalSkillOperator:
             target = self._rollback_target
             can_rollback = (target is not None and target.generation == installed.generation
                             and self._attempted_installs < _INSTALLATION_LIMIT)
+            if can_rollback and target is not None:
+                try:
+                    permit = ImportPermit(self._scope, target.pin, _PERMISSIONS)
+                    previous = self._registry.validate_rollback_candidate(installed.generation, permit, scope=self._scope)
+                    self._require_unwithdrawn(self._candidate_closure(previous, installed))
+                except SkillExchangeRejected:
+                    can_rollback = False
             return {"generation": str(installed.generation),
                     "packages": [_package_summary(revision) for revision in installed.revisions],
                     "rollback": asdict(target.pin) if can_rollback else None}
@@ -244,8 +298,11 @@ class LocalSkillOperator:
             self._pending_rollback = None
             permit = ImportPermit(self._scope, target.pin, _PERMISSIONS)
             review = self._registry.review_rollback(generation, permit, scope=self._scope)
-            authorize()
-            self._pending_rollback = _RollbackReview(review, now)
+            pending = _RollbackReview(review, now)
+            self._authorize_publication(self._candidate_closure(review.previous, self.installed), authorize)
+            if not pending.is_current(self._clock()):
+                raise StaleSkillReview("skill rollback review is no longer current")
+            self._pending_rollback = pending
             return {"review_id": str(review.review_id), "generation": str(review.generation),
                     "current": _package_summary(review.current), "previous": _package_summary(review.previous)}
 
@@ -260,9 +317,10 @@ class LocalSkillOperator:
                 raise StaleSkillReview("skill rollback review is no longer current")
             self._pending_rollback = None
             self._attempted_installs += 1
+            proposed = self._candidate_closure(review.previous, self.installed)
 
             def authorize_publication() -> None:
-                authorize()
+                self._authorize_publication(proposed, authorize)
                 if not pending.is_current(self._clock()):
                     raise StaleSkillReview("skill rollback review is no longer current")
 
@@ -276,16 +334,8 @@ class LocalSkillOperator:
 
     def _activation_permits(self, installed: InstalledSkillSet, pin: SkillPackagePin) -> tuple[ImportPermit, ...]:
         dependencies = {revision.pin: revision.dependencies for revision in installed.revisions}
-        closure: set[SkillPackagePin] = set()
-        remaining = [pin]
-        while remaining:
-            current = remaining.pop()
-            if current in closure:
-                continue
-            if current not in dependencies:
-                raise SkillExchangeRejected("activation requires installed dependency pins")
-            closure.add(current)
-            remaining.extend(dependencies[current])
+        closure = self._dependency_closure(pin, dependencies)
+        self._require_unwithdrawn(closure)
         return tuple(ImportPermit(self._scope, current, _PERMISSIONS) for current in dependencies if current in closure)
 
     def _activation_package(self, generation: UUID, pin: SkillPackagePin, action: str
@@ -308,7 +358,7 @@ class LocalSkillOperator:
             draft = _ActivationGrant(uuid4(), channel, generation, pin, action, permits, now, now + _REVIEW_LIFETIME)
             preview = {"review_id": str(draft.id), "generation": str(generation), "package": _package_summary(package),
                        "action": action, "guidance": package.guidance()}
-            authorize()
+            self._authorize_publication((permit.pin for permit in permits), authorize)
             if not draft.is_current(self._clock()) or self.installed.generation != generation:
                 raise StaleSkillReview("skill activation review is no longer current")
             self._pending_activation = draft
@@ -321,7 +371,7 @@ class LocalSkillOperator:
         _, current_permits = self._activation_package(grant.generation, grant.pin, grant.action)
         if current_permits != grant.permits:
             raise SkillExchangeRejected("skill activation permits changed")
-        authorize()
+        self._authorize_publication((permit.pin for permit in current_permits), authorize)
         now = self._clock()
         if not started <= now < grant.expires_at or self.installed.generation != grant.generation:
             raise SkillExchangeRejected("skill activation grant is no longer current")
@@ -487,6 +537,10 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             review = operator.review(data, authorize=require_pairing)
         except SkillPairingExpired:
             return _error(403, "policy_blocked")
+        except StaleSkillReview:
+            return _error(409, "review_stale")
+        except SkillWithdrawn:
+            return _error(410, "skill_withdrawn")
         except SkillExchangeRejected:
             return _error(400, "archive_rejected")
         return _json(review)
@@ -501,11 +555,17 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
         denial = request_denial(request)
         if denial is not None:
             return denial
-        catalog = marketplace.catalog() if marketplace is not None else {"entries": []}
         try:
+            withdrawn = operator.withdrawn_pins()
+            catalog = marketplace.catalog(excluding=withdrawn) if marketplace is not None else {"entries": []}
+            current_withdrawn = operator.withdrawn_pins()
             require_pairing()
+            if withdrawn != current_withdrawn:
+                return _error(409, "marketplace_changed")
         except SkillPairingExpired:
             return _error(403, "policy_blocked")
+        except SkillExchangeRejected:
+            return _error(503, "marketplace_unavailable")
         return _json(catalog)
 
     @app.post("/v1/local-skills/marketplace-review")
@@ -534,6 +594,8 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             return _error(403, "policy_blocked")
         except StaleSkillReview:
             return _error(409, "review_stale")
+        except SkillWithdrawn:
+            return _error(410, "skill_withdrawn")
         except SkillExchangeRejected:
             return _error(409, "installation_rejected")
         except (ValueError, RecursionError):
@@ -562,6 +624,8 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             review = operator.review_rollback(generation, authorize=require_pairing)
         except SkillPairingExpired:
             return _error(403, "policy_blocked")
+        except SkillWithdrawn:
+            return _error(410, "skill_withdrawn")
         except (SkillExchangeRejected, StaleSkillReview):
             return _error(409, "rollback_unavailable")
         except (ValueError, RecursionError):
@@ -580,6 +644,8 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             return _error(403, "policy_blocked")
         except StaleSkillReview:
             return _error(409, "review_stale")
+        except SkillWithdrawn:
+            return _error(410, "skill_withdrawn")
         except SkillExchangeRejected:
             return _error(409, "rollback_unavailable")
         except (ValueError, RecursionError):
@@ -596,6 +662,8 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             return _error(403, "policy_blocked")
         except StaleSkillReview:
             return _error(409, "review_stale")
+        except SkillWithdrawn:
+            return _error(410, "skill_withdrawn")
         except SkillExchangeRejected:
             return _error(409, "activation_unavailable")
         except (ValueError, RecursionError):
@@ -655,11 +723,11 @@ def _read_approved_archive(path: Path) -> bytes:
         return data
 
 
-def _operator_from_args(args: argparse.Namespace) -> LocalSkillOperator:
+def _operator_from_args(args: argparse.Namespace, withdrawals: SkillMarketplaceWithdrawals | None) -> LocalSkillOperator:
     if args.restore_installed_checkpoint is None:
         if any(value is not None for value in (args.approved_checkpoint_sha256, args.restore_scope, args.rollback_revision)) or args.approved_revision:
             raise SkillExchangeRejected("restore authorization needs a checkpoint")
-        return LocalSkillOperator()
+        return LocalSkillOperator(withdrawals=withdrawals)
     if (args.approved_checkpoint_sha256 is None or re.fullmatch(r"[0-9a-f]{64}", args.approved_checkpoint_sha256) is None
             or args.restore_scope is None):
         raise SkillExchangeRejected("restore requires the trusted digest and scope")
@@ -677,6 +745,7 @@ def _operator_from_args(args: argparse.Namespace) -> LocalSkillOperator:
         args.restore_installed_checkpoint, expected_digest=args.approved_checkpoint_sha256,
         scope=args.restore_scope, archives=archives,
         rollback=SkillPackagePin(*args.rollback_revision) if args.rollback_revision else None,
+        withdrawals=withdrawals,
     )
 
 
@@ -697,6 +766,7 @@ def main() -> None:
     parser.add_argument("--approved-revision", action="append", nargs=4, default=[], metavar=("NAME", "VERSION", "SHA256", "ARCHIVE"))
     parser.add_argument("--rollback-revision", nargs=3, metavar=("NAME", "VERSION", "SHA256"))
     parser.add_argument("--marketplace-revision", action="append", nargs=4, default=[], metavar=("NAME", "VERSION", "SHA256", "ARCHIVE"))
+    parser.add_argument("--marketplace-withdrawals", type=Path, help="read the private, append-only withdrawal ledger")
     args = parser.parse_args()
     port_value = os.environ.get("REPLYKIT_SKILL_OPERATOR_PORT", "")
     if re.fullmatch(r"[0-9]{1,5}", port_value) is None or not 1 <= (port := int(port_value)) <= 65535:
@@ -704,8 +774,14 @@ def main() -> None:
     pairing_values = (args.lan_host, args.peer, args.tls_cert, args.tls_key, args.tls_ca, args.pairing_file)
     if any(pairing_values) and not all(pairing_values):
         parser.error("private pairing requires a host, peer, TLS certificate, key, CA and pairing file")
+    if args.marketplace_revision and args.marketplace_withdrawals is None:
+        parser.error("a curated marketplace requires a private withdrawal ledger")
     try:
-        operator = _operator_from_args(args)
+        withdrawals = SkillMarketplaceWithdrawals(args.marketplace_withdrawals) if args.marketplace_withdrawals else None
+    except (OSError, ValueError):
+        parser.error("provide a valid private marketplace withdrawal ledger")
+    try:
+        operator = _operator_from_args(args, withdrawals)
     except (OSError, ValueError):
         parser.error("restore requires a verified installed checkpoint and exact approved revision archives")
     if len(args.marketplace_revision) > MARKETPLACE_LIMIT:

@@ -26,7 +26,7 @@
   "U21": {"state": "NOT_STARTED"},
   "U22": {"state": "DONE"},
   "U23": {"state": "IN_PROGRESS", "reason": "Native Debug Simulator passed paired import, rollback and activation. Actual local operator processes passed explicit installed checkpoint restart and fresh authorization. Physical Files replay, crash recovery and production distribution remain open.", "external_blockers": ["Third-party acquisition and redistribution verification require a separately authorized repository and license.", "Signed-device local execution requires an Apple Intelligence-capable iPhone."]},
-  "U24": {"state": "IN_PROGRESS", "reason": "Controlled standalone archive discovery, exact preview and separate installation passed native Simulator verification. Signed Build 31 received a private phone pairing. Publisher, evaluation, withdrawal and full lifecycle acceptance still depend on U20 and U23.", "external_blockers": ["Public release needs an authorized distribution channel, publisher identity validation and moderation ownership."]},
+  "U24": {"state": "IN_PROGRESS", "reason": "Controlled standalone discovery, exact install review and exact-version withdrawal passed local HTTP and native Simulator verification. Signed Build 31 has the earlier discovery flow. Publisher moderation, evaluation and full lifecycle acceptance still depend on U20 and U23.", "external_blockers": ["Public release needs an authorized distribution channel, publisher identity validation and moderation ownership."]},
   "U25": {"state": "NOT_STARTED"},
   "U26": {"state": "NOT_STARTED"},
   "U27": {"state": "NOT_STARTED"},

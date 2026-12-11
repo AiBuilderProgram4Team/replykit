@@ -8,8 +8,14 @@ import UniformTypeIdentifiers
 @Observable
 final class InstalledSkillSession {
     struct Revocation: Equatable {
+        enum Status {
+            case pending
+            case confirmed
+            case withdrawn
+        }
+
         let skill: SkillOperatorClient.ActivatedSkill
-        let confirmed: Bool
+        let status: Status
     }
 
     @MainActor
@@ -38,12 +44,17 @@ final class InstalledSkillSession {
 
     func stop(_ skill: SkillOperatorClient.ActivatedSkill) {
         if selection?.skill == skill { selection?.stop() }
-        if revocation?.skill != skill { revocation = Revocation(skill: skill, confirmed: false) }
+        if revocation?.skill != skill { revocation = Revocation(skill: skill, status: .pending) }
     }
 
     func confirmRevocation(_ skill: SkillOperatorClient.ActivatedSkill) {
         dismiss(skill)
-        revocation = Revocation(skill: skill, confirmed: true)
+        revocation = Revocation(skill: skill, status: .confirmed)
+    }
+
+    func confirmWithdrawal(_ skill: SkillOperatorClient.ActivatedSkill) {
+        dismiss(skill)
+        revocation = Revocation(skill: skill, status: .withdrawn)
     }
 
     func dismiss(_ skill: SkillOperatorClient.ActivatedSkill) {
@@ -207,7 +218,9 @@ struct InstalledSkillWorkbench: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 output = nil
-                if selection.stopped {
+                if case SkillOperatorClient.Failure.skillWithdrawn = error {
+                    if session.selection?.id == selection.id { session.confirmWithdrawal(skill) }
+                } else if selection.stopped {
                     status = "已停止使用。可重試撤銷配對服務的授權。"
                 } else if let modelError = error as? InstalledSkillOnDeviceModel.Failure {
                     status = modelError.errorDescription

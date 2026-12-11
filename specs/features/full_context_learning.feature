@@ -550,5 +550,16 @@ Feature: Verified context, learning, decision routing, and skills
     Given an installed skill that a moderated registry withdraws
     When installation or new execution is requested
     Then the revoked version is denied
+    And installation is denied if withdrawal occurs after review and before confirmation
+    And an active skill requiring the withdrawn revision stops delivering results
+    And rollback to a version requiring that revision is unavailable
+    And unaffected revisions remain eligible
     And provenance and authorized rollback evidence remain reviewable
     And unrestricted publishing remains gated on verified moderation and revocation
+
+  @FR-FULL-024
+  Scenario: An unavailable controlled withdrawal ledger blocks protected operations
+    Given a paired development operator with an approved catalog
+    When the operator cannot validate its withdrawal ledger
+    Then marketplace discovery, installation and execution are unavailable
+    And installed package provenance remains reviewable

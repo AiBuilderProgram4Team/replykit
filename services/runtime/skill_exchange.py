@@ -440,10 +440,11 @@ class SkillQuarantine:
             self._pending_installation = None
             return review
 
-    def validate_rollback_candidate(self, generation: UUID, permit: ImportPermit, *, scope: UUID) -> None:
+    def validate_rollback_candidate(self, generation: UUID, permit: ImportPermit, *, scope: UUID) -> SkillRevisionEvidence:
         self._require_scope(scope)
         with self._lock:
-            self._rollback_selection(generation, permit)
+            _current, previous, _selected = self._rollback_selection(generation, permit)
+            return _revision_evidence(previous.package, previous.git_commit)
 
     def rollback(
         self, review: SkillRollbackReview, permit: ImportPermit, *, scope: UUID,

@@ -9,6 +9,31 @@ final class SkillOperatorClientTests: XCTestCase {
     private let reviewID = UUID(uuidString: "819E4E4C-E120-420F-BB33-5F62609F0135")!
     private let generation = UUID(uuidString: "30C80EDC-5F4B-47E8-A8E0-FE095F465A15")!
 
+    func testAuthorizedWithdrawalResponseIsDistinctFromOtherFailures() throws {
+        let withdrawal = Data(#"{"error":"skill_withdrawn"}"#.utf8)
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 410, jsonBody: withdrawal)) {
+            guard case SkillOperatorClient.Failure.skillWithdrawn = $0 else {
+                return XCTFail("Expected an explicit skill withdrawal, got \($0)")
+            }
+        }
+        for (status, body) in [
+            (409, withdrawal),
+            (410, Data(#"{"error":"missing"}"#.utf8)),
+            (410, Data(#"{"error":"skill_withdrawn","unexpected":true}"#.utf8)),
+            (410, Data(#"{"error":"skill_withdrawn","error":"skill_withdrawn"}"#.utf8)),
+            (410, withdrawal + Data(repeating: 0x20, count: 256)),
+            (410, nil),
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: status, jsonBody: body)) {
+                guard case SkillOperatorClient.Failure.invalidResponse = $0 else {
+                    return XCTFail("Unexpected response classification: \($0)")
+                }
+            }
+        }
+        let success = Data("{}".utf8)
+        XCTAssertEqual(try SkillOperatorClient.responseBody(status: 200, jsonBody: success), success)
+    }
+
     func testReviewUploadsOnlyTheSelectedBytesToAnExplicitAuthenticatedLoopback() throws {
         let client = try makeClient()
         XCTAssertFalse(client.usesPrivatePairing)

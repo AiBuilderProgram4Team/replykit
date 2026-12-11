@@ -444,7 +444,10 @@ struct SkillArchiveImportView: View {
     private func activatedSkill(_ skill: SkillOperatorClient.ActivatedSkill) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             if let revocation = installedSkillSession?.revocation, revocation.skill == skill {
-                if revocation.confirmed {
+                if revocation.status == .withdrawn {
+                    Label("此版本或其相依技能已下架", systemImage: "exclamationmark.circle")
+                        .accessibilityIdentifier("skillActivationFailure")
+                } else if revocation.status == .confirmed {
                     Label("已停用技能", systemImage: "checkmark.circle")
                         .accessibilityIdentifier("skillActivationStopped")
                 } else if skill.isCurrent(at: context.date) {
@@ -554,6 +557,13 @@ struct SkillArchiveImportView: View {
         }
     }
 
+    private func failureMessage(_ error: Error, otherwise message: String) -> String {
+        if case SkillOperatorClient.Failure.skillWithdrawn = error {
+            return "此版本或其相依技能已下架。請重新載入市集。"
+        }
+        return message
+    }
+
     private func review(_ file: URL) {
         discardActivationReview()
         catalogPhase = .idle
@@ -574,7 +584,7 @@ struct SkillArchiveImportView: View {
                 phase = .reviewed(receipt)
             } catch {
                 guard !Task.isCancelled else { return }
-                phase = .failed("本機審查未通過。請確認套件格式與審查服務狀態，再選擇 ZIP。")
+                phase = .failed(failureMessage(error, otherwise: "本機審查未通過。請確認套件格式與審查服務狀態，再選擇 ZIP。"))
             }
         }
     }
@@ -596,6 +606,7 @@ struct SkillArchiveImportView: View {
 
     private func reviewMarketplace(_ entry: SkillOperatorClient.MarketplaceEntry) {
         guard !isBusy else { return }
+        let currentMarketplace = marketplacePhase
         discardActivationReview()
         catalogPhase = .idle
         marketplacePhase = .idle
@@ -607,7 +618,11 @@ struct SkillArchiveImportView: View {
                 phase = .reviewed(receipt)
             } catch {
                 guard !Task.isCancelled else { return }
-                phase = .failed("無法審查市集技能。請重新載入市集後再試。")
+                if case SkillOperatorClient.Failure.skillWithdrawn = error,
+                   case .loaded(let entries) = currentMarketplace {
+                    marketplacePhase = .loaded(entries.filter { $0.package.pin != entry.package.pin })
+                }
+                phase = .failed(failureMessage(error, otherwise: "無法審查市集技能。請重新載入市集後再試。"))
             }
         }
     }
@@ -624,7 +639,7 @@ struct SkillArchiveImportView: View {
                 phase = .installed(reviewed.package.pin)
             } catch {
                 guard !Task.isCancelled else { return }
-                phase = .failed("無法確認安裝結果。請重新檢查審查服務與技能版本。")
+                phase = .failed(failureMessage(error, otherwise: "無法確認安裝結果。請重新檢查審查服務與技能版本。"))
             }
         }
     }
@@ -658,7 +673,7 @@ struct SkillArchiveImportView: View {
                 catalogPhase = .reviewed(catalog, review)
             } catch {
                 guard !Task.isCancelled else { return }
-                catalogPhase = .failed("無法確認可回復的版本。請重新讀取技能清單。")
+                catalogPhase = .failed(failureMessage(error, otherwise: "無法確認可回復的版本。請重新讀取技能清單。"))
             }
         }
     }
@@ -674,7 +689,7 @@ struct SkillArchiveImportView: View {
                 catalogPhase = .restored(review.previous.pin)
             } catch {
                 guard !Task.isCancelled else { return }
-                catalogPhase = .failed("無法確認回復結果。請重新讀取技能清單。")
+                catalogPhase = .failed(failureMessage(error, otherwise: "無法確認回復結果。請重新讀取技能清單。"))
             }
         }
     }
@@ -694,7 +709,7 @@ struct SkillArchiveImportView: View {
                 activationPhase = .reviewed(review)
             } catch {
                 guard !Task.isCancelled else { return }
-                activationPhase = .failed("無法審查技能啟用。請重新讀取已安裝技能。")
+                activationPhase = .failed(failureMessage(error, otherwise: "無法審查技能啟用。請重新讀取已安裝技能。"))
             }
         }
     }
@@ -709,7 +724,7 @@ struct SkillArchiveImportView: View {
                 activationPhase = .enabled(skill)
             } catch {
                 guard !Task.isCancelled else { return }
-                activationPhase = .failed("無法確認技能啟用。請重新讀取已安裝技能。")
+                activationPhase = .failed(failureMessage(error, otherwise: "無法確認技能啟用。請重新讀取已安裝技能。"))
             }
         }
     }
@@ -725,7 +740,10 @@ struct SkillArchiveImportView: View {
                 if useInAssistant { onUseSkill(client, skill) }
             } catch {
                 guard !Task.isCancelled else { return }
-                activationPhase = .failed("無法確認技能的啟用狀態。請重新審查啟用。")
+                if case SkillOperatorClient.Failure.skillWithdrawn = error {
+                    installedSkillSession?.confirmWithdrawal(skill)
+                }
+                activationPhase = .failed(failureMessage(error, otherwise: "無法確認技能的啟用狀態。請重新審查啟用。"))
             }
         }
     }
@@ -741,7 +759,10 @@ struct SkillArchiveImportView: View {
                 activationPhase = .deactivated
             } catch {
                 guard !Task.isCancelled else { return }
-                if installedSkillSession != nil {
+                if case SkillOperatorClient.Failure.skillWithdrawn = error {
+                    installedSkillSession?.confirmWithdrawal(skill)
+                    activationPhase = .failed(failureMessage(error, otherwise: "無法確認停用結果。"))
+                } else if installedSkillSession != nil {
                     activationPhase = .enabled(skill)
                 } else {
                     activationPhase = .failed("無法確認停用結果。請檢查審查服務狀態。")

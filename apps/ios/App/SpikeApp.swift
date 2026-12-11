@@ -501,6 +501,12 @@ private struct ManualContextView: View {
                                 session: installedSkillSession
                             )
                             .id(selection.id)
+                        } else if installedSkillSession?.revocation?.status == .withdrawn {
+                            Label("此版本或其相依技能已下架。請重新載入市集。", systemImage: "exclamationmark.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("installedSkillStatus")
                         }
                         #endif
                         assistancePanel.id("replyWorkbench")

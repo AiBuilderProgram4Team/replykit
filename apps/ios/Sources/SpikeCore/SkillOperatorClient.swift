@@ -8,6 +8,7 @@ struct SkillOperatorClient: Sendable {
     static let pairingFilename = "replykit-skill-pairing.json"
     private static let responseLimit = 135_168
     private static let catalogResponseLimit = 2_097_152
+    private static let errorResponseLimit = 128
     private static let pairingLimit = 16_384
     private static let timeout: TimeInterval = 10
     private static let identityKey = SymmetricKey(size: .bits256)
@@ -16,6 +17,7 @@ struct SkillOperatorClient: Sendable {
         case invalidArchive
         case invalidResponse
         case pairingUnavailable
+        case skillWithdrawn
     }
 
     enum Permission: String, Decodable, Sendable {
@@ -758,10 +760,8 @@ struct SkillOperatorClient: Sendable {
             }
             try Task.checkCancellation()
             guard authorizesDispatch(at: Date()) else { throw Failure.pairingUnavailable }
-            guard response.status == 200, let data = response.jsonBody(upTo: limit) else {
-                throw Failure.invalidResponse
-            }
-            return data
+            let bodyLimit = response.status == 200 ? limit : Self.errorResponseLimit
+            return try Self.responseBody(status: response.status, jsonBody: response.jsonBody(upTo: bodyLimit))
         }
 
         let configuration = URLSessionConfiguration.ephemeral
@@ -776,15 +776,26 @@ struct SkillOperatorClient: Sendable {
 
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse,
-              http.url == request.url, http.statusCode == 200, http.mimeType == "application/json",
-              http.expectedContentLength <= limit else { throw Failure.invalidResponse }
+              http.url == request.url, http.mimeType == "application/json",
+              http.statusCode == 200 || http.statusCode == 410 else { throw Failure.invalidResponse }
+        let bodyLimit = http.statusCode == 200 ? limit : Self.errorResponseLimit
+        guard http.expectedContentLength <= bodyLimit else { throw Failure.invalidResponse }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < limit else { throw Failure.invalidResponse }
+            guard data.count < bodyLimit else { throw Failure.invalidResponse }
             data.append(byte)
         }
         try Task.checkCancellation()
-        return data
+        return try Self.responseBody(status: http.statusCode, jsonBody: data)
+    }
+
+    static func responseBody(status: Int, jsonBody: Data?) throws -> Data {
+        guard let jsonBody else { throw Failure.invalidResponse }
+        if status == 200 { return jsonBody }
+        if status == 410, jsonBody == Data(#"{"error":"skill_withdrawn"}"#.utf8) {
+            throw Failure.skillWithdrawn
+        }
+        throw Failure.invalidResponse
     }
 }
 
