@@ -6,7 +6,9 @@ import os
 import re
 import secrets
 import ssl
-from collections.abc import Callable
+import stat
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -20,9 +22,14 @@ from uuid import UUID, uuid4
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
+from starlette.types import Lifespan
 
 from services.runtime.gateway import _HTTP_FAILURES, _authorized, _error, _read_wire
 from services.runtime.harness import Failure, _decode
+from services.runtime.skill_checkpoint import (
+    _REVISION_LIMIT, ArchiveRevisionGrant, CheckpointDurabilityUncertain, reopen_installed_checkpoint,
+    write_installed_checkpoint,
+)
 from services.runtime.skill_exchange import (
     _ARCHIVE_LIMIT, ImportPermit, InstalledSkillSet, SkillExchangeRejected, SkillInstallationApproval, SkillQuarantine,
     SkillRevisionEvidence, SkillRollbackReview,
@@ -139,6 +146,30 @@ class LocalSkillOperator:
     @property
     def installed(self) -> InstalledSkillSet:
         return self._registry.installed(scope=self._scope)
+
+    def save_installed_checkpoint(self, path: Path) -> dict:
+        with self._lock:
+            target = self._rollback_target
+            rollback = asdict(target.pin) if target is not None and target.generation == self.installed.generation else None
+            digest = write_installed_checkpoint(path, self._registry, scope=self._scope)
+            return {"scope": str(self._scope), "digest": digest, "rollback": rollback}
+
+    @classmethod
+    def reopen_installed(
+        cls, path: Path, *, expected_digest: str, scope: UUID, archives: Mapping[SkillPackagePin, bytes],
+        rollback: SkillPackagePin | None = None, clock: Callable[[], float] = monotonic,
+    ) -> "LocalSkillOperator":
+        if any(type(data) is not bytes or not 0 < len(data) <= _ARCHIVE_LIMIT for data in archives.values()):
+            raise SkillExchangeRejected("restore requires bounded, independently approved archives")
+        grants = {pin: ArchiveRevisionGrant(ImportPermit(scope, pin, _PERMISSIONS), data) for pin, data in archives.items()}
+        operator = cls(clock=clock)
+        operator._registry = reopen_installed_checkpoint(path, expected_digest=expected_digest, scope=scope, grants=grants)
+        operator._scope = scope
+        if rollback is not None:
+            generation = operator.installed.generation
+            operator._registry.validate_rollback_candidate(generation, ImportPermit(scope, rollback, _PERMISSIONS), scope=scope)
+            operator._rollback_target = _RollbackTarget(generation, rollback)
+        return operator
 
     def review(self, data: bytes, *, authorize: Callable[[], None] | None = None) -> dict:
         with self._lock:
@@ -402,12 +433,13 @@ def _receipt(installed: InstalledSkillSet) -> JSONResponse:
 
 
 def create_app(token: str, operator: LocalSkillOperator | None = None, *,
-               pairing: PrivateSkillPairing | None = None, clock: Callable[[], float] = monotonic) -> FastAPI:
+               pairing: PrivateSkillPairing | None = None, clock: Callable[[], float] = monotonic,
+               lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
     if type(token) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
         raise ValueError("configure a distinct local skill operator bearer")
     expected = token.encode("ascii")
     operator = operator if operator is not None else LocalSkillOperator()
-    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False, lifespan=lifespan)
     pairing_closed = False
     channel = uuid4()
     pairing_deadline = pairing.expires_at if pairing is not None else math.inf
@@ -590,6 +622,43 @@ def _write_pairing(path: Path, pairing: PrivateSkillPairing, *, token: str, leaf
         json.dump(payload, stream, separators=(",", ":"))
 
 
+def _read_approved_archive(path: Path) -> bytes:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= _ARCHIVE_LIMIT:
+            raise SkillExchangeRejected("restore requires a bounded regular archive file")
+        data = stream.read(_ARCHIVE_LIMIT + 1)
+        if len(data) != metadata.st_size:
+            raise SkillExchangeRejected("approved archive changed while reading")
+        return data
+
+
+def _operator_from_args(args: argparse.Namespace) -> LocalSkillOperator:
+    if args.restore_installed_checkpoint is None:
+        if any(value is not None for value in (args.approved_checkpoint_sha256, args.restore_scope, args.rollback_revision)) or args.approved_revision:
+            raise SkillExchangeRejected("restore authorization needs a checkpoint")
+        return LocalSkillOperator()
+    if (args.approved_checkpoint_sha256 is None or re.fullmatch(r"[0-9a-f]{64}", args.approved_checkpoint_sha256) is None
+            or args.restore_scope is None):
+        raise SkillExchangeRejected("restore requires the trusted digest and scope")
+    if args.save_installed_checkpoint == args.restore_installed_checkpoint:
+        raise SkillExchangeRejected("a checkpoint save must use a new path")
+    if len(args.approved_revision) > _REVISION_LIMIT:
+        raise SkillExchangeRejected("too many restore revisions")
+    archives = {}
+    for name, version, digest, filename in args.approved_revision:
+        pin = SkillPackagePin(name, version, digest)
+        if pin in archives:
+            raise SkillExchangeRejected("restore requires one archive per approved revision")
+        archives[pin] = _read_approved_archive(Path(filename))
+    return LocalSkillOperator.reopen_installed(
+        args.restore_installed_checkpoint, expected_digest=args.approved_checkpoint_sha256,
+        scope=args.restore_scope, archives=archives,
+        rollback=SkillPackagePin(*args.rollback_revision) if args.rollback_revision else None,
+    )
+
+
 def main() -> None:
     import uvicorn
 
@@ -600,36 +669,64 @@ def main() -> None:
     parser.add_argument("--tls-key", type=Path)
     parser.add_argument("--tls-ca", type=Path)
     parser.add_argument("--pairing-file", type=Path)
+    parser.add_argument("--save-installed-checkpoint", type=Path, help="write a new installed checkpoint on a graceful stop")
+    parser.add_argument("--restore-installed-checkpoint", type=Path, help="reopen an explicitly approved installed checkpoint")
+    parser.add_argument("--approved-checkpoint-sha256")
+    parser.add_argument("--restore-scope", type=UUID)
+    parser.add_argument("--approved-revision", action="append", nargs=4, default=[], metavar=("NAME", "VERSION", "SHA256", "ARCHIVE"))
+    parser.add_argument("--rollback-revision", nargs=3, metavar=("NAME", "VERSION", "SHA256"))
     args = parser.parse_args()
     port_value = os.environ.get("REPLYKIT_SKILL_OPERATOR_PORT", "")
     if re.fullmatch(r"[0-9]{1,5}", port_value) is None or not 1 <= (port := int(port_value)) <= 65535:
         parser.error("configure REPLYKIT_SKILL_OPERATOR_PORT as a valid local port")
-    selected = vars(args).values()
-    if not any(selected):
+    pairing_values = (args.lan_host, args.peer, args.tls_cert, args.tls_key, args.tls_ca, args.pairing_file)
+    if any(pairing_values) and not all(pairing_values):
+        parser.error("private pairing requires a host, peer, TLS certificate, key, CA and pairing file")
+    try:
+        operator = _operator_from_args(args)
+    except (OSError, ValueError):
+        parser.error("restore requires a verified installed checkpoint and exact approved revision archives")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        checkpoint_path = args.save_installed_checkpoint
+        if checkpoint_path is None or not server.started or server.force_exit:
+            return
         try:
-            app = create_app(os.environ.get("REPLYKIT_SKILL_OPERATOR_TOKEN", ""))
+            receipt = operator.save_installed_checkpoint(checkpoint_path)
+        except CheckpointDurabilityUncertain as exc:
+            raise RuntimeError(f"installed checkpoint was published with uncertain durability (SHA256 {exc.digest})") from None
+        except (OSError, ValueError):
+            raise RuntimeError("installed checkpoint could not be saved at the new local path") from None
+        print(json.dumps(receipt, separators=(",", ":")), flush=True)
+
+    if all(pairing_values):
+        from services.runtime.managed_screenshot import _certificate_pin
+
+        try:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(args.tls_cert, args.tls_key, password="")
+            leaf, authority = _certificate_pin(args.tls_cert), _certificate_pin(args.tls_ca)
+            now = monotonic()
+            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+            pairing = PrivateSkillPairing(args.lan_host, port, args.peer, now, now + _PAIRING_LIFETIME)
+            token = secrets.token_urlsafe(32)
+            app = create_app(token, operator=operator, pairing=pairing, lifespan=lifespan)
+            _write_pairing(args.pairing_file, pairing, token=token, leaf=leaf, authority=authority, issued_at=issued_at)
+        except (OSError, ValueError):
+            parser.error("provide valid private addresses, TLS files and a new pairing path")
+        config = uvicorn.Config(app, host=str(pairing.host), port=port, access_log=False, proxy_headers=False,
+                                ssl_certfile=str(args.tls_cert), ssl_keyfile=str(args.tls_key), ssl_keyfile_password="")
+    else:
+        try:
+            app = create_app(os.environ.get("REPLYKIT_SKILL_OPERATOR_TOKEN", ""), operator=operator, lifespan=lifespan)
         except ValueError:
             parser.error("configure a distinct local skill operator bearer")
-        uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, proxy_headers=False)
-        return
-    if not all(selected):
-        parser.error("private pairing requires a host, peer, TLS certificate, key, CA and pairing file")
-    from services.runtime.managed_screenshot import _certificate_pin
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, proxy_headers=False)
 
-    try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(args.tls_cert, args.tls_key, password="")
-        leaf, authority = _certificate_pin(args.tls_cert), _certificate_pin(args.tls_ca)
-        now = monotonic()
-        issued_at = datetime.now(timezone.utc).replace(microsecond=0)
-        pairing = PrivateSkillPairing(args.lan_host, port, args.peer, now, now + _PAIRING_LIFETIME)
-        token = secrets.token_urlsafe(32)
-        app = create_app(token, pairing=pairing)
-        _write_pairing(args.pairing_file, pairing, token=token, leaf=leaf, authority=authority, issued_at=issued_at)
-    except (OSError, ValueError):
-        parser.error("provide valid private addresses, TLS files and a new pairing path")
-    uvicorn.run(app, host=str(pairing.host), port=port, access_log=False, proxy_headers=False,
-                ssl_certfile=str(args.tls_cert), ssl_keyfile=str(args.tls_key), ssl_keyfile_password="")
+    server = uvicorn.Server(config)
+    server.run()
 
 
 if __name__ == "__main__":

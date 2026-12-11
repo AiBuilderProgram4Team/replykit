@@ -521,6 +521,14 @@ Feature: Verified context, learning, decision routing, and skills
     And pairing requests carry identity and approval metadata only
     And expiry, revocation, changed installation or changed context prevent publishing or copying a stale result
 
+  @FR-FULL-023
+  Scenario: An operator restarts with an explicitly authorized installed checkpoint
+    Given an operator installed two revisions and only previewed a third
+    When it shuts down and reopens with the exact checkpoint digest and independently approved original archives
+    Then only its committed installation and history are recovered under a fresh generation
+    And the old review, pairing and activation grants cannot be used
+    And an offered historical revision still requires a separate rollback confirmation
+
   @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports

@@ -275,6 +275,7 @@ class SkillQuarantine:
         self._pending_installation: SkillInstallationReview | None = None
         self._pending_rollback: SkillRollbackReview | None = None
         self._installed = InstalledSkillSet(uuid4(), ())
+        self._committed_pins: set[SkillPackagePin] = set()
         self._pending_share: _PendingShare | None = None
         self._lock = RLock()
 
@@ -397,10 +398,14 @@ class SkillQuarantine:
             _require_installation_approval(scope, review.review_id, trusted_approvals)
             if authorize_publication is not None:
                 authorize_publication()
-            self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
             self._pending_installation = None
             self._pending_rollback = None
-            return self._installed
+            return self._commit_installed(selected)
+
+    def _commit_installed(self, selected: tuple[StagedSkill, ...]) -> InstalledSkillSet:
+        self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
+        self._committed_pins.update(self._installed.pins)
+        return self._installed
 
     def _rollback_selection(
         self, generation: UUID, permit: ImportPermit,
@@ -435,6 +440,11 @@ class SkillQuarantine:
             self._pending_installation = None
             return review
 
+    def validate_rollback_candidate(self, generation: UUID, permit: ImportPermit, *, scope: UUID) -> None:
+        self._require_scope(scope)
+        with self._lock:
+            self._rollback_selection(generation, permit)
+
     def rollback(
         self, review: SkillRollbackReview, permit: ImportPermit, *, scope: UUID,
         trusted_approvals: frozenset[SkillInstallationApproval] = frozenset(),
@@ -450,8 +460,7 @@ class SkillQuarantine:
             if authorize_publication is not None:
                 authorize_publication()
             self._replace_selection({revision.package.pin.name: revision for revision in selected})
-            self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
-            return self._installed
+            return self._commit_installed(selected)
 
     def installed(self, *, scope: UUID) -> InstalledSkillSet:
         self._require_scope(scope)
@@ -503,14 +512,26 @@ class SkillQuarantine:
         with self._lock:
             return tuple(self._history.values()), tuple(skill.package.pin for skill in self._selected.values())
 
+    def _installed_checkpoint(self, scope: UUID) -> tuple[tuple[StagedSkill, ...], tuple[SkillPackagePin, ...]]:
+        self._require_scope(scope)
+        with self._lock:
+            revisions = tuple(self._history[pin.name, pin.version] for pin in self._committed_pins)
+            return revisions, self._installed.pins
+
     @classmethod
     def _reopen_verified(
-        cls, scope: UUID, revisions: Mapping[SkillPackagePin, StagedSkill], selected: tuple[SkillPackagePin, ...]
+        cls, scope: UUID, revisions: Mapping[SkillPackagePin, StagedSkill], selected: tuple[SkillPackagePin, ...],
+        *, installed: bool = False,
     ) -> 'SkillQuarantine':
         quarantine = cls(scope)
         quarantine._history = {(pin.name, pin.version): revision for pin, revision in revisions.items()}
         quarantine._selected = {pin.name: revisions[pin] for pin in selected}
         _check_selected(quarantine._selected)
+        if installed:
+            if any(pin.name in _RESERVED_SKILL_NAMES for pin in revisions):
+                raise SkillExchangeRejected("installed checkpoint cannot shadow a built-in skill")
+            quarantine._committed_pins.update(revisions)
+            quarantine._commit_installed(quarantine._ordered_selection(quarantine._selected))
         return quarantine
 
     def _select(self, revision: StagedSkill) -> StagedSkill:

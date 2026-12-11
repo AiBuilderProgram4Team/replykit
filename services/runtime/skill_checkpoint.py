@@ -23,6 +23,7 @@ from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 _LEGACY_FORMAT = "replykit-skill-quarantine/v1"
 _FORMAT = "replykit-skill-quarantine/v2"
 _DESELECTED_FORMAT = "replykit-skill-quarantine/v3"
+_INSTALLED_FORMAT = "replykit-installed-skills/v1"
 _CHECKPOINT_LIMIT = 262_144
 _REVISION_LIMIT = 128
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -133,12 +134,30 @@ def _publish_checkpoint(directory: int, temporary: str, filename: str) -> None:
 
 def write_checkpoint(path: Path, quarantine: SkillQuarantine, *, scope: UUID) -> str:
     staged, selected = quarantine._checkpoint(scope)
+    return _write_checkpoint(path, staged, selected, scope=scope, installed=False)
+
+
+def write_installed_checkpoint(path: Path, quarantine: SkillQuarantine, *, scope: UUID) -> str:
+    committed, selected = quarantine._installed_checkpoint(scope)
+    return _write_checkpoint(path, committed, selected, scope=scope, installed=True)
+
+
+def _write_checkpoint(
+    path: Path, staged: tuple[StagedSkill, ...], selected: tuple[SkillPackagePin, ...], *, scope: UUID, installed: bool,
+) -> str:
     if len(staged) > _REVISION_LIMIT:
         raise SkillExchangeRejected("too many checkpoint revisions")
     revisions = sorted((_Revision.staged(skill) for skill in staged), key=lambda item: (item.pin.name, item.pin.version))
-    all_selected = {pin.name for pin in selected} == {item.pin.name for item in revisions}
+    if installed:
+        known = {item.pin for item in revisions}
+        if not known.issuperset(selected) or any(not known.issuperset(item.required) for item in revisions):
+            raise SkillExchangeRejected("installed checkpoint requires complete committed provenance")
+        checkpoint_format = _INSTALLED_FORMAT
+    else:
+        all_selected = {pin.name for pin in selected} == {item.pin.name for item in revisions}
+        checkpoint_format = _FORMAT if all_selected else _DESELECTED_FORMAT
     data = json.dumps({
-        "format": _FORMAT if all_selected else _DESELECTED_FORMAT, "scope": str(scope),
+        "format": checkpoint_format, "scope": str(scope),
         "revisions": [asdict(item) for item in revisions],
         "selected": [asdict(pin) for pin in sorted(selected, key=lambda pin: pin.name)],
     }, separators=(",", ":"), sort_keys=True).encode("ascii")
@@ -239,10 +258,13 @@ def _infer_legacy_forks(revisions: dict[SkillPackagePin, _Revision]) -> None:
         seen.add(pin.name)
 
 
-def _parse_checkpoint(data: bytes, scope: UUID) -> tuple[dict[SkillPackagePin, _Revision], tuple[SkillPackagePin, ...]]:
+def _parse_checkpoint(
+    data: bytes, scope: UUID, *, installed: bool,
+) -> tuple[dict[SkillPackagePin, _Revision], tuple[SkillPackagePin, ...]]:
     record = json.loads(data, object_pairs_hook=_unique_fields)
+    formats = (_INSTALLED_FORMAT,) if installed else (_FORMAT, _LEGACY_FORMAT, _DESELECTED_FORMAT)
     if (not isinstance(record, dict) or record.keys() != {"format", "scope", "revisions", "selected"}
-            or record["format"] not in (_FORMAT, _LEGACY_FORMAT, _DESELECTED_FORMAT)
+            or record["format"] not in formats
             or record["scope"] != str(scope)):
         raise SkillExchangeRejected("invalid checkpoint format or scope")
     revisions = record["revisions"]
@@ -257,7 +279,7 @@ def _parse_checkpoint(data: bytes, scope: UUID) -> tuple[dict[SkillPackagePin, _
     if (len({(pin.name, pin.version) for pin in by_pin}) != len(parsed)
             or set(selected_pins) - by_pin.keys()
             or len(selected_pins) != len(selected_names)
-            or (record["format"] != _DESELECTED_FORMAT and selected_names != {pin.name for pin in by_pin})):
+            or (record["format"] in (_FORMAT, _LEGACY_FORMAT) and selected_names != {pin.name for pin in by_pin})):
         raise SkillExchangeRejected("invalid checkpoint version selection")
     if legacy:
         _infer_legacy_forks(by_pin)
@@ -332,20 +354,32 @@ def _verify_revision(
 def reopen_checkpoint(
     path: Path, *, expected_digest: str, scope: UUID, grants: Mapping[SkillPackagePin, RevisionGrant],
 ) -> SkillQuarantine:
+    return _reopen_checkpoint(path, expected_digest=expected_digest, scope=scope, grants=grants, installed=False)
+
+
+def reopen_installed_checkpoint(
+    path: Path, *, expected_digest: str, scope: UUID, grants: Mapping[SkillPackagePin, RevisionGrant],
+) -> SkillQuarantine:
+    return _reopen_checkpoint(path, expected_digest=expected_digest, scope=scope, grants=grants, installed=True)
+
+
+def _reopen_checkpoint(
+    path: Path, *, expected_digest: str, scope: UUID, grants: Mapping[SkillPackagePin, RevisionGrant], installed: bool,
+) -> SkillQuarantine:
     if not _matches(expected_digest, _DIGEST, 64) or len(grants) > _REVISION_LIMIT:
         raise SkillExchangeRejected("reopening requires a trusted checkpoint digest and bounded revision grants")
     try:
         data = _read_checkpoint(path)
         if sha256(data).hexdigest() != expected_digest:
             raise SkillExchangeRejected("checkpoint digest mismatch")
-        revisions, selected = _parse_checkpoint(data, scope)
+        revisions, selected = _parse_checkpoint(data, scope, installed=installed)
         grants = dict(grants)
         _check_grants(revisions, grants, scope)
         order = tuple(TopologicalSorter({pin: item.required for pin, item in revisions.items()}).static_order())
         verified = {}
         for pin in order:
             verified[pin] = _verify_revision(revisions[pin], grants[pin], verified)
-        return SkillQuarantine._reopen_verified(scope, verified, selected)
+        return SkillQuarantine._reopen_verified(scope, verified, selected, installed=installed)
     except SkillExchangeRejected:
         raise
     except (OSError, ValueError, RecursionError):

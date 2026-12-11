@@ -1,17 +1,25 @@
 import asyncio
+import http.client
 import json
+import os
 import secrets
+import socket
 import stat
+import subprocess
+import sys
 from datetime import datetime, timezone
 from hashlib import sha256
 from ipaddress import IPv4Address
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
+from uuid import UUID, uuid4
 
 from services.runtime.local_skill_operator import LocalSkillOperator, create_app
 from services.runtime.skill_exchange import SkillExchangeRejected, _archive_bytes
+from services.runtime.skill_package import SkillPackagePin
 
 
 def archive(name="synthetic-skill", version="1.0.0", permissions=("selected_context",), capabilities=("reply",),
@@ -85,6 +93,57 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         return await self.post(f"/v1/local-skills/{command}", json.dumps({
             id_key: ticket[id_key], "generation": ticket["generation"],
         }).encode(), **transport)
+
+    async def test_operator_restart_reopens_exact_installed_state_under_fresh_authority(self):
+        first, second, unpublished = archive(), archive(version="2.0.0"), archive(version="3.0.0")
+        old_package, _ = await self.install_skill(first)
+        package, receipt = await self.install_skill(second)
+        old_pin, pin = SkillPackagePin(**old_package["pin"]), SkillPackagePin(**package["pin"])
+        _, preview, _ = await self.activation_review(package, receipt)
+        _, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.assertEqual((await self.review(unpublished))[0], 200)
+        with TemporaryDirectory() as tmp:
+            checkpoint_path = Path(tmp).resolve() / "installed.json"
+            checkpoint = self.operator.save_installed_checkpoint(checkpoint_path)
+            scope = UUID(checkpoint["scope"])
+            self.assertEqual(checkpoint["rollback"], old_package["pin"])
+            self.assertEqual(checkpoint["digest"], sha256(checkpoint_path.read_bytes()).hexdigest())
+            self.assertNotIn(b"3.0.0", checkpoint_path.read_bytes())
+            self.assertNotIn(lease["activation_id"].encode(), checkpoint_path.read_bytes())
+
+            for changed in (
+                {"expected_digest": "0" * 64}, {"scope": uuid4()},
+                {"archives": {pin: second}}, {"archives": {old_pin: first, pin: unpublished}},
+                {"rollback": pin},
+            ):
+                authorization = {"expected_digest": checkpoint["digest"], "scope": scope,
+                                 "archives": {old_pin: first, pin: second}, "rollback": old_pin}
+                with self.subTest(changed=tuple(changed)), self.assertRaises(SkillExchangeRejected):
+                    LocalSkillOperator.reopen_installed(checkpoint_path, **(authorization | changed))
+
+            self.operator = LocalSkillOperator.reopen_installed(
+                checkpoint_path, expected_digest=checkpoint["digest"], scope=scope,
+                archives={old_pin: first, pin: second}, rollback=old_pin, clock=lambda: self.now,
+            )
+            self.token = secrets.token_urlsafe()
+            self.app = create_app(self.token, self.operator)
+            catalog = self.operator.installed_catalog()
+            self.assertEqual(catalog["packages"], [package])
+            self.assertNotEqual(catalog["generation"], receipt["generation"])
+            self.assertEqual(catalog["rollback"], old_package["pin"])
+            self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+            self.assertEqual((await self.activation_review(package, receipt))[0], 409)
+            status, new_review, _ = await self.activation_review(package, catalog)
+            self.assertEqual(status, 200)
+            self.assertEqual((await self.activation_command("activate", new_review, "review_id"))[0], 200)
+            _, rollback, _ = await self.post("/v1/local-skills/rollback-review", json.dumps({
+                "generation": catalog["generation"],
+            }).encode())
+            restored_status, result, _ = await self.post("/v1/local-skills/rollback", json.dumps({
+                "review_id": rollback["review_id"], "generation": catalog["generation"],
+            }).encode())
+            self.assertEqual(restored_status, 200)
+            self.assertEqual(result["pins"], [old_package["pin"]])
 
     async def test_preview_requires_explicit_activation_and_status_does_not_extend_the_lease(self):
         package, receipt = await self.install_skill(archive())
@@ -521,6 +580,49 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual((await self.confirm(third))[0], 200)
         self.assertEqual(self.operator.installed.pins[0].version, "3.0.0")
+
+
+class LocalSkillCheckpointCommandTests(unittest.TestCase):
+    def test_graceful_sigterm_saves_the_checkpoint_and_its_receipt(self):
+        with TemporaryDirectory() as tmp, socket.socket() as reservation:
+            checkpoint_path = Path(tmp).resolve() / "installed.json"
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+            reservation.close()
+            token = secrets.token_urlsafe()
+            env = os.environ | {"REPLYKIT_SKILL_OPERATOR_PORT": str(port), "REPLYKIT_SKILL_OPERATOR_TOKEN": token}
+            with subprocess.Popen(
+                (sys.executable, "-m", "services.runtime.local_skill_operator", "--save-installed-checkpoint", str(checkpoint_path)),
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            ) as server:
+                try:
+                    deadline = monotonic() + 15
+                    while monotonic() < deadline:
+                        self.assertIsNone(server.poll(), "operator exited before accepting requests")
+                        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.5)
+                        try:
+                            connection.request("GET", "/v1/local-skills/installed", headers={"Authorization": f"Bearer {token}"})
+                            if connection.getresponse().status == 200:
+                                break
+                        except OSError:
+                            sleep(0.05)
+                        finally:
+                            connection.close()
+                    else:
+                        self.fail("operator did not start")
+                    server.terminate()
+                    stdout, _ = server.communicate(timeout=12)
+                finally:
+                    if server.poll() is None:
+                        server.kill()
+                        server.wait()
+
+            receipt = json.loads(stdout)
+            self.assertEqual(receipt["digest"], sha256(checkpoint_path.read_bytes()).hexdigest())
+            reopened = LocalSkillOperator.reopen_installed(
+                checkpoint_path, expected_digest=receipt["digest"], scope=UUID(receipt["scope"]), archives={},
+            )
+            self.assertEqual(reopened.installed.pins, ())
 
 
 class PrivatePairingFileTests(unittest.TestCase):

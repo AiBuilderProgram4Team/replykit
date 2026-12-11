@@ -834,6 +834,127 @@ class SkillExchangeTests(unittest.TestCase):
         with self.assertRaises(SkillExchangeRejected):
             reopened.export(prepared, share)
 
+    def test_installed_checkpoint_excludes_unapproved_stages_and_review_authority(self):
+        source = self.make_package(body="SYNTHETIC_PRIVATE_INSTALLED_GUIDANCE")
+        _, approved = self.stage(source)
+        review = self.exchange.review_installation((approved,), scope=self.scope)
+        install_authority = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        installed = self.exchange.install(review, (approved,), scope=self.scope, trusted_approvals=install_authority)
+
+        proposed = self.make_package(version="2.0.0")
+        _, pending = self.stage(proposed)
+        pending_review = self.exchange.review_installation((pending,), scope=self.scope)
+        pending_authority = frozenset({skill_exchange.SkillInstallationApproval(self.scope, pending_review.review_id)})
+
+        def deny_publication():
+            raise SkillExchangeRejected("synthetic expired installation authority")
+
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.install(pending_review, (pending,), scope=self.scope, trusted_approvals=pending_authority,
+                                  authorize_publication=deny_publication)
+        self.assertEqual(self.exchange.installed(scope=self.scope), installed)
+        path = self.root.resolve() / "installed.json"
+        with self.assertRaises(SkillExchangeRejected):
+            skill_checkpoint.write_installed_checkpoint(path, self.exchange, scope=self.other_scope)
+        self.assertFalse(path.exists())
+
+        digest = skill_checkpoint.write_installed_checkpoint(path, self.exchange, scope=self.scope)
+        data = path.read_bytes()
+        self.assertEqual(sha256(data).hexdigest(), digest)
+        self.assertNotIn(pending.pin.digest.encode(), data)
+        self.assertNotIn(str(pending_review.review_id).encode(), data)
+        self.assertNotIn(b"SYNTHETIC_PRIVATE_", data)
+        self.assertNotIn(str(installed.generation).encode(), data)
+        grants = {approved.pin: LocalRevisionGrant(approved, source)}
+        with self.assertRaises(SkillExchangeRejected):
+            reopen_checkpoint(path, expected_digest=digest, scope=self.scope, grants=grants)
+        with self.assertRaises(SkillExchangeRejected):
+            skill_checkpoint.reopen_installed_checkpoint(path, expected_digest=digest, scope=self.scope, grants={})
+        reopened = skill_checkpoint.reopen_installed_checkpoint(path, expected_digest=digest, scope=self.scope,
+                                                               grants=grants)
+        restored = reopened.installed(scope=self.scope)
+        self.assertEqual(restored.pins, installed.pins)
+        self.assertNotEqual(restored.generation, installed.generation)
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.install(review, (approved,), scope=self.scope, trusted_approvals=install_authority)
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.install(pending_review, (pending,), scope=self.scope, trusted_approvals=pending_authority)
+
+        staged_path = self.root.resolve() / "quarantine.json"
+        staged_digest = write_checkpoint(staged_path, self.exchange, scope=self.scope)
+        grants[pending.pin] = LocalRevisionGrant(pending, proposed)
+        with self.assertRaises(SkillExchangeRejected):
+            skill_checkpoint.reopen_installed_checkpoint(staged_path, expected_digest=staged_digest,
+                                                        scope=self.scope, grants=grants)
+
+    def test_installed_checkpoint_reauthorizes_rollback_history_and_dependencies(self):
+        broad = self.permissions | {"scoped_memory"}
+        base_path = self.make_package("synthetic-base")
+        base, base_permit = self.stage(base_path)
+        old_path = self.make_package(permissions=broad, dependencies=(base.package.pin,))
+        _, old = self.stage(old_path, permissions=broad, known_dependencies={base.package.pin.name: base.package})
+        permits = (old, base_permit)
+        review = self.exchange.review_installation(permits, scope=self.scope)
+        authority = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        self.exchange.install(review, permits, scope=self.scope, trusted_approvals=authority)
+
+        current_path = self.make_package(version="2.0.0", dependencies=(base.package.pin,))
+        _, current = self.stage(current_path, known_dependencies={base.package.pin.name: base.package})
+        permits = (current, base_permit)
+        review = self.exchange.review_installation(permits, scope=self.scope)
+        authority = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        self.exchange.install(review, permits, scope=self.scope, trusted_approvals=authority)
+
+        path = self.root.resolve() / "installed.json"
+        digest = skill_checkpoint.write_installed_checkpoint(path, self.exchange, scope=self.scope)
+        grants = {
+            base_permit.pin: LocalRevisionGrant(base_permit, base_path),
+            old.pin: LocalRevisionGrant(old, old_path),
+            current.pin: LocalRevisionGrant(current, current_path),
+        }
+        for denied in (grants | {old.pin: LocalRevisionGrant(replace(old, permission_ceiling=self.permissions), old_path)},
+                       {old.pin: grants[old.pin], current.pin: grants[current.pin]}):
+            with self.assertRaises(SkillExchangeRejected):
+                skill_checkpoint.reopen_installed_checkpoint(path, expected_digest=digest, scope=self.scope,
+                                                            grants=denied)
+        reopened = skill_checkpoint.reopen_installed_checkpoint(path, expected_digest=digest, scope=self.scope,
+                                                               grants=grants)
+        installed = reopened.installed(scope=self.scope)
+        self.assertEqual(installed.pins, (base_permit.pin, current.pin))
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.validate_rollback_candidate(installed.generation, old, scope=self.scope)
+        second = self.root.resolve() / "again.json"
+        self.assertEqual(skill_checkpoint.write_installed_checkpoint(second, reopened, scope=self.scope), digest)
+
+    def test_validating_a_rollback_candidate_does_not_change_the_current_review(self):
+        old_path = self.make_package()
+        _, old = self.stage(old_path)
+        review = self.exchange.review_installation((old,), scope=self.scope)
+        approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        self.exchange.install(review, (old,), scope=self.scope, trusted_approvals=approval)
+        new_path = self.make_package(version="2.0.0")
+        _, new = self.stage(new_path)
+        review = self.exchange.review_installation((new,), scope=self.scope)
+        approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        installed = self.exchange.install(review, (new,), scope=self.scope, trusted_approvals=approval)
+
+        review = self.exchange.review_rollback(installed.generation, old, scope=self.scope)
+        approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        self.exchange.validate_rollback_candidate(installed.generation, old, scope=self.scope)
+        self.assertEqual(self.exchange.installed(scope=self.scope), installed)
+        rolled_back = self.exchange.rollback(review, old, scope=self.scope, trusted_approvals=approval)
+        self.assertEqual(rolled_back.pins, (old.pin,))
+
+        path = self.root.resolve() / "after-rollback.json"
+        digest = skill_checkpoint.write_installed_checkpoint(path, self.exchange, scope=self.scope)
+        reopened = skill_checkpoint.reopen_installed_checkpoint(
+            path, expected_digest=digest, scope=self.scope,
+            grants={old.pin: LocalRevisionGrant(old, old_path), new.pin: LocalRevisionGrant(new, new_path)},
+        )
+        restored = reopened.installed(scope=self.scope)
+        self.assertEqual(restored.pins, (old.pin,))
+        self.assertNotEqual(rolled_back.generation, restored.generation)
+
     def test_reopen_denies_tampering_wrong_scope_and_missing_or_modified_artifact(self):
         source = self.make_package()
         _, permit = self.stage(source)
