@@ -513,6 +513,16 @@ Feature: Verified context, learning, decision routing, and skills
     And a stale, expired, consumed or permission-expanding restore cannot publish a generation
 
   @FR-FULL-023
+  Scenario: A paired user can remove one exact installed revision
+    Given two independently installed skills and a current generation
+    When the user reviews one exact revision and separately confirms removal
+    Then the other installed pin remains in the new generation
+    And the removed revision's committed history remains available
+    And the previous generation's reviews and activation leases are invalid
+    And a dependency on the selected revision prevents removal without changing the installed set
+    And reinstalling the exact removed artifact requires a fresh archive review and confirmation
+
+  @FR-FULL-023
   Scenario: A paired user explicitly activates one installed skill action
     Given an exact installed pin with a compatible declared action and an active pairing
     When the user reviews its guidance and separately confirms activation

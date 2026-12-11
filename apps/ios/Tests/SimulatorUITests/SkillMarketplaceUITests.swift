@@ -61,13 +61,59 @@ final class SkillMarketplaceUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["skillArchiveInstalled"].exists)
     }
 
-    private func openMarketplace() throws -> XCUIApplication {
+    func testRemovingOneInstalledVersionRequiresSeparateConfirmation() throws {
+        let app = try openSkills()
+        let load = app.buttons["skillCatalogLoad"].firstMatch
+        scrollTo(load, in: app)
+        load.tap()
+        let target = app.descendants(matching: .any)["skillCatalogPackage-confirm-a-plan"].firstMatch
+        let retained = app.descendants(matching: .any)["skillCatalogPackage-keep-a-promise"].firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        XCTAssertTrue(retained.exists)
+        let review = app.buttons["skillRemovalReview-confirm-a-plan"].firstMatch
+        let openConfirmation = app.buttons["skillRemovalOpenConfirmation"].firstMatch
+
+        scrollTo(review, in: app)
+        review.tap()
+        let preview = app.descendants(matching: .any)["skillRemovalPreview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        scrollTo(openConfirmation, in: app)
+        openConfirmation.tap()
+        let cancel = app.alerts.buttons["skillRemovalCancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 6))
+        cancel.tap()
+        XCTAssertTrue(target.exists)
+        XCTAssertTrue(retained.exists)
+
+        scrollTo(review, in: app, upwards: false)
+        review.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        scrollTo(openConfirmation, in: app)
+        openConfirmation.tap()
+        let confirmation = app.alerts.firstMatch
+        let confirm = confirmation.buttons["skillRemovalConfirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "confirm-a-plan 2.1.0")).firstMatch.exists)
+        confirm.tap()
+
+        let completed = app.descendants(matching: .any)["skillRemovalCompleted"].firstMatch
+        XCTAssertTrue(completed.waitForExistence(timeout: 8))
+        XCTAssertFalse(target.exists)
+        XCTAssertTrue(retained.exists)
+    }
+
+    private func openSkills() throws -> XCUIApplication {
         let app = XCUIApplication()
         for name in ["REPLYKIT_SKILL_OPERATOR_PORT", "REPLYKIT_SKILL_OPERATOR_TOKEN"] {
             app.launchEnvironment[name] = try XCTUnwrap(ProcessInfo.processInfo.environment[name])
         }
         app.launch()
         app.tabBars.buttons["技能"].tap()
+        return app
+    }
+
+    private func openMarketplace() throws -> XCUIApplication {
+        let app = try openSkills()
         let browse = app.buttons["skillMarketplaceLoad"].firstMatch
         scrollTo(browse, in: app)
         browse.tap()

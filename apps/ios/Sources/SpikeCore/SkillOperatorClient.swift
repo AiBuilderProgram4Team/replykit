@@ -21,6 +21,21 @@ struct SkillOperatorClient: Sendable {
         case skillWithdrawn
         case marketplaceEntryUnavailable
         case marketplaceReportingUnavailable
+        case removalReviewStale
+        case removalUnavailable
+    }
+
+    enum ResponseContext: Equatable {
+        case standard, marketplaceReport, removal
+
+        func accepts(_ status: Int) -> Bool {
+            switch status {
+            case 200, 410: true
+            case 401, 403, 409: self != .standard
+            case 503: self == .marketplaceReport
+            default: false
+            }
+        }
     }
 
     enum Permission: String, Decodable, Sendable {
@@ -192,6 +207,14 @@ struct SkillOperatorClient: Sendable {
         }
     }
 
+    struct RemovalReview: Sendable {
+        let reviewID: UUID
+        let generation: UUID
+        let current: Package
+        fileprivate let remainingPackages: [Package]
+        fileprivate let pairingDigest: SHA256.Digest?
+    }
+
     struct ActivationReview: Sendable {
         let reviewID: UUID
         let generation: UUID
@@ -252,7 +275,18 @@ struct SkillOperatorClient: Sendable {
         let previous: Package
     }
 
-    private struct RollbackResponse: Decodable {
+    private struct RemovalReviewRequest: Encodable {
+        let generation: String
+        let pin: Pin
+    }
+
+    private struct RemovalReviewResponse: Decodable {
+        let review_id: String
+        let generation: String
+        let current: Package
+    }
+
+    private struct InstallationChangeResponse: Decodable {
         let generation: String
         let pins: [Pin]
     }
@@ -432,7 +466,7 @@ struct SkillOperatorClient: Sendable {
 
     func reportMarketplace(_ entry: MarketplaceEntry, reason: MarketplaceReportReason) async throws {
         let data = try await send(
-            marketplaceReportRequest(entry, reason: reason), limit: Self.reportResponseLimit, marketplaceReport: true
+            marketplaceReportRequest(entry, reason: reason), limit: Self.reportResponseLimit, context: .marketplaceReport
         )
         _ = try Self.decodeMarketplaceReportReceipt(data)
     }
@@ -443,6 +477,15 @@ struct SkillOperatorClient: Sendable {
 
     func rollback(_ review: RollbackReview) async throws -> Installation {
         try await Self.decodeRollback(send(rollbackRequest(review)), review: review)
+    }
+
+    func reviewRemoval(of pin: Pin, in catalog: Catalog) async throws -> RemovalReview {
+        try await Self.decodeRemovalReview(send(removalReviewRequest(pin, in: catalog), context: .removal),
+                                           catalog: catalog, pin: pin)
+    }
+
+    func remove(_ review: RemovalReview) async throws -> Catalog {
+        try await Self.decodeRemoval(send(removalRequest(review), context: .removal), review: review)
     }
 
     func reviewActivation(of pin: Pin, action: Capability, in catalog: Catalog) async throws -> ActivationReview {
@@ -509,6 +552,29 @@ struct SkillOperatorClient: Sendable {
             "generation": review.generation.uuidString.lowercased(),
         ])
         return request("rollback", type: "application/json", body: body)
+    }
+
+    func removalReviewRequest(_ pin: Pin, in catalog: Catalog, at now: Date = Date()) throws -> URLRequest {
+        guard authorizesDispatch(at: now), catalog.pairingDigest == pairing?.digest else {
+            throw Failure.pairingUnavailable
+        }
+        let generation = catalog.generation.uuidString.lowercased()
+        guard Self.canonicalUUIDv4(generation) != nil, catalog.packages.contains(where: { $0.pin == pin }) else {
+            throw Failure.invalidResponse
+        }
+        let body = try JSONEncoder().encode(RemovalReviewRequest(generation: generation, pin: pin))
+        return request("removal-review", type: "application/json", body: body)
+    }
+
+    func removalRequest(_ review: RemovalReview, at now: Date = Date()) throws -> URLRequest {
+        guard authorizesDispatch(at: now), review.pairingDigest == pairing?.digest else {
+            throw Failure.pairingUnavailable
+        }
+        let body = try JSONEncoder().encode([
+            "review_id": review.reviewID.uuidString.lowercased(),
+            "generation": review.generation.uuidString.lowercased(),
+        ])
+        return request("remove", type: "application/json", body: body)
     }
 
     func activationReviewRequest(_ pin: Pin, action: Capability, catalog: Catalog) throws -> URLRequest {
@@ -580,7 +646,7 @@ struct SkillOperatorClient: Sendable {
               let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               Set(fields.keys) == ["entries"], let rawEntries = fields["entries"] as? [[String: Any]],
               rawEntries.count <= 32, rawEntries.allSatisfy({ entry in
-                  Set(entry.keys) == ["package", "archive_digest"] && Self.hasMarketplacePackageShape(entry["package"])
+                  Set(entry.keys) == ["package", "archive_digest"] && Self.hasPackageShape(entry["package"])
               }) else { throw Failure.invalidResponse }
         let decoded = try JSONDecoder().decode(MarketplaceResponse.self, from: data)
         guard decoded.entries.allSatisfy({ $0.package.isValid && $0.archiveDigest.matchesEntire("[a-f0-9]{64}") }),
@@ -600,7 +666,7 @@ struct SkillOperatorClient: Sendable {
               let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               Set(fields.keys) == ["review_id", "archive_digest", "package", "guidance", "previous_version", "previous_package"],
               let reviewID = fields["review_id"] as? String, Self.canonicalUUID(reviewID) != nil,
-              Self.hasMarketplacePackageShape(fields["package"]),
+              Self.hasPackageShape(fields["package"]),
               Self.hasMarketplaceBaselineShape(fields["previous_package"]) else { throw Failure.invalidResponse }
         var review = try Self.decodeReview(data, expectedArchiveDigest: entry.archiveDigest)
         guard review.package == entry.package else { throw Failure.invalidResponse }
@@ -611,20 +677,19 @@ struct SkillOperatorClient: Sendable {
     static func decodeMarketplaceReportReceipt(_ data: Data) throws -> UUID {
         guard data.count <= reportResponseLimit,
               let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
-              let reportID = fields["report_id"], let identifier = canonicalUUID(reportID),
-              identifier.uuid.6 >> 4 == 4, identifier.uuid.8 & 0xc0 == 0x80,
+              let reportID = fields["report_id"], let identifier = canonicalUUIDv4(reportID),
               data == Data(#"{"report_id":"\#(reportID)","status":"received"}"#.utf8)
         else { throw Failure.invalidResponse }
         return identifier
     }
 
-    private static func hasMarketplacePackageShape(_ value: Any?) -> Bool {
+    private static func hasPackageShape(_ value: Any?) -> Bool {
         guard let package = value as? [String: Any],
               Set(package.keys) == ["pin", "source", "source_revision", "license", "permissions",
                                     "capabilities", "context_requirements", "dependencies"],
               let dependencies = package["dependencies"] as? [[String: Any]], dependencies.count <= 16
         else { return false }
-        return hasMarketplacePinShape(package["pin"]) && dependencies.allSatisfy { hasMarketplacePinShape($0) }
+        return hasPinShape(package["pin"]) && dependencies.allSatisfy { hasPinShape($0) }
     }
 
     private static func hasMarketplaceBaselineShape(_ value: Any?) -> Bool {
@@ -632,10 +697,10 @@ struct SkillOperatorClient: Sendable {
         guard let package = value as? [String: Any], Set(package.keys) == ["pin", "permissions", "capabilities"] else {
             return false
         }
-        return hasMarketplacePinShape(package["pin"])
+        return hasPinShape(package["pin"])
     }
 
-    private static func hasMarketplacePinShape(_ value: Any?) -> Bool {
+    private static func hasPinShape(_ value: Any?) -> Bool {
         guard let pin = value as? [String: Any] else { return false }
         return Set(pin.keys) == ["name", "version", "digest"]
     }
@@ -678,11 +743,38 @@ struct SkillOperatorClient: Sendable {
     }
 
     static func decodeRollback(_ data: Data, review: RollbackReview) throws -> Installation {
-        let response = try decode(RollbackResponse.self, data: data, keys: ["generation", "pins"])
+        let response = try decode(InstallationChangeResponse.self, data: data, keys: ["generation", "pins"])
         guard let generation = canonicalUUID(response.generation), generation != review.generation,
               response.pins.count == review.restoredPins.count, Set(response.pins) == review.restoredPins
         else { throw Failure.invalidResponse }
         return Installation(generation: generation, pins: response.pins)
+    }
+
+    static func decodeRemovalReview(_ data: Data, catalog: Catalog, pin: Pin) throws -> RemovalReview {
+        let response = try decode(RemovalReviewResponse.self, data: data, keys: ["review_id", "generation", "current"]) {
+            hasPackageShape($0["current"])
+        }
+        guard let reviewID = canonicalUUIDv4(response.review_id),
+              canonicalUUIDv4(response.generation) == catalog.generation,
+              let current = catalog.packages.first(where: { $0.pin == pin }), response.current == current
+        else { throw Failure.invalidResponse }
+        let remaining = catalog.packages.filter { $0.pin != pin }
+        guard validInstalledGraph(remaining) else { throw Failure.invalidResponse }
+        return RemovalReview(reviewID: reviewID, generation: catalog.generation, current: current,
+                             remainingPackages: remaining, pairingDigest: catalog.pairingDigest)
+    }
+
+    static func decodeRemoval(_ data: Data, review: RemovalReview) throws -> Catalog {
+        let response = try decode(InstallationChangeResponse.self, data: data, keys: ["generation", "pins"]) { fields in
+            guard let pins = fields["pins"] as? [[String: Any]], pins.count <= 64 else { return false }
+            return pins.allSatisfy { hasPinShape($0) }
+        }
+        let remaining = review.remainingPackages.map(\.pin)
+        guard let generation = canonicalUUIDv4(response.generation), generation != review.generation,
+              response.pins.count == remaining.count, Set(response.pins) == Set(remaining)
+        else { throw Failure.invalidResponse }
+        return Catalog(generation: generation, packages: review.remainingPackages, rollback: nil,
+                       pairingDigest: review.pairingDigest)
     }
 
     static func decodeActivationReview(_ data: Data, catalog: Catalog, pin: Pin,
@@ -730,16 +822,24 @@ struct SkillOperatorClient: Sendable {
         return (lease, id, generation)
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, data: Data, keys: Set<String>,
-                                             limit: Int = SkillOperatorClient.responseLimit) throws -> T {
+    private static func decode<T: Decodable>(
+        _ type: T.Type, data: Data, keys: Set<String>, limit: Int = SkillOperatorClient.responseLimit,
+        validate: ([String: Any]) -> Bool = { _ in true }
+    ) throws -> T {
         guard data.count <= limit, let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              Set(fields.keys) == keys else { throw Failure.invalidResponse }
+              Set(fields.keys) == keys, validate(fields) else { throw Failure.invalidResponse }
         return try JSONDecoder().decode(type, from: data)
     }
 
     private static func canonicalUUID(_ text: String) -> UUID? {
         guard let value = UUID(uuidString: text), value.uuidString.lowercased() == text else { return nil }
         return value
+    }
+
+    private static func canonicalUUIDv4(_ text: String) -> UUID? {
+        guard let identifier = canonicalUUID(text), identifier.uuid.6 >> 4 == 4,
+              identifier.uuid.8 & 0xc0 == 0x80 else { return nil }
+        return identifier
     }
 
     private static func validInstalledGraph(_ packages: [Package]) -> Bool {
@@ -782,7 +882,7 @@ struct SkillOperatorClient: Sendable {
     }
 
     private func send(
-        _ request: URLRequest, limit: Int = SkillOperatorClient.responseLimit, marketplaceReport: Bool = false
+        _ request: URLRequest, limit: Int = SkillOperatorClient.responseLimit, context: ResponseContext = .standard
     ) async throws -> Data {
         if let pairing {
             try Task.checkCancellation()
@@ -806,7 +906,7 @@ struct SkillOperatorClient: Sendable {
             guard authorizesDispatch(at: Date()) else { throw Failure.pairingUnavailable }
             let bodyLimit = response.status == 200 ? limit : Self.errorResponseLimit
             return try Self.responseBody(
-                status: response.status, jsonBody: response.jsonBody(upTo: bodyLimit), marketplaceReport: marketplaceReport
+                status: response.status, jsonBody: response.jsonBody(upTo: bodyLimit), context: context
             )
         }
 
@@ -822,8 +922,7 @@ struct SkillOperatorClient: Sendable {
 
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse,
-              http.url == request.url, http.mimeType == "application/json",
-              [200, 410].contains(http.statusCode) || (marketplaceReport && [401, 403, 409, 503].contains(http.statusCode))
+              http.url == request.url, http.mimeType == "application/json", context.accepts(http.statusCode)
         else { throw Failure.invalidResponse }
         let bodyLimit = http.statusCode == 200 ? limit : Self.errorResponseLimit
         guard http.expectedContentLength <= bodyLimit else { throw Failure.invalidResponse }
@@ -833,25 +932,28 @@ struct SkillOperatorClient: Sendable {
             data.append(byte)
         }
         try Task.checkCancellation()
-        return try Self.responseBody(status: http.statusCode, jsonBody: data, marketplaceReport: marketplaceReport)
+        return try Self.responseBody(status: http.statusCode, jsonBody: data, context: context)
     }
 
-    static func responseBody(status: Int, jsonBody: Data?, marketplaceReport: Bool = false) throws -> Data {
-        guard let jsonBody else { throw Failure.invalidResponse }
+    static func responseBody(status: Int, jsonBody: Data?, context: ResponseContext = .standard) throws -> Data {
+        guard let jsonBody, context.accepts(status) else { throw Failure.invalidResponse }
         if status == 200 { return jsonBody }
         if status == 410, jsonBody == Data(#"{"error":"skill_withdrawn"}"#.utf8) {
             throw Failure.skillWithdrawn
         }
-        guard marketplaceReport else { throw Failure.invalidResponse }
         if (status == 401 && jsonBody == Data(#"{"error":"unauthorized"}"#.utf8))
             || (status == 403 && jsonBody == Data(#"{"error":"policy_blocked"}"#.utf8)) {
             throw Failure.pairingUnavailable
         }
-        if status == 409, jsonBody == Data(#"{"error":"marketplace_entry_unavailable"}"#.utf8) {
+        if context == .marketplaceReport, status == 409, jsonBody == Data(#"{"error":"marketplace_entry_unavailable"}"#.utf8) {
             throw Failure.marketplaceEntryUnavailable
         }
-        if status == 503, jsonBody == Data(#"{"error":"marketplace_reporting_unavailable"}"#.utf8) {
+        if context == .marketplaceReport, status == 503, jsonBody == Data(#"{"error":"marketplace_reporting_unavailable"}"#.utf8) {
             throw Failure.marketplaceReportingUnavailable
+        }
+        if context == .removal, status == 409 {
+            if jsonBody == Data(#"{"error":"review_stale"}"#.utf8) { throw Failure.removalReviewStale }
+            if jsonBody == Data(#"{"error":"removal_unavailable"}"#.utf8) { throw Failure.removalUnavailable }
         }
         throw Failure.invalidResponse
     }

@@ -96,6 +96,172 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
             id_key: ticket[id_key], "generation": ticket["generation"],
         }).encode(), **transport)
 
+    async def removal_review(self, pin, generation, **transport):
+        body = json.dumps({"pin": pin, "generation": generation}).encode()
+        return await self.post("/v1/local-skills/removal-review", body, **transport)
+
+    async def test_removal_review_publishes_one_exact_removal_and_requires_fresh_reinstallation(self):
+        bundle = archive("synthetic-removable")
+        removable, _ = await self.install_skill(bundle)
+        retained, receipt = await self.install_skill(archive("synthetic-keep"))
+        generation = receipt["generation"]
+        original = self.operator.installed
+
+        candidate = removable["pin"] | {"digest": "f" * 64}
+        self.assertEqual((await self.removal_review(candidate, generation))[:2],
+                         (409, {"error": "removal_unavailable"}))
+        status, review, _ = await self.removal_review(removable["pin"], generation)
+        self.assertEqual(status, 200)
+        self.assertEqual(review, {"review_id": review["review_id"], "generation": generation, "current": removable})
+        self.assertEqual(self.operator.installed, original)
+        self.assertEqual((await self.activation_command("remove", review | {"review_id": str(uuid4())}, "review_id"))[:2],
+                         (409, {"error": "review_stale"}))
+
+        status, updated, _ = await self.activation_command("remove", review, "review_id")
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["pins"], [retained["pin"]])
+        self.assertNotEqual(updated["generation"], generation)
+        self.assertEqual((await self.activation_command("remove", review, "review_id"))[0], 409)
+        self.assertEqual((await self.removal_review(removable["pin"], generation))[:2],
+                         (409, {"error": "review_stale"}))
+
+        other, _ = await self.install_skill(archive("synthetic-after"))
+        self.assertCountEqual([pin.name for pin in self.operator.installed.pins],
+                              [retained["pin"]["name"], other["pin"]["name"]])
+        self.assertEqual((await self.review(archive("synthetic-removable", version="2.0.0")))[0], 400)
+        status, reinstall, _ = await self.review(bundle)
+        self.assertEqual(status, 200)
+        self.assertIsNone(reinstall["previous_version"])
+        self.assertNotIn(SkillPackagePin(**removable["pin"]), self.operator.installed.pins)
+        self.assertEqual((await self.confirm(reinstall))[0], 200)
+        self.assertIn(SkillPackagePin(**removable["pin"]), self.operator.installed.pins)
+
+    async def test_removal_never_cascades_dependencies_and_revokes_the_old_activation(self):
+        base, _ = await self.install_skill(archive("synthetic-removal-base"))
+        child, receipt = await self.install_skill(archive("synthetic-removal-child", dependencies=[base["pin"]]))
+        original = self.operator.installed
+        status, preview, _ = await self.activation_review(base, receipt)
+        self.assertEqual(status, 200)
+        status, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.assertEqual(status, 200)
+        self.assertEqual((await self.removal_review(base["pin"], receipt["generation"]))[:2],
+                         (409, {"error": "removal_unavailable"}))
+        self.assertEqual(self.operator.installed, original)
+
+        status, removal, _ = await self.removal_review(child["pin"], receipt["generation"])
+        self.assertEqual(status, 200)
+        status, updated, _ = await self.activation_command("remove", removal, "review_id")
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["pins"], [base["pin"]])
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+        self.assertEqual((await self.activation_review(base, updated))[0], 200)
+
+    async def test_interrupted_first_install_can_be_retried_after_another_skill_is_removed(self):
+        other, receipt = await self.install_skill(archive("synthetic-previous-install"))
+        bundle = archive("synthetic-interrupted-install")
+        status, pending, _ = await self.review(bundle)
+        self.assertEqual(status, 200)
+
+        def expired(*_args, **_kwargs):
+            self.now += 180
+
+        with patch.object(self.operator, "_authorize_publication", side_effect=expired):
+            self.assertEqual((await self.confirm(pending))[:2], (409, {"error": "review_stale"}))
+        status, removal, _ = await self.removal_review(other["pin"], receipt["generation"])
+        self.assertEqual(status, 200)
+        self.assertEqual((await self.activation_command("remove", removal, "review_id"))[0], 200)
+        self.assertEqual(self.operator.installed.pins, ())
+
+        unknown = archive("synthetic-interrupted-install", version="2.0.0")
+        self.assertEqual((await self.review(unknown))[0], 400)
+        status, fresh, _ = await self.review(bundle)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(fresh["review_id"], pending["review_id"])
+        self.assertEqual((await self.confirm(pending))[0], 409)
+        self.assertEqual((await self.confirm(fresh))[0], 200)
+        self.assertEqual(self.operator.installed.pins, (SkillPackagePin(**pending["package"]["pin"]),))
+
+    async def test_removal_rechecks_pairing_and_review_deadline_before_publication(self):
+        for lifetime, expiry, expected in ((60, 180, (403, {"error": "policy_blocked"})),
+                                           (900, 240, (409, {"error": "review_stale"}))):
+            with self.subTest(lifetime=lifetime):
+                self.setUp()
+                package, receipt = await self.install_skill(archive())
+                self.pair_operator(lifetime=lifetime)
+                transport = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+                status, review, _ = await self.removal_review(package["pin"], receipt["generation"], **transport)
+                self.assertEqual(status, 200)
+                original = self.operator.installed
+                validate = self.operator._registry._removal_selection
+
+                def validate_at_expiry(*args):
+                    selected = validate(*args)
+                    self.now = expiry
+                    return selected
+
+                with patch.object(self.operator._registry, "_removal_selection", side_effect=validate_at_expiry):
+                    outcome = await self.activation_command("remove", review, "review_id", **transport)
+                self.assertEqual(outcome[:2], expected)
+                self.assertEqual(self.operator.installed, original)
+
+    async def test_removal_rejects_malformed_and_cross_channel_confirmations(self):
+        package, receipt = await self.install_skill(archive())
+        generation = receipt["generation"]
+        denied = await self.removal_review(package["pin"], generation, token="wrong")
+        self.assertEqual((denied[0], denied[2]), (401, 0))
+        for pin, candidate in ((package["pin"], generation.replace("-", "")),
+                               (package["pin"] | {"extra": None}, generation),
+                               (package["pin"] | {"digest": "a"}, generation)):
+            with self.subTest(pin=pin, generation=candidate):
+                response = await self.removal_review(pin, candidate)
+                self.assertEqual(response[:2], (400, {"error": "invalid_request"}))
+        status, removal, _ = await self.removal_review(package["pin"], generation)
+        self.assertEqual(status, 200)
+        original_app = self.app
+        self.app = create_app(self.token, self.operator)
+        self.assertEqual((await self.activation_command("remove", removal, "review_id"))[:2],
+                         (409, {"error": "review_stale"}))
+        self.assertEqual(self.operator.installed.pins, (SkillPackagePin(**package["pin"]),))
+        self.app = original_app
+        self.assertEqual((await self.activation_command("remove", removal, "review_id"))[0], 200)
+
+    async def test_removing_withdrawn_skill_preserves_history_and_does_not_require_the_policy_to_be_available(self):
+        from services.runtime.skill_marketplace_withdrawals import SkillMarketplaceWithdrawals
+
+        with TemporaryDirectory() as tmp:
+            ledger = Path(tmp).resolve() / "withdrawals.json"
+            ledger.write_text('{"format":"replykit-skill-withdrawals/v1","pins":[]}')
+            ledger.chmod(0o600)
+            self.operator = LocalSkillOperator(clock=lambda: self.now, withdrawals=SkillMarketplaceWithdrawals(ledger))
+            self.app = create_app(self.token, self.operator)
+            bundle = archive()
+            package, receipt = await self.install_skill(bundle)
+            pin = SkillPackagePin(**package["pin"])
+            ledger.write_text(json.dumps({"format": "replykit-skill-withdrawals/v1", "pins": [package["pin"]]}))
+            self.assertEqual((await self.activation_review(package, receipt))[0], 410)
+            status, removal, _ = await self.removal_review(package["pin"], receipt["generation"])
+            self.assertEqual(status, 200)
+            ledger.unlink()
+            status, updated, _ = await self.activation_command("remove", removal, "review_id")
+            self.assertEqual(status, 200)
+            self.assertEqual(updated["pins"], [])
+            checkpoint = ledger.with_name("installed.json")
+            saved = self.operator.save_installed_checkpoint(checkpoint)
+            with self.assertRaises(SkillExchangeRejected):
+                LocalSkillOperator.reopen_installed(
+                    checkpoint, expected_digest=saved["digest"], scope=UUID(saved["scope"]), archives={},
+                )
+            ledger.write_text(json.dumps({"format": "replykit-skill-withdrawals/v1", "pins": [package["pin"]]}))
+            ledger.chmod(0o600)
+            self.operator = LocalSkillOperator.reopen_installed(
+                checkpoint, expected_digest=saved["digest"], scope=UUID(saved["scope"]), archives={pin: bundle},
+                withdrawals=SkillMarketplaceWithdrawals(ledger),
+            )
+            self.app = create_app(self.token, self.operator)
+            self.assertEqual(self.operator.installed.pins, ())
+            self.assertEqual((await self.activation_command("remove", removal, "review_id"))[0], 409)
+            self.assertEqual((await self.review(bundle))[:2], (410, {"error": "skill_withdrawn"}))
+
     async def test_marketplace_discovery_and_exact_preview_share_the_explicit_install_gate(self):
         bundle = archive()
         pin = SkillPackagePin(**LocalSkillOperator().review(bundle)["package"]["pin"])

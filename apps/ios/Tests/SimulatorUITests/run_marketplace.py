@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import sleep
+from uuid import UUID
 
 import uvicorn
 
@@ -65,7 +66,7 @@ def _ui_replay(run: Path, destination: str, environment: dict[str, str]) -> None
     print("Marketplace UI tests: %s passed, %s failed, %s skipped" % counts, flush=True)
     for failure in summary.get("testFailures", []):
         print(failure["testIdentifierString"], failure["failureText"], sep="\n  ", flush=True)
-    if process.returncode or counts != (2, 0, 0):
+    if process.returncode or counts != (3, 0, 0):
         raise ValueError("Marketplace Simulator replay failed")
 
 
@@ -80,6 +81,11 @@ def _fixture(run: Path, token: str):
     withdrawn, reportable = pin_for(withdrawn_bundle), pin_for(reportable_bundle)
     catalog = marketplace((withdrawn, withdrawn_bundle), (reportable, reportable_bundle))
     operator = LocalSkillOperator(withdrawals=SkillMarketplaceWithdrawals(ledger))
+    retained_bundle = archive("keep-a-promise")
+    removable_bundle = archive("confirm-a-plan", version="2.1.0")
+    for bundle in (retained_bundle, removable_bundle):
+        review = operator.review(bundle)
+        operator.install(UUID(review["review_id"]), review["archive_digest"])
     app = create_app(token, operator, marketplace=catalog, market_reports=MarketplaceReports(reports))
 
     async def change_policy_after_review(scope, receive, send):
@@ -99,7 +105,7 @@ def _fixture(run: Path, token: str):
         await app(scope, receive, forward)
 
     expected = {"pin": asdict(reportable), "archive_digest": sha256(reportable_bundle).hexdigest(), "reason": "privacy"}
-    return change_policy_after_review, operator, expected, reports
+    return change_policy_after_review, operator, expected, reports, pin_for(retained_bundle)
 
 
 def main() -> None:
@@ -108,7 +114,7 @@ def main() -> None:
     with TemporaryDirectory(prefix="replykit-marketplace-") as directory, socket.socket() as listener:
         run = Path(directory).resolve()
         token = secrets.token_urlsafe()
-        app, operator, expected, reports = _fixture(run, token)
+        app, operator, expected, reports, retained = _fixture(run, token)
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, proxy_headers=False, log_level="warning"))
@@ -133,9 +139,9 @@ def main() -> None:
             entries = json.loads(reports.read_bytes())["reports"]
             if len(entries) != 1 or {key: value for key, value in entries[0].items() if key != "report_id"} != expected:
                 raise ValueError("Native workflow did not preserve exact report intent")
-            if operator.installed.pins:
-                raise ValueError("Marketplace withdrawal or reporting changed the installed skills")
-            print("Only the explicitly submitted synthetic report was retained.", flush=True)
+            if operator.installed.pins != (retained,):
+                raise ValueError("The native workflows changed more than the confirmed removal")
+            print("Only the confirmed skill removal and explicitly submitted synthetic report took effect.", flush=True)
         finally:
             server.should_exit = True
             if thread.ident is not None:

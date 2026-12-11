@@ -17,6 +17,7 @@ struct SkillArchiveImportView: View {
     @State private var isPickerPresented = false
     @State private var isConfirmationPresented = false
     @State private var isRollbackConfirmationPresented = false
+    @State private var isRemovalConfirmationPresented = false
     @State private var isActivationConfirmationPresented = false
     @State private var operation: Task<Void, Never>?
 
@@ -40,19 +41,27 @@ struct SkillArchiveImportView: View {
     private enum CatalogPhase {
         case idle
         case loading
-        case loaded(SkillOperatorClient.Catalog)
+        case loaded(SkillOperatorClient.Catalog, notice: CatalogNotice? = nil)
         case reviewing
         case reviewed(SkillOperatorClient.Catalog, SkillOperatorClient.RollbackReview)
         case rollingBack
         case restored(SkillOperatorClient.Pin)
+        case reviewingRemoval(SkillOperatorClient.Catalog)
+        case reviewedRemoval(SkillOperatorClient.Catalog, SkillOperatorClient.RemovalReview)
+        case removing(SkillOperatorClient.Catalog)
         case failed(String)
 
         var isBusy: Bool {
             switch self {
-            case .loading, .reviewing, .rollingBack: true
+            case .loading, .reviewing, .rollingBack, .reviewingRemoval, .removing: true
             default: false
             }
         }
+    }
+
+    private enum CatalogNotice {
+        case removed(SkillOperatorClient.Pin)
+        case removalFailed(String)
     }
 
     private enum MarketplacePhase {
@@ -312,8 +321,9 @@ struct SkillArchiveImportView: View {
                 EmptyView()
             case .loading:
                 ProgressView("正在讀取已安裝技能")
-            case .loaded(let catalog):
-                catalogList(catalog, allowsActivation: true)
+            case .loaded(let catalog, let notice):
+                if let notice { catalogNotice(notice) }
+                catalogList(catalog, allowsManagement: true)
                 if catalog.rollback != nil {
                     Button("查看可回復的版本") { reviewRollback(catalog) }
                         .buttonStyle(.bordered)
@@ -336,6 +346,15 @@ struct SkillArchiveImportView: View {
             case .restored(let pin):
                 Label("已回復 \(pin.name) \(pin.version)", systemImage: "checkmark.circle")
                     .accessibilityIdentifier("skillRollbackDone")
+            case .reviewingRemoval(let catalog):
+                ProgressView("正在審查解除安裝")
+                catalogList(catalog)
+            case .reviewedRemoval(let catalog, let review):
+                catalogList(catalog)
+                removalControls(review, catalog: catalog)
+            case .removing(let catalog):
+                ProgressView("正在解除安裝技能")
+                catalogList(catalog)
             case .failed(let message):
                 Text(verbatim: message)
                     .font(.subheadline)
@@ -357,7 +376,21 @@ struct SkillArchiveImportView: View {
         }
     }
 
-    private func catalogList(_ catalog: SkillOperatorClient.Catalog, allowsActivation: Bool = false) -> some View {
+    @ViewBuilder
+    private func catalogNotice(_ notice: CatalogNotice) -> some View {
+        switch notice {
+        case .removed(let pin):
+            Label("已解除安裝 \(pin.name) \(pin.version)", systemImage: "checkmark.circle")
+                .accessibilityIdentifier("skillRemovalCompleted")
+        case .removalFailed(let message):
+            Text(verbatim: message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("skillRemovalFailure")
+        }
+    }
+
+    private func catalogList(_ catalog: SkillOperatorClient.Catalog, allowsManagement: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if catalog.packages.isEmpty {
                 Text("目前沒有已安裝的技能。").foregroundStyle(.secondary)
@@ -367,14 +400,51 @@ struct SkillArchiveImportView: View {
                     Label("\(package.pin.name) \(package.pin.version)", systemImage: "shippingbox")
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("skillCatalogPackage-\(package.pin.name)")
-                    if allowsActivation {
+                    if allowsManagement {
                         activationPicker(for: package, catalog: catalog)
+                        Button("審查解除安裝") { reviewRemoval(package.pin, in: catalog) }
+                            .buttonStyle(.bordered)
+                            .disabled(isBusy)
+                            .accessibilityLabel("審查解除安裝 \(package.pin.name) \(package.pin.version)")
+                            .accessibilityIdentifier("skillRemovalReview-\(package.pin.name)")
                     }
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("skillCatalogList")
+    }
+
+    private func removalControls(_ review: SkillOperatorClient.RemovalReview,
+                                 catalog: SkillOperatorClient.Catalog) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("審查解除安裝").font(.headline).accessibilityAddTraits(.isHeader)
+                detail("技能", review.current.pin.name)
+                detail("版本", review.current.pin.version)
+                detail("套件摘要", review.current.pin.digest)
+                Text("這次只會解除安裝此版本，並保留套件歷史。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityIdentifier("skillRemovalPreview")
+            Button("解除安裝這個版本", role: .destructive) { isRemovalConfirmationPresented = true }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(isBusy)
+                .accessibilityIdentifier("skillRemovalOpenConfirmation")
+            Button("返回已安裝技能") { catalogPhase = .loaded(catalog) }
+                .disabled(isBusy)
+                .accessibilityIdentifier("skillRemovalDone")
+        }
+        .alert("確定解除安裝技能？", isPresented: $isRemovalConfirmationPresented) {
+            Button("確認解除安裝", role: .destructive) { remove(review, from: catalog) }
+                .accessibilityIdentifier("skillRemovalConfirm")
+            Button("取消", role: .cancel) { catalogPhase = .loaded(catalog) }
+                .accessibilityIdentifier("skillRemovalCancel")
+        } message: {
+            Text("解除安裝 \(review.current.pin.name) \(review.current.pin.version)。")
+        }
     }
 
     @ViewBuilder
@@ -709,6 +779,55 @@ struct SkillArchiveImportView: View {
                 guard !Task.isCancelled else { return }
                 catalogPhase = .failed(failureMessage(error, otherwise: "無法確認回復結果。請重新讀取技能清單。"))
             }
+        }
+    }
+
+    private func reviewRemoval(_ pin: SkillOperatorClient.Pin, in catalog: SkillOperatorClient.Catalog) {
+        guard !isBusy else { return }
+        discardActivationReview()
+        phase = .idle
+        catalogPhase = .reviewingRemoval(catalog)
+        operation = Task {
+            do {
+                let review = try await client.reviewRemoval(of: pin, in: catalog)
+                try Task.checkCancellation()
+                catalogPhase = .reviewedRemoval(catalog, review)
+            } catch {
+                guard !Task.isCancelled else { return }
+                catalogPhase = .loaded(catalog, notice: .removalFailed(removalMessage(error)))
+            }
+        }
+    }
+
+    private func remove(_ review: SkillOperatorClient.RemovalReview, from catalog: SkillOperatorClient.Catalog) {
+        guard case .reviewedRemoval(_, let current) = catalogPhase, current.reviewID == review.reviewID,
+              !isBusy else { return }
+        catalogPhase = .removing(catalog)
+        operation = Task {
+            do {
+                let remaining = try await client.remove(review)
+                installedSkillSession?.clearSelection(for: client)
+                activationPhase = .idle
+                let updated = (try? await client.installed()) ?? remaining
+                try Task.checkCancellation()
+                catalogPhase = .loaded(updated, notice: .removed(review.current.pin))
+            } catch {
+                guard !Task.isCancelled else { return }
+                catalogPhase = .loaded(catalog, notice: .removalFailed(removalMessage(error)))
+            }
+        }
+    }
+
+    private func removalMessage(_ error: Error) -> String {
+        switch error {
+        case SkillOperatorClient.Failure.removalUnavailable:
+            "這個版本可能已變更，或仍被其他技能使用。請重新讀取清單，並先解除安裝依賴它的技能。"
+        case SkillOperatorClient.Failure.removalReviewStale:
+            "解除安裝審查已失效。請重新讀取清單後再審查。"
+        case SkillOperatorClient.Failure.pairingUnavailable:
+            "配對已失效。請重新配對後再試。"
+        default:
+            "無法確認解除安裝。請重新讀取技能清單。"
         }
     }
 

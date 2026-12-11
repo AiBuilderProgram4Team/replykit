@@ -215,19 +215,19 @@ final class SkillOperatorClientTests: XCTestCase {
     func testMarketplaceReportDistinguishesExactStaleAndUnavailableFailures() {
         let stale = Data(#"{"error":"marketplace_entry_unavailable"}"#.utf8)
         let unavailable = Data(#"{"error":"marketplace_reporting_unavailable"}"#.utf8)
-        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 409, jsonBody: stale, marketplaceReport: true)) {
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 409, jsonBody: stale, context: .marketplaceReport)) {
             guard case SkillOperatorClient.Failure.marketplaceEntryUnavailable = $0 else {
                 return XCTFail("Expected a stale marketplace entry")
             }
         }
-        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 503, jsonBody: unavailable, marketplaceReport: true)) {
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 503, jsonBody: unavailable, context: .marketplaceReport)) {
             guard case SkillOperatorClient.Failure.marketplaceReportingUnavailable = $0 else {
                 return XCTFail("Expected marketplace reporting to be unavailable")
             }
         }
         for (status, body) in [(409, unavailable), (503, stale), (503, Data(#"{"error":"marketplace_reporting_unavailable","error":"marketplace_reporting_unavailable"}"#.utf8))] {
             XCTAssertThrowsError(try SkillOperatorClient.responseBody(
-                status: status, jsonBody: body, marketplaceReport: true
+                status: status, jsonBody: body, context: .marketplaceReport
             )) {
                 guard case SkillOperatorClient.Failure.invalidResponse = $0 else {
                     return XCTFail("Unexpected response classification: \($0)")
@@ -241,7 +241,7 @@ final class SkillOperatorClientTests: XCTestCase {
         let unauthorized = Data(#"{"error":"unauthorized"}"#.utf8)
         for (status, body) in [(403, blocked), (401, unauthorized)] {
             XCTAssertThrowsError(try SkillOperatorClient.responseBody(
-                status: status, jsonBody: body, marketplaceReport: true
+                status: status, jsonBody: body, context: .marketplaceReport
             )) {
                 guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else {
                     return XCTFail("Expected the report's pairing to be rejected")
@@ -255,7 +255,7 @@ final class SkillOperatorClientTests: XCTestCase {
         }
         for (status, body) in [(401, blocked), (403, unauthorized), (403, Data(#"{"error":"policy_blocked","error":"policy_blocked"}"#.utf8))] {
             XCTAssertThrowsError(try SkillOperatorClient.responseBody(
-                status: status, jsonBody: body, marketplaceReport: true
+                status: status, jsonBody: body, context: .marketplaceReport
             )) {
                 guard case SkillOperatorClient.Failure.invalidResponse = $0 else {
                     return XCTFail("Unexpected response classification: \($0)")
@@ -568,6 +568,115 @@ final class SkillOperatorClientTests: XCTestCase {
         }
         XCTAssertThrowsError(try client.rollbackRequest(review)) {
             guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else { return XCTFail("Preview was not pairing-bound") }
+        }
+    }
+
+    func testRemovalBindsOneInstalledRevisionAndAcceptsOnlyItsExactRemainingCatalog() throws {
+        let client = try makeClient()
+        let catalog = try SkillOperatorClient.decodeCatalog(json(catalogWire()))
+        let target = catalog.packages[0].pin
+        let request = try client.removalReviewRequest(target, in: catalog)
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/removal-review")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["generation", "pin"])
+        XCTAssertEqual(fields["generation"] as? String, generation.uuidString.lowercased())
+        XCTAssertEqual(fields["pin"] as? [String: String], wirePin(version: "2.0.0", digest: String(repeating: "c", count: 64)))
+
+        var wire = rollbackReviewWire()
+        wire["previous"] = nil
+        let review = try SkillOperatorClient.decodeRemovalReview(json(wire), catalog: catalog, pin: target)
+        XCTAssertEqual(review.current.pin, target)
+        let confirmation = try client.removalRequest(review)
+        XCTAssertEqual(confirmation.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/remove")
+        XCTAssertEqual(confirmation.httpMethod, "POST")
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(confirmation.httpBody)),
+                       ["review_id": reviewID.uuidString.lowercased(), "generation": generation.uuidString.lowercased()])
+
+        for changes: [String: Any] in [
+            ["generation": reviewID.uuidString.lowercased()],
+            ["review_id": "819e4e4c-e120-320f-bb33-5f62609f0135"],
+            ["current": dependencyPackageWire()],
+            ["current": installedPackageWire(version: "2.0.0", digest: "c").merging(["license": "Changed"]) { _, new in new }],
+            ["current": installedPackageWire(version: "2.0.0", digest: "c").merging(["unexpected": true]) { _, new in new }],
+            ["previous": dependencyPackageWire()],
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.decodeRemovalReview(
+                json(wire.merging(changes) { _, new in new }), catalog: catalog, pin: target
+            ))
+        }
+        XCTAssertThrowsError(try client.removalReviewRequest(target, in: SkillOperatorClient.decodeCatalog(json([
+            "generation": generation.uuidString.lowercased(), "packages": [dependencyPackageWire()], "rollback": NSNull(),
+        ]))))
+        let dependentReview = wire.merging(["current": dependencyPackageWire()]) { _, new in new }
+        XCTAssertThrowsError(try SkillOperatorClient.decodeRemovalReview(
+            json(dependentReview), catalog: catalog, pin: catalog.packages[1].pin
+        ))
+
+        let newGeneration = "200e5bf2-628b-4a2a-ae24-1d0187769331"
+        let response: [String: Any] = ["generation": newGeneration, "pins": [dependencyPinWire()]]
+        let remaining = try SkillOperatorClient.decodeRemoval(json(response), review: review)
+        XCTAssertEqual(remaining.generation, UUID(uuidString: newGeneration))
+        XCTAssertEqual(remaining.packages, [catalog.packages[1]])
+        XCTAssertNil(remaining.rollback)
+        for changes: [String: Any] in [
+            ["generation": generation.uuidString.lowercased()],
+            ["generation": "200e5bf2-628b-3a2a-ae24-1d0187769331"],
+            ["pins": []],
+            ["pins": [dependencyPinWire(), dependencyPinWire()]],
+            ["pins": [dependencyPinWire().merging(["digest": String(repeating: "c", count: 64)]) { _, new in new }]],
+            ["pins": [dependencyPinWire().merging(["unexpected": "true"]) { _, new in new }]],
+            ["pins": [wirePin(version: "2.0.0", digest: String(repeating: "c", count: 64)), dependencyPinWire()]],
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.decodeRemoval(
+                json(response.merging(changes) { _, new in new }), review: review
+            ))
+        }
+    }
+
+    func testPairedRemovalRejectsCatalogAndPreviewFromOutsideThePairing() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "replykit-skill-pairing.json")
+        try json(pairing()).write(to: file)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let client = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        let catalog = try SkillOperatorClient.decodeCatalog(json(catalogWire()))
+        let target = catalog.packages[0].pin
+        var wire = rollbackReviewWire()
+        wire["previous"] = nil
+        let review = try SkillOperatorClient.decodeRemovalReview(json(wire), catalog: catalog, pin: target)
+        XCTAssertThrowsError(try client.removalReviewRequest(target, in: catalog, at: now)) {
+            guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else { return XCTFail("Catalog was not pairing-bound") }
+        }
+        XCTAssertThrowsError(try client.removalRequest(review, at: now)) {
+            guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else { return XCTFail("Preview was not pairing-bound") }
+        }
+    }
+
+    func testRemovalErrorsIdentifyStaleApprovalAndUnavailableRevisions() throws {
+        let stale = Data(#"{"error":"review_stale"}"#.utf8)
+        let unavailable = Data(#"{"error":"removal_unavailable"}"#.utf8)
+        let blocked = Data(#"{"error":"policy_blocked"}"#.utf8)
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 409, jsonBody: stale, context: .removal)) {
+            guard case SkillOperatorClient.Failure.removalReviewStale = $0 else { return XCTFail("Expected stale removal review") }
+        }
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 409, jsonBody: unavailable, context: .removal)) {
+            guard case SkillOperatorClient.Failure.removalUnavailable = $0 else { return XCTFail("Expected unavailable removal") }
+        }
+        XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: 403, jsonBody: blocked, context: .removal)) {
+            guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else { return XCTFail("Expected pairing failure") }
+        }
+        let invalid: [(Int, Data, SkillOperatorClient.ResponseContext)] = [
+            (409, stale, .standard), (409, unavailable, .marketplaceReport),
+            (409, blocked, .removal), (403, unavailable, .removal),
+            (409, Data(#"{"error":"review_stale","error":"review_stale"}"#.utf8), .removal),
+        ]
+        for (status, body, context) in invalid {
+            XCTAssertThrowsError(try SkillOperatorClient.responseBody(status: status, jsonBody: body, context: context)) {
+                guard case SkillOperatorClient.Failure.invalidResponse = $0 else { return XCTFail("Expected an invalid response") }
+            }
         }
     }
 

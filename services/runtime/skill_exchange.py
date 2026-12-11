@@ -112,6 +112,14 @@ class SkillRollbackReview:
 
 
 @dataclass(frozen=True)
+class SkillRemovalReview:
+    scope: UUID
+    generation: UUID
+    current: SkillRevisionEvidence
+    review_id: UUID
+
+
+@dataclass(frozen=True)
 class InstalledSkillSet:
     generation: UUID
     _packages: tuple[VerifiedSkillPackage, ...] = field(repr=False)
@@ -274,6 +282,7 @@ class SkillQuarantine:
         self._selection_revision = uuid4()
         self._pending_installation: SkillInstallationReview | None = None
         self._pending_rollback: SkillRollbackReview | None = None
+        self._pending_removal: SkillRemovalReview | None = None
         self._installed = InstalledSkillSet(uuid4(), ())
         self._committed_pins: set[SkillPackagePin] = set()
         self._pending_share: _PendingShare | None = None
@@ -405,6 +414,7 @@ class SkillQuarantine:
     def _commit_installed(self, selected: tuple[StagedSkill, ...]) -> InstalledSkillSet:
         self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
         self._committed_pins.update(self._installed.pins)
+        self._pending_removal = None
         return self._installed
 
     def _rollback_selection(
@@ -468,15 +478,49 @@ class SkillQuarantine:
         with self._lock:
             return self._installed
 
+    def _removal_selection(
+        self, generation: UUID, pin: SkillPackagePin,
+    ) -> tuple[StagedSkill, tuple[StagedSkill, ...]]:
+        if type(generation) is not UUID or generation != self._installed.generation:
+            raise SkillExchangeRejected("removal requires the current installed generation")
+        if not _valid_pin(pin) or pin not in self._installed.pins:
+            raise SkillExchangeRejected("removal requires an exact installed pin")
+        selected = {current.name: self._history[current.name, current.version] for current in self._installed.pins}
+        removed = selected.pop(pin.name)
+        return removed, self._ordered_selection(selected)
+
+    def review_removal(self, generation: UUID, pin: SkillPackagePin, *, scope: UUID) -> SkillRemovalReview:
+        self._require_scope(scope)
+        with self._lock:
+            removed, _ = self._removal_selection(generation, pin)
+            review = SkillRemovalReview(scope, generation, _revision_evidence(removed.package, removed.git_commit), uuid4())
+            self._pending_removal = review
+            return review
+
+    def remove(
+        self, review: SkillRemovalReview, *, scope: UUID,
+        trusted_approvals: frozenset[SkillInstallationApproval] = frozenset(),
+        authorize_publication: Callable[[], None] | None = None,
+    ) -> InstalledSkillSet:
+        self._require_scope(scope)
+        with self._lock:
+            if type(review) is not SkillRemovalReview or review != self._pending_removal:
+                raise SkillExchangeRejected("removal review is no longer valid")
+            _, selected = self._removal_selection(review.generation, review.current.pin)
+            _require_installation_approval(scope, review.review_id, trusted_approvals)
+            if authorize_publication is not None:
+                authorize_publication()
+            self._replace_selection({revision.package.pin.name: revision for revision in selected})
+            return self._commit_installed(selected)
+
     def uninstall(self, expected_generation: UUID, *, scope: UUID) -> InstalledSkillSet:
         self._require_scope(scope)
         with self._lock:
             if type(expected_generation) is not UUID or self._installed.generation != expected_generation:
                 raise SkillExchangeRejected("uninstallation requires the current installed generation")
-            self._installed = InstalledSkillSet(uuid4(), ())
             self._pending_installation = None
             self._pending_rollback = None
-            return self._installed
+            return self._commit_installed(())
 
     def resolve_installed(
         self, pin: SkillPackagePin, permits: tuple[ImportPermit, ...], *, scope: UUID,
@@ -564,15 +608,18 @@ class SkillQuarantine:
         return self._stage(permit.approval, partial(_verify_git, permit, self._scope),
                            acquisition=SkillAcquisition.GIT, git_commit=permit.commit)
 
-    def stage_archive(self, data: bytes, permit: ImportPermit) -> StagedSkill:
-        return self._stage(permit, partial(_verify_archive, data, permit), acquisition=SkillAcquisition.ARCHIVE)
+    def stage_archive(self, data: bytes, permit: ImportPermit, *, reselect_verified_archive: bool = False) -> StagedSkill:
+        return self._stage(permit, partial(_verify_archive, data, permit), acquisition=SkillAcquisition.ARCHIVE,
+                           reselect_verified_archive=reselect_verified_archive)
 
-    def preview_archive(self, data: bytes, *, scope: UUID, permission_ceiling: frozenset[str]) -> VerifiedSkillPackage:
+    def preview_archive(self, data: bytes, *, scope: UUID, permission_ceiling: frozenset[str],
+                        reselect_verified_archive: bool = False) -> VerifiedSkillPackage:
         self._require_scope(scope)
         name, files = _read_archive(data)
         with self._lock:
             current = self._selected.get(name)
-            if name in _RESERVED_SKILL_NAMES or (current is None and self._has_history(name)):
+            reinstalling = current is None and self._has_history(name)
+            if name in _RESERVED_SKILL_NAMES or (reinstalling and not reselect_verified_archive):
                 raise SkillExchangeRejected("skill is unavailable for local installation review")
             try:
                 candidate = verify_skill_package_bytes(
@@ -581,6 +628,8 @@ class SkillQuarantine:
                 )
             except SkillPackageRejected as error:
                 raise SkillExchangeRejected("skill package rejected by verification") from error
+            if reinstalling:
+                self._require_reselectable(candidate.pin, reselect_verified_archive)
             parent = self._check_staged_transition(candidate, current)
             _check_selected({**self._selected, name: StagedSkill(candidate, parent, acquisition=SkillAcquisition.ARCHIVE)})
             return candidate
@@ -633,13 +682,17 @@ class SkillQuarantine:
         *,
         acquisition: SkillAcquisition = SkillAcquisition.LOCAL,
         git_commit: str | None = None,
+        reselect_verified_archive: bool = False,
     ) -> StagedSkill:
         self._require_scope(permit.scope)
         with self._lock:
             current = self._selected.get(permit.pin.name)
-            if current is None and self._has_history(permit.pin.name):
-                raise SkillExchangeRejected("restore a deselected skill before updating")
+            reinstalling = current is None and self._has_history(permit.pin.name)
+            if reinstalling:
+                self._require_reselectable(permit.pin, reselect_verified_archive)
             candidate = self._read_candidate(permit, verify, current.package if current else None)
+            if reinstalling:
+                return self._select(self._authorized_revision(permit))
             parent = self._check_staged_transition(candidate, current)
             return self._select(StagedSkill(candidate, parent, git_commit, acquisition))
 
@@ -658,15 +711,30 @@ class SkillQuarantine:
             raise SkillExchangeRejected("fork update changes the parent or license")
         return parent
 
+    def _require_restore_permissions(self, revision: StagedSkill) -> None:
+        name = revision.package.pin.name
+        current = self._selected.get(name)
+        previous = (current,) if current is not None else (
+            known for (entry, _version), known in self._history.items() if entry == name
+        )
+        if any(not revision.package.permissions <= known.package.permissions for known in previous):
+            raise SkillExchangeRejected("restoring would increase skill permissions")
+
+    def _require_reselectable(self, pin: SkillPackagePin, reselect_verified_archive: bool) -> None:
+        revision = self._history.get((pin.name, pin.version))
+        if not reselect_verified_archive or revision is None or revision.package.pin != pin:
+            raise SkillExchangeRejected("restore a deselected skill before updating")
+        if pin not in self._committed_pins and (
+            revision.acquisition != SkillAcquisition.ARCHIVE
+            or any(committed.name == pin.name for committed in self._committed_pins)
+        ):
+            raise SkillExchangeRejected("restore a deselected skill before updating")
+        self._require_restore_permissions(revision)
+
     def restore(self, permit: ImportPermit) -> StagedSkill:
         with self._lock:
             revision = self._authorized_revision(permit)
-            current = self._selected.get(permit.pin.name)
-            previous = (current,) if current is not None else (
-                known for (name, _version), known in self._history.items() if name == permit.pin.name
-            )
-            if any(not revision.package.permissions <= known.package.permissions for known in previous):
-                raise SkillExchangeRejected("restoring would increase skill permissions")
+            self._require_restore_permissions(revision)
             return self._select(revision)
 
     def fork(self, permit: ImportPermit, *, name: str, version: str) -> StagedSkill:

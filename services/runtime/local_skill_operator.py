@@ -35,7 +35,7 @@ from services.runtime.skill_checkpoint import (
 )
 from services.runtime.skill_exchange import (
     _ARCHIVE_LIMIT, ImportPermit, InstalledSkillSet, SkillExchangeRejected, SkillInstallationApproval, SkillQuarantine,
-    SkillRevisionEvidence, SkillRollbackReview,
+    SkillRemovalReview, SkillRevisionEvidence, SkillRollbackReview,
 )
 from services.runtime.skill_marketplace_reports import (
     MARKETPLACE_REPORT_LIMIT, MarketplaceReport, MarketplaceReports, MarketplaceReportsUnavailable,
@@ -114,6 +114,16 @@ class _RollbackReview:
 
 
 @dataclass(frozen=True)
+class _RemovalReview:
+    review: SkillRemovalReview
+    channel: UUID
+    issued_at: float
+
+    def is_current(self, now: float) -> bool:
+        return self.issued_at <= now < self.issued_at + _REVIEW_LIFETIME
+
+
+@dataclass(frozen=True)
 class _ActivationGrant:
     id: UUID
     channel: UUID
@@ -141,6 +151,7 @@ class LocalSkillOperator:
         self._pending: _ArchiveReview | None = None
         self._rollback_target: _RollbackTarget | None = None
         self._pending_rollback: _RollbackReview | None = None
+        self._pending_removal: _RemovalReview | None = None
         self._pending_activation: _ActivationGrant | None = None
         self._active_activation: _ActivationGrant | None = None
         self._attempted_installs = 0
@@ -224,7 +235,8 @@ class LocalSkillOperator:
             now = self._clock()
             if self._attempted_installs >= _INSTALLATION_LIMIT or not math.isfinite(now):
                 raise SkillExchangeRejected("local skill review is unavailable")
-            package = self._registry.preview_archive(data, scope=self._scope, permission_ceiling=_PERMISSIONS)
+            package = self._registry.preview_archive(data, scope=self._scope, permission_ceiling=_PERMISSIONS,
+                                                     reselect_verified_archive=True)
             installed = self.installed
             previous_pin = next((pin for pin in installed.pins if pin.name == package.pin.name), None)
             previous_package = None
@@ -257,7 +269,7 @@ class LocalSkillOperator:
             self._require_unwithdrawn((pending.pin,))
             pins = [pin for pin in installed.pins if pin.name != pending.pin.name] + [pending.pin]
             permits = tuple(ImportPermit(self._scope, pin, _PERMISSIONS) for pin in pins)
-            self._registry.stage_archive(pending.data, permits[-1])
+            self._registry.stage_archive(pending.data, permits[-1], reselect_verified_archive=True)
             review = self._registry.review_installation(permits, scope=self._scope)
             approval = SkillInstallationApproval(self._scope, review.review_id)
             dependencies = {revision.pin: revision.dependencies for revision in review.entries}
@@ -270,6 +282,7 @@ class LocalSkillOperator:
 
             updated = self._registry.install(review, permits, scope=self._scope, trusted_approvals=frozenset({approval}),
                                              authorize_publication=authorize_publication)
+            self._pending_removal = None
             self._pending_activation = self._active_activation = None
             self._rollback_target = None
             previous = next((revision for revision in installed.revisions if revision.pin.name == pending.pin.name), None)
@@ -336,6 +349,51 @@ class LocalSkillOperator:
             approval = SkillInstallationApproval(self._scope, review_id)
             installed = self._registry.rollback(review, permit, scope=self._scope, trusted_approvals=frozenset({approval}),
                                                 authorize_publication=authorize_publication)
+            self._pending_removal = None
+            self._pending_activation = self._active_activation = None
+            self._rollback_target = None
+            return installed
+
+    def review_removal(
+        self, generation: UUID, pin: SkillPackagePin, *, channel: UUID, authorize: Callable[[], None],
+    ) -> dict:
+        with self._lock:
+            now = self._clock()
+            if generation != self.installed.generation or not math.isfinite(now):
+                raise StaleSkillReview("skill removal review is no longer current")
+            self._pending_removal = None
+            review = self._registry.review_removal(generation, pin, scope=self._scope)
+            pending = _RemovalReview(review, channel, now)
+            authorize()
+            if not pending.is_current(self._clock()) or generation != self.installed.generation:
+                raise StaleSkillReview("skill removal review is no longer current")
+            self._pending_removal = pending
+            return {"review_id": str(review.review_id), "generation": str(review.generation),
+                    "current": _package_summary(review.current)}
+
+    def remove(
+        self, review_id: UUID, generation: UUID, *, channel: UUID, authorize: Callable[[], None],
+    ) -> InstalledSkillSet:
+        with self._lock:
+            pending = self._pending_removal
+            if (pending is None or not pending.is_current(self._clock())
+                    or pending.review.generation != self.installed.generation):
+                self._pending_removal = None
+                raise StaleSkillReview("skill removal review is no longer current")
+            review = pending.review
+            if review.review_id != review_id or review.generation != generation or pending.channel != channel:
+                raise StaleSkillReview("skill removal review is no longer current")
+            self._pending_removal = None
+
+            def authorize_publication() -> None:
+                authorize()
+                if not pending.is_current(self._clock()):
+                    raise StaleSkillReview("skill removal review is no longer current")
+
+            approval = SkillInstallationApproval(self._scope, review_id)
+            installed = self._registry.remove(review, scope=self._scope, trusted_approvals=frozenset({approval}),
+                                               authorize_publication=authorize_publication)
+            self._pending = self._pending_rollback = None
             self._pending_activation = self._active_activation = None
             self._rollback_target = None
             return installed
@@ -461,19 +519,33 @@ def _request_ids(raw: bytes, *keys: str) -> tuple[UUID, ...]:
     return tuple(_canonical_id(payload[key]) for key in keys)
 
 
-def _activation_input(raw: bytes) -> tuple[UUID, SkillPackagePin, str]:
-    payload = _decode(raw)
-    if type(payload) is not dict or payload.keys() != {"generation", "pin", "action"}:
-        raise ValueError("invalid skill activation request")
-    pin, action, generation = payload["pin"], payload["action"], payload["generation"]
-    if (type(generation) is not str or type(action) is not str or action not in _ACTIVATION_ACTIONS
+def _generation_and_pin(payload: dict) -> tuple[UUID, SkillPackagePin]:
+    pin, generation = payload["pin"], payload["generation"]
+    if (type(generation) is not str
             or type(pin) is not dict or pin.keys() != {"name", "version", "digest"}
             or any(type(value) is not str for value in pin.values())
             or not 1 <= len(pin["name"]) <= 64 or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", pin["name"])
             or not 1 <= len(pin["version"]) <= 32 or not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", pin["version"])
             or not re.fullmatch(r"[a-f0-9]{64}", pin["digest"])):
+        raise ValueError("invalid installed skill pin request")
+    return _canonical_id(generation), SkillPackagePin(**pin)
+
+
+def _removal_input(raw: bytes) -> tuple[UUID, SkillPackagePin]:
+    payload = _decode(raw)
+    if type(payload) is not dict or payload.keys() != {"generation", "pin"}:
+        raise ValueError("invalid skill removal request")
+    return _generation_and_pin(payload)
+
+
+def _activation_input(raw: bytes) -> tuple[UUID, SkillPackagePin, str]:
+    payload = _decode(raw)
+    if type(payload) is not dict or payload.keys() != {"generation", "pin", "action"}:
         raise ValueError("invalid skill activation request")
-    return _canonical_id(generation), SkillPackagePin(**pin), action
+    action = payload["action"]
+    if type(action) is not str or action not in _ACTIVATION_ACTIONS:
+        raise ValueError("invalid skill activation request")
+    return (*_generation_and_pin(payload), action)
 
 
 def _json(payload: dict) -> JSONResponse:
@@ -687,6 +759,41 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             return _error(410, "skill_withdrawn")
         except SkillExchangeRejected:
             return _error(409, "rollback_unavailable")
+        except (ValueError, RecursionError):
+            return _error(400, "invalid_request")
+        return _receipt(installed)
+
+    @app.post("/v1/local-skills/removal-review")
+    async def review_removal(request: Request) -> JSONResponse:
+        data = await read(request, 512, "application/json")
+        if isinstance(data, JSONResponse):
+            return data
+        try:
+            review = operator.review_removal(*_removal_input(data), channel=channel, authorize=require_pairing)
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        except StaleSkillReview:
+            return _error(409, "review_stale")
+        except SkillExchangeRejected:
+            return _error(409, "removal_unavailable")
+        except (ValueError, RecursionError):
+            return _error(400, "invalid_request")
+        return _json(review)
+
+    @app.post("/v1/local-skills/remove")
+    async def confirm_removal(request: Request) -> JSONResponse:
+        data = await read(request, 256, "application/json")
+        if isinstance(data, JSONResponse):
+            return data
+        try:
+            installed = operator.remove(*_request_ids(data, "review_id", "generation"),
+                                        channel=channel, authorize=require_pairing)
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        except StaleSkillReview:
+            return _error(409, "review_stale")
+        except SkillExchangeRejected:
+            return _error(409, "removal_unavailable")
         except (ValueError, RecursionError):
             return _error(400, "invalid_request")
         return _receipt(installed)
