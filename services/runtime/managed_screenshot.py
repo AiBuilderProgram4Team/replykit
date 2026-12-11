@@ -56,6 +56,7 @@ from starter.guards import ContextBinding
 _SESSION_LIFETIME = timedelta(minutes=15)
 _DEMO_ENROLLMENT_LIFETIME = timedelta(minutes=60)
 _DEMO_RENEWALS = 3
+_MAX_RENEWAL_SEQUENCE = (1 << 63) - 1
 _OWNER = "managed-screenshot-fixture"
 _LIMITS = AccountLimits(8, 30, 4, 0, 0)
 _BUDGET = Budget(max_request_bytes=4096, max_response_bytes=8192, timeout_seconds=5)
@@ -103,10 +104,10 @@ def _request_input(raw: bytes, *, follow_up: bool, image: bool) -> tuple[UUID, s
     return _request_uuid(request["request_id"]), content, request
 
 
-async def _read_demo_settings(request: Request, *, fields: set[str]) -> dict | JSONResponse:
+async def _read_demo_settings(request: Request, *, fields: set[str], limit: int = 64) -> dict | JSONResponse:
     try:
         async with asyncio.timeout(3):
-            raw = await _read_json_wire(request, 64)
+            raw = await _read_json_wire(request, limit)
         if isinstance(raw, Failure):
             return _error(_HTTP_FAILURES[raw], raw.value)
         body = _decode(raw)
@@ -131,6 +132,7 @@ def create_managed_screenshot_app(
     live_dispatches: int = 1,
     demo_unlimited: bool = False,
     renewal_token: str | None = None,
+    renewal_without_expiry: bool = False,
     transport: Transport = _request,
     report_usage: bool = False,
     clock: Callable[[], datetime] = _utc_now,
@@ -153,6 +155,8 @@ def create_managed_screenshot_app(
         or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", renewal_token)
     ):
         raise ValueError("phone renewal requires a separate random credential and a private demo")
+    if type(renewal_without_expiry) is not bool or (renewal_without_expiry and renewal_token is None):
+        raise ValueError("enrollment without expiry requires a private phone renewal credential")
     token = bearer_token.encode("ascii")
     enrollment_token = renewal_token.encode("ascii") if renewal_token is not None else None
     exchange = load_demo_exchange()
@@ -179,7 +183,7 @@ def create_managed_screenshot_app(
         return monotonic() < session_deadline and clock() < expires_at
 
     def enrollment_active() -> bool:
-        return monotonic() < enrollment_deadline and clock() < enrollment_expiry
+        return renewal_without_expiry or (monotonic() < enrollment_deadline and clock() < enrollment_expiry)
 
     async def generate_fixture(
         _prompt: GenerationInput, workspace: bool, _confirmed: ConfirmedModelInput | None,
@@ -221,11 +225,12 @@ def create_managed_screenshot_app(
     demo_limit: int | None = None
     renewal_ids: set[UUID] = set()
     latest_renewal: UUID | None = None
+    latest_sequence = 0
     dispatched_ids: set[UUID] = set()
     workspace_digests: dict[UUID, bytes] = {}
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
     app.state.initial_session_expiry = expires_at
-    app.state.enrollment_expiry = enrollment_expiry
+    app.state.enrollment_expiry = None if renewal_without_expiry else enrollment_expiry
 
     async def managed(request: Request, *, workspace: bool, follow_up: bool = False, image: bool = False) -> JSONResponse:
         if not _authorized(request, token):
@@ -433,7 +438,7 @@ def create_managed_screenshot_app(
 
     @app.post("/v1/managed/renew")
     async def renew_demo(request: Request) -> JSONResponse:
-        nonlocal token, expires_at, session_deadline, authority, latest_renewal
+        nonlocal token, expires_at, session_deadline, authority, latest_renewal, latest_sequence
         if enrollment_token is None or request.scope["scheme"] != "https":
             return _error(403, "policy_blocked")
         if not _authorized(request, enrollment_token):
@@ -444,31 +449,43 @@ def create_managed_screenshot_app(
             return _error(400, "invalid_request")
         if not settings_usage.admit_attempt(monotonic()):
             return _error(429, "rate_limited")
-        body = await _read_demo_settings(request, fields={"request_id"})
+        if renewal_without_expiry:
+            body = await _read_demo_settings(request, fields={"request_id", "sequence"}, limit=96)
+        else:
+            body = await _read_demo_settings(request, fields={"request_id"})
         if isinstance(body, JSONResponse):
             return body
         try:
             identifier = _request_uuid(body["request_id"])
             if str(identifier) != body["request_id"]:
                 raise ValueError
+            sequence = body.get("sequence", 0)
+            if renewal_without_expiry and (type(sequence) is not int or not 1 <= sequence <= _MAX_RENEWAL_SEQUENCE):
+                raise ValueError
         except ValueError:
             return _error(400, "invalid_request")
         if not enrollment_active():
             return _error(403, "expired")
-        if identifier == latest_renewal and session_active():
-            return renewed_session()
-        if identifier in renewal_ids:
-            return _error(409, "replayed_request")
+        if renewal_without_expiry:
+            if sequence == latest_sequence and identifier == latest_renewal:
+                if session_active():
+                    return renewed_session()
+            elif sequence != latest_sequence + 1 or identifier == latest_renewal:
+                return _error(409, "replayed_request")
+        else:
+            if identifier == latest_renewal and session_active():
+                return renewed_session()
+            if identifier in renewal_ids:
+                return _error(409, "replayed_request")
         if capacity.locked():
             return _error(429, "busy")
-        if len(renewal_ids) >= _DEMO_RENEWALS:
+        if not renewal_without_expiry and len(renewal_ids) >= _DEMO_RENEWALS:
             return _error(429, "renewal_limit_reached")
         now = clock()
         elapsed = monotonic()
-        remaining = min(
-            _SESSION_LIFETIME.total_seconds(), enrollment_deadline - elapsed,
-            (enrollment_expiry - now).total_seconds(),
-        )
+        remaining = _SESSION_LIFETIME.total_seconds()
+        if not renewal_without_expiry:
+            remaining = min(remaining, enrollment_deadline - elapsed, (enrollment_expiry - now).total_seconds())
         renewed_expiry = (now + timedelta(seconds=remaining)).replace(microsecond=0)
         if renewed_expiry <= now:
             return _error(403, "expired")
@@ -478,7 +495,11 @@ def create_managed_screenshot_app(
         session_deadline = elapsed + (renewed_expiry - now).total_seconds()
         authority = replace(authority, expires_at=renewed_expiry)
         workspace_digests.clear()
-        renewal_ids.add(identifier)
+        if renewal_without_expiry:
+            dispatched_ids.clear()
+            latest_sequence = sequence
+        else:
+            renewal_ids.add(identifier)
         latest_renewal = identifier
         return renewed_session()
 
@@ -503,13 +524,18 @@ def _write_session(
     path: Path, *, origin: str, token: str, mode: str, certificate: str | None, expires_at: datetime,
     authority: str | None = None, input_scope: str = "practice",
     renewal_token: str | None = None, renewal_expiry: datetime | None = None,
+    renewal_without_expiry: bool = False,
 ) -> None:
     payload = {
         "origin": origin, "token": token, "mode": mode, "certificate": certificate, "certificateAuthority": authority,
         "revision": str(uuid4()), "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
         "inputScope": input_scope,
     }
-    if renewal_token is not None and renewal_expiry is not None:
+    if renewal_token is not None and renewal_without_expiry:
+        payload["renewalToken"] = renewal_token
+        payload["renewalWithoutExpiry"] = True
+        payload["renewalSequence"] = 0
+    elif renewal_token is not None and renewal_expiry is not None:
         payload["renewalToken"] = renewal_token
         payload["renewalExpiresAt"] = renewal_expiry.isoformat().replace("+00:00", "Z")
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -532,6 +558,8 @@ def main() -> None:
                           help="omit the dispatch cap for confirmed input during this private demo session")
     parser.add_argument("--demo-phone-renewal", action="store_true",
                         help="allow up to three phone renewals in a 60-minute private demo enrollment")
+    parser.add_argument("--demo-no-enrollment-expiry", action="store_true",
+                        help="keep private phone enrollment valid until this server stops")
     parser.add_argument("--lan-host", type=ipaddress.IPv4Address, help="bind to the specified RFC1918 IPv4 address")
     parser.add_argument("--tls-cert", type=Path, help="PEM certificate or chain with the server leaf first")
     parser.add_argument("--tls-key", type=Path, help="path to the corresponding PEM private key")
@@ -555,6 +583,8 @@ def main() -> None:
         parser.error("--demo-unlimited requires a confirmed live input scope")
     if args.demo_phone_renewal and (not args.demo_unlimited or args.session_file is None):
         parser.error("--demo-phone-renewal requires --demo-unlimited and --session-file")
+    if args.demo_no_enrollment_expiry and not args.demo_phone_renewal:
+        parser.error("--demo-no-enrollment-expiry requires --demo-phone-renewal")
     input_scope = "practice"
     if args.allow_confirmed_excerpts or args.allow_confirmed_images:
         if not (args.live and args.confirm_retention and tls):
@@ -575,7 +605,7 @@ def main() -> None:
         app = create_managed_screenshot_app(
             token, openrouter_key=_local_key() if args.live else None, live_dispatches=args.live_dispatches,
             demo_unlimited=args.demo_unlimited,
-            renewal_token=renewal_token,
+            renewal_token=renewal_token, renewal_without_expiry=args.demo_no_enrollment_expiry,
             confirm_retention=args.confirm_retention, report_usage=args.live,
             allow_confirmed_excerpts=args.allow_confirmed_excerpts,
             allow_confirmed_images=args.allow_confirmed_images,
@@ -587,6 +617,7 @@ def main() -> None:
                 mode="live" if args.live else "fixture", expires_at=app.state.initial_session_expiry, authority=authority,
                 input_scope=input_scope,
                 renewal_token=renewal_token, renewal_expiry=app.state.enrollment_expiry,
+                renewal_without_expiry=args.demo_no_enrollment_expiry,
             )
     except (OSError, ValueError):
         raise SystemExit("check the token, port, TLS files, live provider and unused session path") from None

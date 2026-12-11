@@ -22,10 +22,49 @@ final class ManagedScreenshotReplyTests: XCTestCase {
         XCTAssertThrowsError(try session.usageRequest(change: .limit(0), at: now))
         XCTAssertThrowsError(try session.usageRequest(at: now.addingTimeInterval(30)))
         XCTAssertEqual(try ManagedScreenshotSession.usage(from: Data(#"{"used":3,"limit":null}"#.utf8)).used, 3)
+        XCTAssertEqual(try ManagedScreenshotSession.usage(from: Data(#"{"used":10001,"limit":null}"#.utf8)).used, 10_001)
         for invalid in [#"{"used":-1,"limit":1}"#, #"{"used":1}"#, #"{"used":1,"limit":false}"#,
                         #"{"used":1,"limit":0}"#, #"{"used":1,"limit":1000}"#, #"{"used":1,"limit":1,"token":"x"}"#] {
             XCTAssertThrowsError(try ManagedScreenshotSession.usage(from: Data(invalid.utf8)))
         }
+    }
+
+    func testExplicitUntilStoppedDemoRenewalSurvivesOneHourAndUsesNextSequence() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "replykit-managed-test.json")
+        let revision = UUID().uuidString.lowercased()
+        let afterHour = now.addingTimeInterval(7_200)
+        let settings: [String: Any] = [
+            "origin": "https://gateway.example", "token": token, "revision": revision,
+            "expiresAt": now.addingTimeInterval(10).ISO8601Format(), "mode": "live", "inputScope": "confirmedImage",
+            "renewalToken": String(repeating: "B", count: 43), "renewalWithoutExpiry": true, "renewalSequence": 3,
+            "certificate": Data([0]).base64EncodedString(),
+        ]
+        try JSONSerialization.data(withJSONObject: settings).write(to: file)
+        XCTAssertTrue(ManagedScreenshotSession.shouldRenewOnShare(at: afterHour, in: folder))
+        XCTAssertNil(ManagedScreenshotSession.provisioned(at: afterHour, in: folder, rememberIn: folder))
+        let request = try ManagedScreenshotSession.renewalRequest(at: afterHour, in: folder)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["request_id"] as? String, revision)
+        XCTAssertEqual(body["sequence"] as? Int, 4)
+
+        for invalid: [String: Any] in [
+            ["renewalWithoutExpiry": false],
+            ["certificate": NSNull()],
+            ["inputScope": "practice"],
+            ["renewalSequence": -1],
+            ["renewalExpiresAt": afterHour.addingTimeInterval(60).ISO8601Format()],
+        ] {
+            try JSONSerialization.data(withJSONObject: settings.merging(invalid) { _, replacement in replacement }).write(to: file)
+            XCTAssertThrowsError(try ManagedScreenshotSession.renewalRequest(at: afterHour, in: folder))
+            XCTAssertFalse(ManagedScreenshotSession.shouldRenewOnShare(at: afterHour, in: folder))
+        }
+        var fresh = settings
+        fresh["expiresAt"] = afterHour.addingTimeInterval(900).ISO8601Format()
+        try JSONSerialization.data(withJSONObject: fresh).write(to: file)
+        XCTAssertFalse(ManagedScreenshotSession.shouldRenewOnShare(at: afterHour, in: folder))
     }
 
     func testPhoneRenewalSurvivesExpiredSessionOnlyWithinExplicitEnrollment() throws {
@@ -44,6 +83,7 @@ final class ManagedScreenshotReplyTests: XCTestCase {
         try JSONEncoder().encode(settings).write(to: config)
         let afterSession = now.addingTimeInterval(11)
         XCTAssertNil(ManagedScreenshotSession.provisioned(at: afterSession, in: directory, rememberIn: directory))
+        XCTAssertFalse(ManagedScreenshotSession.shouldRenewOnShare(at: afterSession, in: directory))
         let request = try ManagedScreenshotSession.renewalRequest(at: afterSession, in: directory)
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.path, "/v1/managed/renew")

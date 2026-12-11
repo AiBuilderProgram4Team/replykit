@@ -90,6 +90,21 @@ struct ManagedScreenshotSession: Sendable {
         let inputScope: InputScope?
         let renewalToken: String?
         let renewalExpiresAt: Date?
+        let renewalWithoutExpiry: Bool?
+        var renewalSequence: Int?
+    }
+
+    private struct Renewal {
+        let transport: ManagedScreenshotSession
+        let enrollmentExpiry: Date?
+        let sequence: Int?
+
+        func request() throws -> URLRequest {
+            var payload: [String: Any] = ["request_id": transport.revision.uuidString.lowercased()]
+            if let sequence { payload["sequence"] = sequence }
+            let endpoint = transport.endpoint.deletingLastPathComponent().appending(path: "renew")
+            return try transport.request(to: endpoint, body: JSONSerialization.data(withJSONObject: payload))
+        }
     }
 
     private let endpoint: URL
@@ -149,7 +164,7 @@ struct ManagedScreenshotSession: Sendable {
             try? Data().write(to: preferenceDirectory.appending(path: "replykit-prefers-managed"), options: .atomic)
         }
         if expired {
-            if renewalTransport(fixture, at: now) == nil {
+            if renewal(fixture, at: now) == nil {
                 try? FileManager.default.removeItem(at: file)
             }
             return nil
@@ -168,36 +183,57 @@ struct ManagedScreenshotSession: Sendable {
         return (bytes, try decoder.decode(Configuration.self, from: bytes))
     }
 
-    private static func renewalTransport(_ fixture: Configuration, at now: Date) -> Self? {
+    private static func renewal(_ fixture: Configuration, at now: Date) -> Renewal? {
         guard fixture.mode == .live, let scope = fixture.inputScope, scope != .practice,
               fixture.certificate != nil,
-              let token = fixture.renewalToken, token != fixture.token,
-              let expires = fixture.renewalExpiresAt, fixture.expiresAt <= expires,
-              expires > now, expires <= now.addingTimeInterval(3_600) else { return nil }
-        return Self(origin: fixture.origin, token: token, revision: fixture.revision,
-                    expiresAt: min(expires, now.addingTimeInterval(60)), certificate: fixture.certificate,
-                    certificateAuthority: fixture.certificateAuthority, mode: .live, inputScope: scope,
-                    allowLoopback: false, now: now)
+              let token = fixture.renewalToken, token != fixture.token else { return nil }
+        let enrollmentExpiry: Date?
+        let sequence: Int?
+        if fixture.renewalWithoutExpiry == true {
+            guard fixture.renewalExpiresAt == nil, let current = fixture.renewalSequence,
+                  (0..<Int.max).contains(current) else { return nil }
+            enrollmentExpiry = nil
+            sequence = current + 1
+        } else {
+            guard fixture.renewalSequence == nil, let expires = fixture.renewalExpiresAt,
+                  fixture.expiresAt <= expires, expires > now,
+                  expires <= now.addingTimeInterval(3_600) else { return nil }
+            enrollmentExpiry = expires
+            sequence = nil
+        }
+        let requestDeadline = now.addingTimeInterval(60)
+        guard let transport = Self(origin: fixture.origin, token: token, revision: fixture.revision,
+                                   expiresAt: min(enrollmentExpiry ?? requestDeadline, requestDeadline),
+                                   certificate: fixture.certificate, certificateAuthority: fixture.certificateAuthority,
+                                   mode: .live, inputScope: scope, allowLoopback: false, now: now) else { return nil }
+        return Renewal(transport: transport, enrollmentExpiry: enrollmentExpiry, sequence: sequence)
     }
 
     static func renewalRequest(at now: Date, in directory: URL = .cachesDirectory) throws -> URLRequest {
         let file = directory.appending(path: "replykit-managed-test.json")
         let (_, config) = try readConfiguration(file)
-        guard let transport = renewalTransport(config, at: now) else { throw Failure.invalidScope }
-        return try transport.renewalRequest()
+        guard let renewal = renewal(config, at: now) else { throw Failure.invalidScope }
+        return try renewal.request()
+    }
+
+    static func shouldRenewOnShare(at now: Date, in directory: URL = .cachesDirectory) -> Bool {
+        let file = directory.appending(path: "replykit-managed-test.json")
+        guard let (_, config) = try? readConfiguration(file),
+              config.expiresAt < now.addingTimeInterval(ManualSnapshot.lifetime) else { return false }
+        return renewal(config, at: now)?.sequence != nil
     }
 
     static func renew(in directory: URL = .cachesDirectory) async throws {
         let file = directory.appending(path: "replykit-managed-test.json")
         let (before, config) = try readConfiguration(file)
-        guard let transport = renewalTransport(config, at: Date()) else { throw Failure.invalidScope }
+        guard let renewal = renewal(config, at: Date()) else { throw Failure.invalidScope }
         let data: Data
         do {
-            data = try await transport.send(transport.renewalRequest()) {
+            data = try await renewal.transport.send(renewal.request()) {
                 (try? readConfiguration(file).0) == before
             }
         } catch Failure.httpStatus(409) {
-            if (try? readConfiguration(file).0) == before {
+            if renewal.sequence == nil, (try? readConfiguration(file).0) == before {
                 var retry = config
                 retry.revision = UUID()
                 try writeConfiguration(retry, to: file)
@@ -208,15 +244,17 @@ struct ManagedScreenshotSession: Sendable {
               Set(response.keys) == ["token", "expires_at"], let token = response["token"],
               token != config.token, token != config.renewalToken,
               let expiry = response["expires_at"].flatMap({ try? Date.ISO8601FormatStyle().parse($0) }),
-              let enrollmentExpiry = config.renewalExpiresAt, expiry <= enrollmentExpiry,
+              renewal.enrollmentExpiry.map({ expiry <= $0 }) ?? true,
               Self(origin: config.origin, token: token, expiresAt: expiry,
                    certificate: config.certificate, certificateAuthority: config.certificateAuthority,
-                   mode: .live, inputScope: transport.authorization.inputScope, allowLoopback: false, now: Date()) != nil,
+                   mode: .live, inputScope: renewal.transport.authorization.inputScope,
+                   allowLoopback: false, now: Date()) != nil,
               (try? readConfiguration(file).0) == before else { throw Failure.invalidResult }
         var updated = config
         updated.token = token
         updated.revision = UUID()
         updated.expiresAt = expiry
+        updated.renewalSequence = renewal.sequence
         try writeConfiguration(updated, to: file)
     }
 
@@ -228,11 +266,6 @@ struct ManagedScreenshotSession: Sendable {
         #else
         try encoder.encode(config).write(to: file, options: .atomic)
         #endif
-    }
-
-    private func renewalRequest() throws -> URLRequest {
-        let body = try JSONEncoder().encode(["request_id": revision.uuidString.lowercased()])
-        return request(to: endpoint.deletingLastPathComponent().appending(path: "renew"), body: body)
     }
 
     private static func supportsPracticeExcerpt(_ excerpt: String) -> Bool {
@@ -385,7 +418,7 @@ struct ManagedScreenshotSession: Sendable {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == ["used", "limit"],
               let usage = try? JSONDecoder().decode(Usage.self, from: data),
-              (0...10_000).contains(usage.used), usage.limit.map({ (1...999).contains($0) }) ?? true
+              usage.used >= 0, usage.limit.map({ (1...999).contains($0) }) ?? true
         else { throw Failure.invalidResult }
         return usage
     }

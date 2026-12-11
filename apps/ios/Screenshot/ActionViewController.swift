@@ -57,6 +57,9 @@ final class ActionViewController: UIViewController {
     private var imageSources: [(provider: NSItemProvider, type: String)] = []
     private var imageLoad: Progress?
     private var completed = false
+    #if DEBUG
+    private var demoRenewal: Task<Void, Never>?
+    #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -110,6 +113,23 @@ final class ActionViewController: UIViewController {
         }
         imageSources = sources
 
+        #if DEBUG
+        if ManagedScreenshotSession.shouldRenewOnShare(at: Date()) {
+            guard demoRenewal == nil else { return }
+            demoRenewal = Task { [weak self] in
+                try? await ManagedScreenshotSession.renew()
+                guard let self, !completed, !Task.isCancelled else { return }
+                demoRenewal = nil
+                loadImportedImages()
+            }
+            return
+        }
+        #endif
+        loadImportedImages()
+    }
+
+    private func loadImportedImages() {
+        guard !imageSources.isEmpty else { return }
         #if DEBUG
         if let authorization = panel.managedReviewAuthorization, authorization.inputScope == .confirmedImage {
             loadImage(at: 0, into: .images(authorization, []))
@@ -261,6 +281,10 @@ final class ActionViewController: UIViewController {
 
     private func releaseSession() {
         completed = true
+        #if DEBUG
+        demoRenewal?.cancel()
+        demoRenewal = nil
+        #endif
         imageLoad?.cancel()
         imageLoad = nil
         imageSources = []

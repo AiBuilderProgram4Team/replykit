@@ -46,6 +46,14 @@ Feature: Explicit model reply for a confirmed excerpt
     Then only that image goes to the verified Azure vision route
     And a subsequent question uses the bound transcript the model read from that image
 
+  Scenario: Renew expired access while opening an enrolled private screenshot action
+    Given the device has open-ended private Demo enrollment with a running pinned HTTPS Gateway
+    And its short-lived access has expired
+    When the user opens ReplyKit from the screenshot share sheet
+    Then the Gateway renews access while preserving usage and the configured dispatch cap
+    And ReplyKit shows the managed screenshot preview
+    And no screenshot reaches a model before the user confirms it
+
   Scenario: Choose OpenRouter in the iOS screenshot panel
     Given the user has separately set up a dedicated capped screenshot-assistant key
     And they confirmed an edited excerpt in the screenshot panel

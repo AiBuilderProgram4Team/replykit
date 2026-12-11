@@ -464,6 +464,74 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request({"request_id": str(uuid4())}, **route))[0], 200)
         transport.assert_not_awaited()
 
+    async def test_private_demo_can_renew_after_days_and_preserves_usage_and_scope(self):
+        renewal_token = secrets.token_urlsafe()
+        transport = self.configure_live(
+            self.image_responses(), allow_confirmed_images=True, demo_unlimited=True,
+            renewal_token=renewal_token, renewal_without_expiry=True,
+        )
+        renew = {"path": "/v1/managed/renew", "scheme": "https", "token": renewal_token}
+        settings = {"path": "/v1/managed/usage", "scheme": "https"}
+        image = {"request_id": str(uuid4()), "image_jpeg": _FIXTURE_JPEG}
+        self.assertEqual((await self.request({"limit": 1}, **settings))[0], 200)
+        status, original, _ = await self.request(image, path="/v1/managed/image-workspace", scheme="https")
+        self.assertEqual(status, 200)
+        previous = self.token
+        for sequence in range(1, 6):
+            self.clock += timedelta(days=1)
+            self.elapsed += 24 * 60 * 60
+            self.assertEqual((await self.request(method="GET", token=previous, **settings))[0], 403)
+            status, body, _ = await self.request({"request_id": str(uuid4()), "sequence": sequence}, **renew)
+            self.assertEqual(status, 200)
+            self.assertEqual(set(body), {"token", "expires_at"})
+            self.assertEqual(datetime.fromisoformat(body["expires_at"]), self.clock + timedelta(minutes=15))
+            self.assertNotIn(body["token"], (previous, renewal_token))
+            self.assertEqual((await self.request(method="GET", token=previous, **settings))[0], 401)
+            previous = body["token"]
+            self.assertEqual((await self.request(method="GET", token=previous, **settings))[:2],
+                             (200, {"used": 1, "limit": 1}))
+        self.assertEqual((await self.request(image, token=previous, path="/v1/managed/image-workspace",
+                                             scheme="https"))[:2], (429, {"error": "quota_exceeded"}))
+        follow_up = {
+            "request_id": str(uuid4()), "workspace_id": image["request_id"],
+            "excerpt": original["image_excerpt"], "question": "What should I check?", "history": [],
+        }
+        self.assertEqual((await self.request(follow_up, token=previous, path="/v1/managed/follow-up",
+                                             scheme="https"))[:2], (403, {"error": "policy_blocked"}))
+        self.assertEqual(transport.await_count, 4)
+
+    async def test_private_demo_rejects_out_of_order_renewals_and_recovers_lost_responses(self):
+        renewal_token = secrets.token_urlsafe()
+        transport = self.configure_live(
+            [], allow_confirmed_images=True, demo_unlimited=True, renewal_token=renewal_token,
+            renewal_without_expiry=True,
+        )
+        route = {"path": "/v1/managed/renew", "scheme": "https", "token": renewal_token}
+        first = {"request_id": str(uuid4()), "sequence": 1}
+        self.assertEqual((await self.request(first, **(route | {"scheme": "http"})))[::2], (403, False))
+        self.assertEqual((await self.request(first, **(route | {"token": self.token})))[::2], (401, False))
+        for invalid in ({"request_id": first["request_id"]}, first | {"sequence": True},
+                        first | {"sequence": 0}, first | {"sequence": 1 << 63}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual((await self.request(invalid, **route))[0], 400)
+        repeated = await asyncio.gather(self.request(first, **route), self.request(first, **route))
+        self.assertEqual(repeated[0][0], 200)
+        self.assertEqual(repeated[0], repeated[1])
+        self.assertEqual((await self.request(first | {"request_id": str(uuid4())}, **route))[0], 409)
+        self.assertEqual((await self.request(first | {"sequence": 2}, **route))[0], 409)
+        self.assertEqual((await self.request(first, **route))[:2], (429, {"error": "rate_limited"}))
+        self.clock += timedelta(days=3)
+        self.elapsed += 3 * 24 * 60 * 60
+        status, recovered, _ = await self.request(first, **route)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(recovered["token"], repeated[0][1]["token"])
+        self.assertEqual(datetime.fromisoformat(recovered["expires_at"]), self.clock + timedelta(minutes=15))
+        second = {"request_id": str(uuid4()), "sequence": 2}
+        self.assertEqual((await self.request(second | {"sequence": 3}, **route))[0], 409)
+        self.assertEqual((await self.request(second, **route))[0], 200)
+        self.assertEqual((await self.request(first, **route))[0], 409)
+        transport.assert_not_awaited()
+
     async def test_demo_settings_cannot_rotate_or_change_limit_during_model_dispatch(self):
         renewal_token = secrets.token_urlsafe()
         responses = iter(self.image_responses())
@@ -861,6 +929,7 @@ class ManagedScreenshotCLITests(unittest.TestCase):
     def test_cli_requires_tls_for_live_and_rejects_non_rfc1918_lan_hosts(self):
         for arguments in (
             ("--demo-unlimited",),
+            ("--demo-no-enrollment-expiry",),
             ("--live", "--confirm-retention", "--demo-unlimited", "--tls-cert", "cert.pem", "--tls-key", "key.pem"),
             ("--live", "--confirm-retention", "--allow-confirmed-images", "--demo-unlimited", "--live-dispatches", "2",
              "--tls-cert", "cert.pem", "--tls-key", "key.pem"),
@@ -916,6 +985,26 @@ class ManagedScreenshotCLITests(unittest.TestCase):
                 datetime.fromisoformat(document["renewalExpiresAt"]) - datetime.fromisoformat(document["expiresAt"]),
                 timedelta(minutes=45),
             )
+            self.assertEqual(session.stat().st_mode & 0o777, 0o600)
+
+    def test_cli_marks_explicit_process_lifetime_demo_without_placing_it_in_bounded_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session.json"
+            with (
+                patch("services.runtime.managed_screenshot.ssl.SSLContext"),
+                patch("services.runtime.managed_screenshot._certificate_pin", return_value="fixture"),
+                patch("services.runtime.managed_screenshot._local_key", return_value="sk-or-synthetic-" + "x" * 32),
+            ):
+                _, bind = self.invoke(
+                    "--live", "--confirm-retention", "--allow-confirmed-images", "--demo-unlimited",
+                    "--demo-phone-renewal", "--demo-no-enrollment-expiry",
+                    "--tls-cert", "cert.pem", "--tls-key", "key.pem", "--session-file", session,
+                )
+            document = json.loads(session.read_bytes())
+            self.assertIs(document["renewalWithoutExpiry"], True)
+            self.assertEqual(document["renewalSequence"], 0)
+            self.assertNotIn("renewalExpiresAt", document)
+            self.assertIsNone(bind.args[0].state.enrollment_expiry)
             self.assertEqual(session.stat().st_mode & 0o777, 0o600)
 
     def test_lan_session_uses_the_first_certificate_in_the_chain(self):
