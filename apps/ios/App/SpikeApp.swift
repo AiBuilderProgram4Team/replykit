@@ -247,6 +247,12 @@ private struct WorkspaceSettingsView: View {
 
     var body: some View {
         Form {
+            #if DEBUG
+            Section("代管 OpenRouter") {
+                NavigationLink("選擇對象頁的 AI 模型") { ManagedOpenRouterModelsView() }
+                    .accessibilityIdentifier("workspaceManagedModelPicker")
+            }
+            #endif
             Section("模型與連線") {
                 LabeledContent("本機", value: "本機離線")
                     .accessibilityIdentifier("workspaceInferenceMode")

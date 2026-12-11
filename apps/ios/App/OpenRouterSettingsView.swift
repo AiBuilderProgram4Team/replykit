@@ -2,6 +2,92 @@ import Foundation
 import Security
 import SwiftUI
 
+#if DEBUG
+struct ManagedOpenRouterModelsView: View {
+    static let selectionKey = "replykitManagedMemoryModel"
+
+    @AppStorage(ManagedOpenRouterModelsView.selectionKey) private var selectedModel = ""
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var options: [ManagedScreenshotSession.ModelOption] = []
+    @State private var refreshID = UUID()
+    @State private var status = "正在確認模型清單"
+
+    var body: some View {
+        List {
+            Section {
+                Text("設定「對象」頁分析互動或擬回覆時使用的模型。這個設定不會分享對話。")
+                    .foregroundStyle(.secondary)
+                Text(status)
+                    .accessibilityIdentifier("managedModelCatalogStatus")
+                Button("重新整理模型清單", systemImage: "arrow.clockwise") { refreshID = UUID() }
+            }
+            if !options.isEmpty {
+                Section("可選模型") {
+                    ForEach(options) { option in
+                        Button {
+                            selectedModel = option.id
+                            status = "目前選用 \(option.title)"
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(option.title)
+                                    Text(option.id).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if selectedModel == option.id {
+                                    Image(systemName: "checkmark")
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        .accessibilityAddTraits(selectedModel == option.id ? .isSelected : [])
+                        .accessibilityIdentifier("managedModelOption-\(option.id)")
+                    }
+                }
+            }
+        }
+        .navigationTitle("OpenRouter 模型")
+        .task(id: refreshID) { await loadModels() }
+        .onChange(of: scenePhase) { _, phase in
+            options = []
+            if phase == .active { refreshID = UUID() }
+        }
+    }
+
+    private func loadModels() async {
+        guard scenePhase == .active else { return }
+        options = []
+        status = "正在確認模型清單"
+        do {
+            let now = Date()
+            if ManagedScreenshotSession.provisioned(at: now)?.authorization.memoryReview != true,
+               ManagedScreenshotSession.supportsMemoryReviewRenewal(at: now) {
+                try await ManagedScreenshotSession.renew()
+            }
+            guard let session = ManagedScreenshotSession.provisioned(at: Date()), session.authorization.memoryReview else {
+                status = "這台裝置尚未開通對象頁的代管 OpenRouter。"
+                return
+            }
+            let models = try await session.availableModels { @MainActor in
+                guard scenePhase == .active,
+                      let current = ManagedScreenshotSession.provisioned(at: Date()) else { return false }
+                return current.matchesMemoryReviewAuthority(session)
+            }
+            try Task.checkCancellation()
+            guard scenePhase == .active else { return }
+            options = models
+            if let selection = models.first(where: { $0.id == selectedModel }) {
+                status = "目前選用 \(selection.title)"
+            } else {
+                status = models.isEmpty ? "服務目前沒有符合使用條件的模型。" : "請選擇要使用的模型。"
+            }
+        } catch {
+            if !Task.isCancelled { status = "目前無法取得模型清單。請檢查代管連線後重試。" }
+        }
+    }
+}
+#endif
+
 struct OpenRouterAuthorization: Codable, Equatable {
     fileprivate static let currentPolicyVersion = 1
 

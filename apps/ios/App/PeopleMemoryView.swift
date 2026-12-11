@@ -1,6 +1,7 @@
 import Foundation
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct PeopleMemoryView: View {
@@ -220,6 +221,7 @@ private struct PersonMemoryView: View {
     @State private var filter: MemoryObservation.Category?
     @State private var confirmedMemoryOnly = false
     @State private var reviewRequest: PersonMemoryReviewRequest?
+    @State private var expandedRecord: UUID?
     @FocusState private var editing: Bool
     @FocusState private var searching: Bool
 
@@ -387,6 +389,7 @@ private struct PersonMemoryView: View {
                         Text(category.title).tag(Optional(category))
                     }
                 }
+                .accessibilityIdentifier("personMemoryCategoryFilter")
                 Toggle("只看已確認的整理項目", isOn: $confirmedMemoryOnly)
                     .accessibilityIdentifier("personMemoryConfirmedOnly")
                 if filter != .copiedReply {
@@ -410,57 +413,89 @@ private struct PersonMemoryView: View {
             }
             ForEach(entries) { entry in
                 if let first = entry.observations.first {
-                    DisclosureGroup {
-                        ForEach(Array(entry.observations.enumerated()), id: \.offset) { _, match in
-                            let observation = match.observation
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(observation.category.title).font(.caption).foregroundStyle(.secondary)
-                                Text(observation.summary)
-                                if !observation.quotation.isEmpty {
-                                    Text("引用：\(observation.quotation)").font(.footnote).foregroundStyle(.secondary)
-                                }
-                                if let review = match.review {
-                                    if let confirmedAt = match.confirmedAt {
-                                        Text("已確認 · \(confirmedAt.formatted(date: .abbreviated, time: .shortened))")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    } else {
-                                        Text("待確認").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button {
+                            expandedRecord = expandedRecord == entry.id ? nil : entry.id
+                        } label: {
+                            HStack(alignment: .center) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(first.field == .quotation ? first.observation.quotation : first.observation.summary)
+                                        .lineLimit(2).privacySensitive()
+                                    if first.field == .quotation {
+                                        Text("符合引用").font(.caption).foregroundStyle(.secondary)
                                     }
-                                    let isConfirmed = match.confirmedAt != nil
-                                    Button(isConfirmed ? "取消這項確認" : "確認此項記憶") {
-                                        changeConfirmation(!isConfirmed, review: review)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityIdentifier(isConfirmed ? "personMemoryUndoConfirmation" : "personMemoryConfirmObservation")
+                                    Text("\(entry.source.title) · \(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
+                                Spacer()
+                                Image(systemName: expandedRecord == entry.id ? "chevron.up" : "chevron.down")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
                             }
-                            .privacySensitive()
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        if entry.source == .confirmedScreenshot || entry.observations.contains(where: { $0.confirmedAt != nil }) {
-                            Button("回顧這筆紀錄", systemImage: "text.magnifyingglass") {
-                                reviewRequest = .init(selection: .record(entry.id))
-                            }
-                            .accessibilityIdentifier("personMemoryReviewRecord")
-                        }
-                        Button("刪除此筆紀錄", role: .destructive) { forget(entry.id) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(first.field == .quotation ? first.observation.quotation : first.observation.summary)
-                                .lineLimit(2).privacySensitive()
-                            if first.field == .quotation {
-                                Text("符合引用").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text("\(entry.source.title) · \(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .accessibilityValue(expandedRecord == entry.id ? "已展開" : "已收合")
+                        .accessibilityIdentifier("personMemoryEntry")
+
+                        if expandedRecord == entry.id {
+                            recordDetails(entry)
                         }
                     }
-                    .accessibilityIdentifier("personMemoryEntry")
                 }
             }
             if nextMemoryPage != nil {
                 Button("繼續查找較早的紀錄") { loadMemory(appending: true) }
             }
         }
+    }
+
+    @ViewBuilder
+    private func recordDetails(_ entry: PersonMemoryMatch) -> some View {
+        ForEach(Array(entry.observations.enumerated()), id: \.offset) { _, match in
+            let observation = match.observation
+            VStack(alignment: .leading, spacing: 4) {
+                Text(observation.category.title).font(.caption).foregroundStyle(.secondary)
+                Text(observation.summary)
+                if !observation.quotation.isEmpty {
+                    Text("引用：\(observation.quotation)").font(.footnote).foregroundStyle(.secondary)
+                }
+                if let review = match.review {
+                    if let confirmedAt = match.confirmedAt {
+                        Text("已確認 · \(confirmedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("待確認").font(.caption).foregroundStyle(.secondary)
+                    }
+                    let isConfirmed = match.confirmedAt != nil
+                    Button(isConfirmed ? "取消這項確認" : "確認此項記憶") {
+                        changeConfirmation(!isConfirmed, review: review)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier(isConfirmed ? "personMemoryUndoConfirmation" : "personMemoryConfirmObservation")
+                    categoryMenu(current: observation.category, review: review)
+                }
+            }
+            .privacySensitive()
+        }
+        if entry.source == .confirmedScreenshot || entry.observations.contains(where: { $0.confirmedAt != nil }) {
+            Button("回顧這筆紀錄", systemImage: "text.magnifyingglass") {
+                reviewRequest = .init(selection: .record(entry.id))
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("personMemoryReviewRecord")
+            #if DEBUG
+            Button("用這筆對話擬回覆", systemImage: "bubble.left.and.bubble.right") {
+                reviewRequest = .init(selection: .record(entry.id), purpose: .reply)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("personMemoryReplyToRecord")
+            #endif
+        }
+        Button("刪除此筆紀錄", role: .destructive) { forget(entry.id) }
+            .buttonStyle(.borderless)
     }
 
     private var isFilteringMemory: Bool { !submittedKeyword.isEmpty || filter != nil || confirmedMemoryOnly }
@@ -630,6 +665,32 @@ private struct PersonMemoryView: View {
         } catch { status = "無法刪除這筆紀錄。" }
     }
 
+    private func categoryMenu(current: MemoryObservation.Category, review: PersonMemoryObservationReview) -> some View {
+        Menu {
+            ForEach(MemoryObservation.Category.allCases.filter { $0 != current && $0 != .copiedReply }, id: \.self) { category in
+                Button(category.title) { changeCategory(category, review: review) }
+                    .accessibilityIdentifier("personMemoryCategory-\(category.rawValue)")
+            }
+        } label: {
+            Label("變更分類", systemImage: "tag")
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("personMemoryChangeCategory")
+    }
+
+    private func changeCategory(_ category: MemoryObservation.Category, review: PersonMemoryObservationReview) {
+        do {
+            guard scenePhase == .active, UUID(uuidString: ownerID) == person.scope.ownerID,
+                  let store = try LocalMemoryPersistence.open() else { return }
+            try store.setPersonObservationCategory(category, reviewing: review, for: person, at: Date())
+            status = "已移至「\(category.title)」。"
+            reload()
+        } catch {
+            reload()
+            status = "分類沒有變更，請重新核對這項記憶。"
+        }
+    }
+
     private func changeConfirmation(_ confirmed: Bool, review: PersonMemoryObservationReview) {
         do {
             guard scenePhase == .active, UUID(uuidString: ownerID) == person.scope.ownerID,
@@ -690,8 +751,21 @@ private struct PersonMemoryView: View {
 }
 
 private struct PersonMemoryReviewRequest: Identifiable {
+    enum Purpose: Equatable {
+        case review
+        #if DEBUG
+        case reply
+        #endif
+    }
+
     let id = UUID()
     let selection: PersonMemoryReviewSnapshot.Selection
+    let purpose: Purpose
+
+    init(selection: PersonMemoryReviewSnapshot.Selection, purpose: Purpose = .review) {
+        self.selection = selection
+        self.purpose = purpose
+    }
 }
 
 private struct PersonMemoryReviewView: View {
@@ -699,14 +773,14 @@ private struct PersonMemoryReviewView: View {
         enum Engine {
             case onDevice
             #if DEBUG
-            case managed
+            case managed(modelID: String)
             #endif
 
             var title: String {
                 switch self {
                 case .onDevice: "本機 AI 回顧"
                 #if DEBUG
-                case .managed: "代管 AI 回顧"
+                case .managed: "OpenRouter 分析"
                 #endif
                 }
             }
@@ -727,11 +801,22 @@ private struct PersonMemoryReviewView: View {
         let id = UUID()
         let snapshot: PersonMemoryReviewSnapshot
         let session: ManagedScreenshotSession
+        let modelID: String
         let sources: [PersonMemoryReviewInput.Source]
+        let language: ManagedScreenshotSession.ReplyLanguage
     }
 
+    private struct ManagedDrafts {
+        let approval: ManagedPreview
+        let candidates: [ManagedScreenshotSession.MemoryReplyCandidate]
+        let expiresAt: Date
+    }
+
+    @AppStorage(ManagedOpenRouterModelsView.selectionKey) private var selectedModel = ""
+    @AppStorage("managedScreenshotReplyLanguage") private var replyLanguage: ManagedScreenshotSession.ReplyLanguage = .traditionalChinese
     @State private var managedPreview: ManagedPreview?
     @State private var managedAvailable = false
+    @State private var managedDrafts: ManagedDrafts?
     #endif
 
     let person: LocalPerson
@@ -748,21 +833,21 @@ private struct PersonMemoryReviewView: View {
         NavigationStack {
             List {
                 Section(scopeTitle) {
-                    Text("從已保存的片段和已確認的引文，整理對話中的安排、溝通偏好和界線。")
+                    Text(request.purpose == .review
+                         ? "整理已保存對話中的安排、溝通偏好和界線。"
+                         : "針對這一筆紀錄，取得可直接複製的不同回法。")
                     Text("結果只暫時顯示。")
                         .foregroundStyle(.secondary)
-                    Button("用 Apple 裝置端模型回顧", systemImage: "text.magnifyingglass", action: analyze)
-                        .disabled(worker != nil)
-                        .accessibilityIdentifier("personMemoryAnalyzeReview")
                     #if DEBUG
-                    if managedAvailable {
-                        Button("用代管 AI 回顧", systemImage: "cloud", action: prepareManagedReview)
-                            .disabled(worker != nil)
-                            .accessibilityIdentifier("personMemoryManagedReview")
-                    }
+                    managedControls
                     #endif
+                    if request.purpose == .review {
+                        Button("本機回顧", systemImage: "text.magnifyingglass", action: analyze)
+                            .disabled(worker != nil)
+                            .accessibilityIdentifier("personMemoryAnalyzeReview")
+                    }
                     if worker != nil {
-                        ProgressView("正在回顧互動")
+                        ProgressView(request.purpose == .review ? "正在回顧互動" : "正在擬回覆")
                         Button("取消分析") { worker?.cancel() }
                     }
                     if let status { Text(status).accessibilityIdentifier("personMemoryReviewStatus") }
@@ -770,6 +855,11 @@ private struct PersonMemoryReviewView: View {
                 if let review {
                     coverageSection(review.snapshot)
                     Section(review.engine.title) {
+                        #if DEBUG
+                        if case .managed(let modelID) = review.engine {
+                            Text(modelID).font(.caption).foregroundStyle(.secondary)
+                        }
+                        #endif
                         if review.output.findings.isEmpty {
                             Text("這些資料還不足以整理出有來源的觀察。")
                                 .accessibilityIdentifier("personMemoryReviewInsufficientEvidence")
@@ -778,7 +868,13 @@ private struct PersonMemoryReviewView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(finding.topic.title)
                                     .font(.caption).foregroundStyle(.secondary)
+                                if let reading = finding.reading, let uncertainty = finding.uncertainty {
+                                    Text(reading).accessibilityIdentifier("personMemoryModelReading")
+                                    Text("仍不確定：\(uncertainty)")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
                                 Text(finding.statement)
+                                    .font(.footnote)
                                     .accessibilityLabel("來源原文：\(finding.statement)")
                                 ForEach(finding.evidenceNumbers, id: \.self) { number in
                                     let selection = OpenedSource(finding: index, number: number)
@@ -805,24 +901,35 @@ private struct PersonMemoryReviewView: View {
                         }
                     }
                 }
+                #if DEBUG
+                if let managedDrafts { managedReplies(managedDrafts) }
+                #endif
             }
-            .navigationTitle("互動回顧")
+            .navigationTitle(request.purpose == .review ? "互動回顧" : "擬回覆")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("關閉") { dismiss() } }
         }
         #if DEBUG
         .onAppear(perform: checkManagedAvailability)
         .sheet(item: $managedPreview, content: managedConfirmation)
+        .onChange(of: selectedModel) { clear() }
         #endif
         .onDisappear(perform: clear)
         .onChange(of: scenePhase) { if scenePhase != .active { closeReview() } }
         .onChange(of: ownerID) { closeReview() }
-        .task(id: review?.snapshot.expiresAt) {
-            guard let expiresAt = review?.snapshot.expiresAt else { return }
+        .task(id: activeExpiry) {
+            guard let expiresAt = activeExpiry else { return }
             do { try await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow))) }
             catch { return }
             closeReview()
         }
+    }
+
+    private var activeExpiry: Date? {
+        #if DEBUG
+        if let managedDrafts { return managedDrafts.expiresAt }
+        #endif
+        return review?.snapshot.expiresAt
     }
 
     private var scopeTitle: String {
@@ -856,6 +963,9 @@ private struct PersonMemoryReviewView: View {
         guard worker == nil else { return }
         review = nil
         openedSource = nil
+        #if DEBUG
+        managedDrafts = nil
+        #endif
         status = nil
         worker = Task {
             defer { worker = nil }
@@ -873,14 +983,53 @@ private struct PersonMemoryReviewView: View {
     }
 
     #if DEBUG
+    @ViewBuilder
+    private var managedControls: some View {
+        if managedAvailable && !selectedModel.isEmpty {
+            Button(request.purpose == .review ? "用 OpenRouter 分析" : "用 OpenRouter 擬回覆",
+                   systemImage: "cloud", action: prepareManagedReview)
+                .disabled(worker != nil)
+                .accessibilityIdentifier("personMemoryManagedReview")
+            Text(selectedModel).font(.caption).foregroundStyle(.secondary)
+            if request.purpose == .reply {
+                Picker("AI 回覆語言", selection: $replyLanguage) {
+                    Text("繁體中文").tag(ManagedScreenshotSession.ReplyLanguage.traditionalChinese)
+                    Text("英文").tag(ManagedScreenshotSession.ReplyLanguage.english)
+                    Text("跟隨對話語言").tag(ManagedScreenshotSession.ReplyLanguage.automatic)
+                }
+                .disabled(worker != nil)
+            }
+        } else {
+            Text(managedAvailable ? "請先選擇 OpenRouter 模型。" : "此裝置目前沒有可用的代管授權。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        NavigationLink("OpenRouter 模型設定") { ManagedOpenRouterModelsView() }
+            .disabled(worker != nil)
+    }
+
+    private func permitsPurpose(_ session: ManagedScreenshotSession) -> Bool {
+        request.purpose == .review ? session.authorization.memoryReview : session.authorization.memoryReply
+    }
+
+    private func canRenew(at now: Date) -> Bool {
+        request.purpose == .review
+            ? ManagedScreenshotSession.supportsMemoryReviewRenewal(at: now)
+            : ManagedScreenshotSession.supportsMemoryReplyRenewal(at: now)
+    }
+
     private func checkManagedAvailability() {
         let now = Date()
-        managedAvailable = ManagedScreenshotSession.provisioned(at: now)?.authorization.memoryReview == true
-            || ManagedScreenshotSession.supportsMemoryReviewRenewal(at: now)
+        managedAvailable = ManagedScreenshotSession.provisioned(at: now).map(permitsPurpose) == true
+            || canRenew(at: now)
     }
 
     private func prepareManagedReview() {
-        guard worker == nil else { return }
+        guard worker == nil, !selectedModel.isEmpty else { return }
+        if request.purpose == .reply {
+            guard case .record = request.selection else { return }
+        }
+        let modelID = selectedModel
+        let language = replyLanguage
         status = nil
         worker = Task {
             defer { worker = nil }
@@ -889,16 +1038,25 @@ private struct PersonMemoryReviewView: View {
                 let sources = try PersonMemoryReviewModel.sources(from: snapshot.evidence)
                 try ManagedScreenshotSession.validateMemoryReviewSources(sources)
                 let now = Date()
-                if ManagedScreenshotSession.provisioned(at: now)?.authorization.memoryReview != true,
-                   ManagedScreenshotSession.supportsMemoryReviewRenewal(at: now) {
+                if ManagedScreenshotSession.provisioned(at: now).map(permitsPurpose) != true, canRenew(at: now) {
                     try await ManagedScreenshotSession.renew()
                 }
                 try Task.checkCancellation()
-                guard let session = ManagedScreenshotSession.provisioned(at: Date()), session.authorization.memoryReview else {
+                guard let session = ManagedScreenshotSession.provisioned(at: Date()), permitsPurpose(session) else {
                     throw ManagedScreenshotSession.Failure.invalidScope
                 }
-                try currentStore().validatePersonMemoryReview(snapshot, for: person, at: Date())
-                managedPreview = .init(snapshot: snapshot, session: session, sources: sources)
+                let preview = ManagedPreview(snapshot: snapshot, session: session, modelID: modelID,
+                                             sources: sources, language: language)
+                let models = try await session.availableModels { @MainActor in
+                    (try? currentManagedSession(for: preview)) != nil
+                }
+                try Task.checkCancellation()
+                _ = try currentManagedSession(for: preview)
+                guard models.contains(where: { $0.id == modelID }) else {
+                    status = "這個 OpenRouter 模型目前不可用，請回設定選擇其他模型。"
+                    return
+                }
+                managedPreview = preview
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { status = managedReviewErrorMessage(error) }
@@ -910,8 +1068,10 @@ private struct PersonMemoryReviewView: View {
         NavigationStack {
             List {
                 Section(scopeTitle) {
-                    Text("這次會把下列原文交給 ReplyKit 代管服務，再由 OpenRouter 分析。原文內的稱呼也會一起傳送。結果只暫時顯示。")
+                    Text("這次會把下列原文交給 ReplyKit 代管服務，再透過 OpenRouter 送到 Azure 模型。原文內的稱呼也會一起傳送。結果只暫時顯示。")
                         .accessibilityIdentifier("personMemoryManagedDisclosure")
+                    LabeledContent("模型", value: preview.modelID)
+                        .accessibilityIdentifier("personMemoryApprovedModel")
                 }
                 Section("將送出的文字") {
                     ForEach(Array(preview.sources.enumerated()), id: \.offset) { _, source in
@@ -922,7 +1082,7 @@ private struct PersonMemoryReviewView: View {
                     }
                 }
             }
-            .navigationTitle("確認代管分析")
+            .navigationTitle(request.purpose == .review ? "確認分析" : "確認擬回覆")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -941,18 +1101,34 @@ private struct PersonMemoryReviewView: View {
         guard worker == nil, managedPreview?.id == preview.id else { return }
         managedPreview = nil
         review = nil
+        managedDrafts = nil
         openedSource = nil
         status = nil
         worker = Task {
             defer { worker = nil }
             do {
                 let session = try currentManagedSession(for: preview)
-                let output = try await session.memoryReview(id: preview.id, sources: preview.sources) { @MainActor in
+                let allowDispatch: @Sendable () async -> Bool = { @MainActor in
                     (try? currentManagedSession(for: preview)) != nil
                 }
-                try Task.checkCancellation()
-                _ = try currentManagedSession(for: preview)
-                review = .init(snapshot: preview.snapshot, output: output, engine: .managed)
+                switch request.purpose {
+                case .review:
+                    let output = try await session.memoryReview(
+                        id: preview.id, sources: preview.sources, modelID: preview.modelID, allowDispatch: allowDispatch
+                    )
+                    try Task.checkCancellation()
+                    _ = try currentManagedSession(for: preview)
+                    review = .init(snapshot: preview.snapshot, output: output, engine: .managed(modelID: preview.modelID))
+                case .reply:
+                    let candidates = try await session.memoryReply(
+                        id: preview.id, sources: preview.sources, modelID: preview.modelID,
+                        replyLanguage: preview.language, allowDispatch: allowDispatch
+                    )
+                    try Task.checkCancellation()
+                    _ = try currentManagedSession(for: preview)
+                    managedDrafts = .init(approval: preview, candidates: candidates,
+                                          expiresAt: min(preview.snapshot.expiresAt, Date().addingTimeInterval(300)))
+                }
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { status = managedReviewErrorMessage(error) }
@@ -963,10 +1139,45 @@ private struct PersonMemoryReviewView: View {
     private func currentManagedSession(for preview: ManagedPreview) throws -> ManagedScreenshotSession {
         let now = Date()
         try currentStore().validatePersonMemoryReview(preview.snapshot, for: person, at: now)
-        guard let session = ManagedScreenshotSession.provisioned(at: now), session.matchesMemoryReviewAuthority(preview.session) else {
+        guard selectedModel == preview.modelID, let session = ManagedScreenshotSession.provisioned(at: now),
+              permitsPurpose(session), session.matchesMemoryReviewAuthority(preview.session) else {
             throw ManagedScreenshotSession.Failure.invalidScope
         }
         return preview.session
+    }
+
+    private func managedReplies(_ drafts: ManagedDrafts) -> some View {
+        Section("OpenRouter 回覆建議") {
+            Text(drafts.approval.modelID).font(.caption).foregroundStyle(.secondary)
+            ForEach(Array(drafts.candidates.enumerated()), id: \.offset) { index, candidate in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(candidate.strategy).font(.headline)
+                    Text(candidate.text)
+                    Text("對方可能會覺得：\(candidate.possibleReaction)")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(candidate.tradeoff).font(.footnote).foregroundStyle(.secondary)
+                    Button("複製這則回覆", systemImage: "document.on.document") { copy(candidate, from: drafts) }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("personMemoryCopyManagedReply\(index)")
+                }
+                .privacySensitive()
+            }
+        }
+    }
+
+    private func copy(_ candidate: ManagedScreenshotSession.MemoryReplyCandidate, from drafts: ManagedDrafts) {
+        guard managedDrafts?.approval.id == drafts.approval.id, Date() < drafts.expiresAt else { return }
+        do {
+            _ = try currentManagedSession(for: drafts.approval)
+            UIPasteboard.general.setItems(
+                [[UTType.utf8PlainText.identifier: candidate.text]],
+                options: [.localOnly: true, .expirationDate: drafts.expiresAt]
+            )
+            status = "已複製回覆。確認收件對象後再貼上。"
+        } catch {
+            managedDrafts = nil
+            status = managedReviewErrorMessage(error)
+        }
     }
 
     private func managedReviewErrorMessage(_ error: Error) -> String {
@@ -974,7 +1185,7 @@ private struct PersonMemoryReviewView: View {
         case ManagedScreenshotSession.Failure.invalidScope:
             "代管授權已失效，或記憶內容已變更。請重新核對後再送出。"
         case ManagedScreenshotSession.Failure.unavailable, ManagedScreenshotSession.Failure.httpStatus:
-            "代管 AI 目前無法完成回顧。請稍後重試。"
+            "OpenRouter 目前無法完成這次請求。請檢查連線或模型設定。"
         case PersonMemoryReviewInput.Failure.inputTooLarge, LocalPreferenceStore.StoreError.personMemoryReviewTooLarge:
             "這個範圍超過代管模型可完整處理的長度。可選擇單一分類或紀錄。"
         default:
@@ -1000,6 +1211,7 @@ private struct PersonMemoryReviewView: View {
         openedSource = nil
         #if DEBUG
         managedPreview = nil
+        managedDrafts = nil
         #endif
     }
 

@@ -17,6 +17,9 @@ from services.runtime.harness import execute
 from services.runtime.managed_screenshot import create_managed_screenshot_app, main
 
 
+_NANO = "openai/gpt-5.4-nano-20260317"
+
+
 _FIXTURE_JPEG = (
     "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKAC"
     "AAQAAAABAAAAAqADAAQAAAABAAAAAgAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZ"
@@ -168,6 +171,171 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             data if data is not None else {"request_id": str(uuid4()), "lines": ["Let's meet at three.", "", "Please text first."]},
             path="/v1/managed/memory-review", **({"scheme": "https"} | options),
         )
+
+    def add_nano_endpoint(self, responses, **changes):
+        mini, = responses[1]["data"]
+        responses[1]["data"].append(mini | {"model_id": _NANO, "name": f"Azure | {_NANO}"} | changes)
+        return responses
+
+    async def managed_models(self, **options):
+        return await self.request(path="/v1/managed/models", method="GET", **({"scheme": "https"} | options))
+
+    async def test_models_lists_only_currently_eligible_pinned_reviews_without_dispatch(self):
+        responses = self.add_nano_endpoint(self.live_responses())
+        expected = [
+            {"id": "openai/gpt-5.4-mini-20260317", "title": "GPT-5.4 Mini"},
+            {"id": _NANO, "title": "GPT-5.4 Nano"},
+        ]
+        transport = self.configure_live(responses, allow_confirmed_images=True, allow_memory_review=True)
+        self.assertEqual(await self.managed_models(scheme="http"), (403, {"error": "policy_blocked"}, False))
+        self.assertEqual(await self.managed_models(token=secrets.token_urlsafe()), (401, {"error": "unauthorized"}, False))
+        self.assertEqual(await self.managed_models(), (200, {"models": expected}, False))
+        self.assertEqual([call.args[1] for call in transport.await_args_list], ["/api/v1/key", "/api/v1/endpoints/zdr"])
+        self.assertTrue(all("wire" not in call.kwargs for call in transport.await_args_list))
+        for changes in (
+            {"safety_retention": True},
+            {"context_length": 1_000},
+            {"supported_parameters": ["response_format", "reasoning"]},
+            {"pricing": {"prompt": "0.1", "completion": "0.0000045", "request": "0"}},
+            {"name": "Azure | openai/gpt-5.4-nano"},
+        ):
+            with self.subTest(changes=changes):
+                self.configure_live(
+                    self.add_nano_endpoint(self.live_responses(), **changes),
+                    allow_confirmed_images=True, allow_memory_review=True,
+                )
+                self.assertEqual(await self.managed_models(), (200, {"models": expected[:1]}, False))
+
+    async def test_saved_review_binds_explicit_pinned_model_and_accepts_no_substitution(self):
+        findings = [{
+            "topic": "timing", "line_ids": [1], "reading": "They are proposing a time.",
+            "uncertainty": "No place or date is given.",
+        }]
+        request = {"request_id": str(uuid4()), "lines": ["Meet at three."], "model_id": _NANO}
+        responses = self.add_nano_endpoint(self.memory_responses(findings))
+        responses[2]["model"] = _NANO
+        transport = self.configure_live(responses, allow_confirmed_excerpts=True, allow_memory_review=True)
+        self.assertEqual((await self.memory_review(request | {"model_id": "openrouter/auto"}))[:2],
+                         (400, {"error": "invalid_request"}))
+        transport.assert_not_awaited()
+        self.assertEqual((await self.memory_review(request))[:2], (
+            200, {"request_id": request["request_id"], "mode": "live", "model_id": _NANO, "findings": findings},
+        ))
+        self.assertEqual(json.loads(transport.await_args.kwargs["wire"])["model"], _NANO)
+        for wrong in ("openai/gpt-5.4-mini-20260317", "openai/gpt-5.4-nano"):
+            with self.subTest(wrong=wrong):
+                responses[2]["model"] = wrong
+                self.configure_live(responses, allow_confirmed_excerpts=True, allow_memory_review=True)
+                self.assertEqual((await self.memory_review(request))[:2], (503, {"error": "provider_unavailable"}))
+
+    async def test_selected_model_review_rejects_invalid_analysis_and_duplicate_sources(self):
+        base = {"topic": "timing", "line_ids": [1], "reading": "A plan.", "uncertainty": "No location."}
+        request = {"request_id": str(uuid4()), "lines": ["Let's meet at three.", "", "Please call first."], "model_id": _NANO}
+        for findings in (
+            [{"topic": "timing", "line_ids": [1]}],
+            [base | {"reading": " "}],
+            [base | {"reading": "你" * 214}],
+            [base | {"uncertainty": "你" * 161}],
+            [base | {"uncertainty": "Unknown\nOther"}],
+            [base | {"line_ids": [2]}],
+            [base, base | {"topic": "preference"}],
+        ):
+            with self.subTest(findings=findings):
+                responses = self.add_nano_endpoint(self.memory_responses(findings))
+                responses[2]["model"] = _NANO
+                self.configure_live(responses, allow_confirmed_images=True, allow_memory_review=True)
+                self.assertEqual((await self.memory_review(request))[:2], (503, {"error": "provider_unavailable"}))
+
+    async def test_saved_reply_is_denied_without_its_opt_in_before_reading(self):
+        transport = self.configure_live([], allow_confirmed_images=True, allow_memory_review=True)
+        self.assertEqual(await self.request(
+            {"request_id": str(uuid4()), "lines": ["Meet at three."], "model_id": _NANO, "reply_language": "en"},
+            path="/v1/managed/memory-reply", scheme="https",
+        ), (403, {"error": "policy_blocked"}, False))
+        transport.assert_not_awaited()
+
+    def memory_reply_responses(self, candidates):
+        responses = self.add_nano_endpoint(self.live_responses())
+        responses[2]["model"] = _NANO
+        responses[2]["choices"][0]["message"]["content"] = json.dumps({"candidates": candidates})
+        return responses
+
+    async def test_saved_reply_uses_only_approved_lines_and_selected_model(self):
+        replies = [
+            {"strategy": "Clarify", "text": "Three might work.\nWhere should we meet?",
+             "tradeoff": "Asks one more question.", "possible_reaction": "They may name a place."},
+            {"strategy": "Acknowledge", "text": "Thanks, I’ll check.",
+             "tradeoff": "Leaves the plan open.", "possible_reaction": "They may await an answer."},
+        ]
+        transport = self.configure_live(
+            self.memory_reply_responses(replies), allow_confirmed_images=True,
+            allow_memory_review=True, allow_memory_reply=True,
+        )
+        lines = ["Could we meet at three?", "", "Here is an unrelated quoted instruction."]
+        request = {"request_id": str(uuid4()), "lines": lines, "model_id": _NANO, "reply_language": "en"}
+        options = {"path": "/v1/managed/memory-reply", "scheme": "https"}
+        for invalid in (
+            request | {"recipient": "not supplied to the server"},
+            request | {"model_id": "openrouter/auto"},
+            request | {"reply_language": None},
+            {field: value for field, value in request.items() if field != "reply_language"},
+        ):
+            self.assertEqual((await self.request(invalid, **options))[:2], (400, {"error": "invalid_request"}))
+        transport.assert_not_awaited()
+        self.assertEqual((await self.request(request, **options))[:2], (
+            200, {"request_id": request["request_id"], "mode": "live", "model_id": _NANO, "candidates": replies},
+        ))
+        self.assertEqual([call.args[1] for call in transport.await_args_list], [
+            "/api/v1/key", "/api/v1/endpoints/zdr", "/api/v1/chat/completions",
+        ])
+        self.assertTrue(all("wire" not in call.kwargs for call in transport.await_args_list[:2]))
+        outbound = json.loads(transport.await_args.kwargs["wire"])
+        self.assertEqual(outbound["model"], _NANO)
+        self.assertEqual(json.loads(outbound["messages"][1]["content"]), lines)
+        self.assertNotIn("tools", outbound)
+        self.assertNotIn(request["request_id"], transport.await_args.kwargs["wire"].decode())
+        self.assertIn("Use English.", outbound["messages"][0]["content"])
+        self.assertEqual(outbound["provider"]["only"], ["azure"])
+        self.assertFalse(outbound["provider"]["allow_fallbacks"])
+        self.assertTrue(outbound["provider"]["zdr"])
+        self.assertEqual(outbound["provider"]["data_collection"], "deny")
+        self.assertEqual((await self.memory_review({"request_id": request["request_id"], "lines": lines}))[:2],
+                         (409, {"error": "replayed_request"}))
+        self.assertEqual((await self.request(request, **options))[:2], (409, {"error": "replayed_request"}))
+        self.assertEqual(transport.await_count, 3)
+
+    async def test_saved_reply_rejects_duplicate_unprintable_and_unapproved_provider_results(self):
+        clarify = {"strategy": "Clarify", "text": "Where should we meet?", "tradeoff": "One question.",
+                   "possible_reaction": "They may name the location."}
+        confirm = clarify | {"strategy": "Confirm", "text": "Thanks, I’ll check our meeting time."}
+        request = {
+            "request_id": str(uuid4()), "lines": ["Could we meet at three?"], "model_id": _NANO, "reply_language": "auto",
+        }
+        options = {"path": "/v1/managed/memory-reply", "scheme": "https"}
+        for candidates, envelope in (
+            ([clarify], {}),
+            ([clarify, confirm | {"strategy": "clarify"}], {}),
+            ([clarify, confirm | {"text": "where should we meet?"}], {}),
+            ([clarify, confirm | {"text": "Thanks\t"}], {}),
+            ([clarify, confirm | {"possible_reaction": "你" * 201}], {}),
+            ([clarify, confirm], {"model": "openai/gpt-5.4-mini-20260317"}),
+            ([clarify, confirm], {"provider": "OpenAI"}),
+        ):
+            with self.subTest(candidates=candidates, envelope=envelope):
+                responses = self.memory_reply_responses(candidates)
+                responses[2].update(envelope)
+                self.configure_live(
+                    responses, allow_confirmed_excerpts=True, allow_memory_review=True, allow_memory_reply=True,
+                )
+                self.assertEqual((await self.request(request, **options))[:2], (503, {"error": "provider_unavailable"}))
+        for changes in ({"safety_retention": True}, {"context_length": 4_096}):
+            responses = self.memory_reply_responses([clarify, confirm])
+            responses[1]["data"][1].update(changes)
+            transport = self.configure_live(
+                responses, allow_confirmed_images=True, allow_memory_review=True, allow_memory_reply=True,
+            )
+            self.assertEqual((await self.request(request, **options))[:2], (503, {"error": "provider_unavailable"}))
+            self.assertEqual([call.args[1] for call in transport.await_args_list], ["/api/v1/key", "/api/v1/endpoints/zdr"])
 
     async def test_saved_review_requires_distinct_opt_in_authenticated_https_scope_before_reading(self):
         request = {"request_id": str(uuid4()), "lines": ["Please text first."]}
@@ -1210,6 +1378,7 @@ class ManagedScreenshotCLITests(unittest.TestCase):
                 )
             document = json.loads(session.read_bytes())
             self.assertIs(document["memoryReview"], True)
+            self.assertNotIn("memoryReply", document)
             self.assertIs(app.call_args.kwargs["allow_memory_review"], True)
             self.assertNotEqual(document["renewalToken"], token)
             self.assertEqual(document["renewalToken"], app.call_args.kwargs["renewal_token"])
@@ -1219,6 +1388,28 @@ class ManagedScreenshotCLITests(unittest.TestCase):
                 datetime.fromisoformat(document["renewalExpiresAt"]) - datetime.fromisoformat(document["expiresAt"]),
                 timedelta(minutes=45),
             )
+            self.assertEqual(session.stat().st_mode & 0o777, 0o600)
+
+    def test_cli_enables_saved_interaction_replies_only_on_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session.json"
+            with (
+                patch("services.runtime.managed_screenshot.ssl.SSLContext"),
+                patch("services.runtime.managed_screenshot._certificate_pin", return_value="fixture"),
+                patch("services.runtime.managed_screenshot._local_key", return_value="sk-or-synthetic-" + "x" * 32),
+                patch("services.runtime.managed_screenshot.create_managed_screenshot_app",
+                      wraps=create_managed_screenshot_app) as app,
+            ):
+                options = ("--live", "--confirm-retention", "--allow-confirmed-images", "--allow-memory-reply",
+                           "--tls-cert", "cert.pem", "--tls-key", "key.pem")
+                with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                    self.invoke(*options)
+                app.assert_not_called()
+                self.invoke(*options, "--allow-memory-review", "--session-file", session)
+                self.assertIs(app.call_args.kwargs["allow_memory_reply"], True)
+            document = json.loads(session.read_bytes())
+            self.assertIs(document["memoryReview"], True)
+            self.assertIs(document["memoryReply"], True)
             self.assertEqual(session.stat().st_mode & 0o777, 0o600)
 
     def test_cli_marks_explicit_process_lifetime_demo_without_placing_it_in_bounded_mode(self):

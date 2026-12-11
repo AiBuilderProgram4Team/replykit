@@ -39,6 +39,7 @@ struct ManagedScreenshotSession: Sendable {
         let mode: Mode
         let inputScope: InputScope
         let memoryReview: Bool
+        let memoryReply: Bool
     }
 
     struct Workspace: Decodable, Sendable {
@@ -100,6 +101,7 @@ struct ManagedScreenshotSession: Sendable {
         let renewalWithoutExpiry: Bool?
         var renewalSequence: Int?
         let memoryReview: Bool?
+        let memoryReply: Bool?
     }
 
     private struct Renewal {
@@ -124,10 +126,12 @@ struct ManagedScreenshotSession: Sendable {
     private let certificate: Data?
     private let certificateAuthority: Data?
     private static let responseLimit = 16_384
+    private static let memoryReplyResponseLimit = 32_768
 
     init?(origin: String, token: String, revision: UUID = UUID(), expiresAt: Date,
           certificate: Data? = nil, certificateAuthority: Data? = nil, mode: Mode = .fixture,
-          inputScope: InputScope = .practice, memoryReview: Bool = false, allowLoopback: Bool, now: Date) {
+          inputScope: InputScope = .practice, memoryReview: Bool = false, memoryReply: Bool = false,
+          allowLoopback: Bool, now: Date) {
         guard let components = URLComponents(string: origin), let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
               ["", "/"].contains(components.percentEncodedPath),
@@ -142,9 +146,10 @@ struct ManagedScreenshotSession: Sendable {
               let url = components.url else { return nil }
         endpoint = url.appending(path: "v1/managed/workspace")
         self.token = token
+        let canReview = memoryReview && mode == .live && inputScope != .practice
+            && certificate != nil && IPv4Address(host) != nil
         authorization = .init(revision: revision, mode: mode, inputScope: inputScope,
-                              memoryReview: memoryReview && mode == .live && inputScope != .practice
-                                  && certificate != nil && IPv4Address(host) != nil)
+                              memoryReview: canReview, memoryReply: canReview && memoryReply)
         self.expiresAt = expiresAt
         self.certificate = certificate
         self.certificateAuthority = certificateAuthority
@@ -168,6 +173,7 @@ struct ManagedScreenshotSession: Sendable {
                            expiresAt: fixture.expiresAt, certificate: fixture.certificate,
                            certificateAuthority: fixture.certificateAuthority, mode: fixture.mode ?? .fixture,
                            inputScope: fixture.inputScope ?? .practice, memoryReview: fixture.memoryReview == true,
+                           memoryReply: fixture.memoryReply == true,
                            allowLoopback: simulator,
                            now: expired ? fixture.expiresAt.addingTimeInterval(-1) : now)
         if let session, session.authorization.inputScope != .practice, !remembersManagedPath(in: preferenceDirectory) {
@@ -217,6 +223,7 @@ struct ManagedScreenshotSession: Sendable {
                                    expiresAt: min(enrollmentExpiry ?? requestDeadline, requestDeadline),
                                    certificate: fixture.certificate, certificateAuthority: fixture.certificateAuthority,
                                    mode: .live, inputScope: scope, memoryReview: fixture.memoryReview == true,
+                                   memoryReply: fixture.memoryReply == true,
                                    allowLoopback: false, now: now) else { return nil }
         return Renewal(transport: transport, enrollmentExpiry: enrollmentExpiry, sequence: sequence)
     }
@@ -373,12 +380,14 @@ struct ManagedScreenshotSession: Sendable {
         return String(text[..<end])
     }
 
-    private func request(to endpoint: URL, body: Data) -> URLRequest {
+    private func request(to endpoint: URL, body: Data? = nil) -> URLRequest {
         var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpMethod = body == nil ? "GET" : "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.httpBody = body
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
         return request
     }
 
@@ -405,6 +414,20 @@ struct ManagedScreenshotSession: Sendable {
     }
 
     #if REPLYKIT_CONTAINING_APP || SWIFT_PACKAGE
+    struct ModelOption: Identifiable, Equatable, Sendable {
+        let id: String
+        let title: String
+    }
+
+    struct MemoryReplyCandidate: Equatable, Sendable {
+        let strategy: String
+        let text: String
+        let tradeoff: String
+        let possibleReaction: String
+    }
+
+    private static let modelIDs: Set<String> = ["openai/gpt-5.4-mini-20260317", "openai/gpt-5.4-nano-20260317"]
+
     func matchesMemoryReviewAuthority(_ other: Self) -> Bool {
         authorization.memoryReview && authorization == other.authorization
             && endpoint.absoluteString == other.endpoint.absoluteString && token == other.token
@@ -413,9 +436,40 @@ struct ManagedScreenshotSession: Sendable {
     }
 
     static func supportsMemoryReviewRenewal(at now: Date, in directory: URL = .cachesDirectory) -> Bool {
+        renewalAuthorization(at: now, in: directory)?.memoryReview == true
+    }
+
+    static func supportsMemoryReplyRenewal(at now: Date, in directory: URL = .cachesDirectory) -> Bool {
+        renewalAuthorization(at: now, in: directory)?.memoryReply == true
+    }
+
+    private static func renewalAuthorization(at now: Date, in directory: URL) -> Authorization? {
         let file = directory.appending(path: "replykit-managed-test.json")
-        guard let (_, config) = try? readConfiguration(file) else { return false }
-        return renewal(config, at: now)?.transport.authorization.memoryReview == true
+        guard let (_, config) = try? readConfiguration(file) else { return nil }
+        return renewal(config, at: now)?.transport.authorization
+    }
+
+    func modelsRequest(at now: Date) throws -> URLRequest {
+        guard authorization.memoryReview, now < expiresAt else { throw Failure.invalidScope }
+        return request(to: endpoint.deletingLastPathComponent().appending(path: "models"))
+    }
+
+    func availableModels(allowDispatch: @escaping @Sendable () async -> Bool) async throws -> [ModelOption] {
+        let request = try modelsRequest(at: Date())
+        return try Self.modelOptions(from: await send(request, allowDispatch: allowDispatch))
+    }
+
+    static func modelOptions(from data: Data) throws -> [ModelOption] {
+        guard data.count <= responseLimit,
+              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              Set(body.keys) == ["models"], let models = body["models"] as? [[String: String]],
+              models.count <= modelIDs.count else { throw Failure.invalidResult }
+        var seen: Set<String> = []
+        return try models.map { model in
+            guard Set(model.keys) == ["id", "title"], let id = model["id"], modelIDs.contains(id), seen.insert(id).inserted,
+                  let title = model["title"], isBoundedOutput(title, limit: 120) else { throw Failure.invalidResult }
+            return ModelOption(id: id, title: title)
+        }
     }
 
     static func validateMemoryReviewSources(_ sources: [PersonMemoryReviewInput.Source]) throws {
@@ -441,50 +495,114 @@ struct ManagedScreenshotSession: Sendable {
         return lines
     }
 
-    func memoryReviewRequest(id: UUID, sources: [PersonMemoryReviewInput.Source], at now: Date) throws -> URLRequest {
-        guard authorization.memoryReview, now < expiresAt, id.uuid.6 >> 4 == 4, id.uuid.8 & 0xc0 == 0x80 else {
+    func memoryReviewRequest(id: UUID, sources: [PersonMemoryReviewInput.Source], modelID: String? = nil, at now: Date) throws -> URLRequest {
+        guard authorization.memoryReview else { throw Failure.invalidScope }
+        return try memoryRequest("memory-review", id: id, sources: sources, modelID: modelID, at: now)
+    }
+
+    func memoryReplyRequest(id: UUID, sources: [PersonMemoryReviewInput.Source], modelID: String,
+                            replyLanguage: ReplyLanguage, at now: Date) throws -> URLRequest {
+        guard authorization.memoryReply else { throw Failure.invalidScope }
+        return try memoryRequest("memory-reply", id: id, sources: sources, modelID: modelID, replyLanguage: replyLanguage, at: now)
+    }
+
+    private func memoryRequest(_ route: String, id: UUID, sources: [PersonMemoryReviewInput.Source], modelID: String?,
+                               replyLanguage: ReplyLanguage? = nil, at now: Date) throws -> URLRequest {
+        guard now < expiresAt, id.uuid.6 >> 4 == 4, id.uuid.8 & 0xc0 == 0x80,
+              modelID.map(Self.modelIDs.contains) ?? true else {
             throw Failure.invalidScope
         }
         struct Body: Encodable {
-            enum CodingKeys: String, CodingKey { case requestID = "request_id", lines }
+            enum CodingKeys: String, CodingKey { case requestID = "request_id", lines, modelID = "model_id", language = "reply_language" }
 
             let requestID: String
             let lines: [String]
+            let modelID: String?
+            let language: String?
         }
         let lines = try Self.memoryReviewLines(sources)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        let body = try encoder.encode(Body(requestID: id.uuidString.lowercased(), lines: lines))
-        return request(to: endpoint.deletingLastPathComponent().appending(path: "memory-review"), body: body)
+        let body = try encoder.encode(Body(requestID: id.uuidString.lowercased(), lines: lines,
+                                           modelID: modelID, language: replyLanguage?.rawValue))
+        return request(to: endpoint.deletingLastPathComponent().appending(path: route), body: body)
     }
 
-    func memoryReview(id: UUID, sources: [PersonMemoryReviewInput.Source], allowDispatch: @escaping @Sendable () async -> Bool)
+    func memoryReview(id: UUID, sources: [PersonMemoryReviewInput.Source], modelID: String? = nil,
+                      allowDispatch: @escaping @Sendable () async -> Bool)
         async throws -> PersonMemoryReviewOutput {
-        let request = try memoryReviewRequest(id: id, sources: sources, at: Date())
+        let request = try memoryReviewRequest(id: id, sources: sources, modelID: modelID, at: Date())
         let data = try await send(request, allowDispatch: allowDispatch)
-        guard Date() < expiresAt else { throw Failure.invalidScope }
-        return try Self.memoryReviewOutput(from: data, for: id, sources: sources)
+        return try Self.memoryReviewOutput(from: data, for: id, sources: sources, modelID: modelID)
     }
 
-    static func memoryReviewOutput(from data: Data, for id: UUID, sources: [PersonMemoryReviewInput.Source])
+    static func memoryReviewOutput(from data: Data, for id: UUID, sources: [PersonMemoryReviewInput.Source], modelID: String? = nil)
         throws -> PersonMemoryReviewOutput {
-        guard data.count <= responseLimit,
-              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              Set(body.keys) == ["request_id", "mode", "findings"],
-              body["request_id"] as? String == id.uuidString.lowercased(), body["mode"] as? String == Mode.live.rawValue,
-              let findings = body["findings"] as? [[String: Any]], findings.count <= 3 else { throw Failure.invalidResult }
+        let value = try memoryResponse(from: data, for: id, modelID: modelID, field: "findings", limit: responseLimit)
+        guard let findings = value as? [[String: Any]], findings.count <= 3 else { throw Failure.invalidResult }
+        let analyzed = modelID != nil
+        let expected: Set<String> = analyzed ? ["topic", "line_ids", "reading", "uncertainty"] : ["topic", "line_ids"]
         var topics: Set<PersonMemoryReviewOutput.Topic> = []
+        var citedLines: Set<Int> = []
         let candidates = try findings.map { finding in
-            guard Set(finding.keys) == ["topic", "line_ids"],
+            guard Set(finding.keys) == expected,
                   let name = finding["topic"] as? String, let topic = PersonMemoryReviewOutput.Topic(rawValue: name),
                   topics.insert(topic).inserted, let numbers = finding["line_ids"] as? [NSNumber],
                   numbers.allSatisfy({ number in
                       CFGetTypeID(number) != CFBooleanGetTypeID() && "csilqCSILQ".contains(String(cString: number.objCType))
                   }) else { throw Failure.invalidResult }
-            return PersonMemoryReviewOutput.Candidate(topic: topic, lineIDs: numbers.map(\.intValue))
+            let lines = numbers.map(\.intValue)
+            var interpretation: PersonMemoryReviewOutput.Interpretation?
+            if analyzed {
+                guard let reading = finding["reading"] as? String, isBoundedOutput(reading, limit: 640),
+                      let uncertainty = finding["uncertainty"] as? String, isBoundedOutput(uncertainty, limit: 480),
+                      lines.allSatisfy({ citedLines.insert($0).inserted }) else { throw Failure.invalidResult }
+                interpretation = .init(reading: reading, uncertainty: uncertainty)
+            }
+            return PersonMemoryReviewOutput.Candidate(topic: topic, lineIDs: lines, interpretation: interpretation)
         }
         guard let output = PersonMemoryReviewOutput(validating: candidates, against: sources) else { throw Failure.invalidResult }
         return output
+    }
+
+    func memoryReply(id: UUID, sources: [PersonMemoryReviewInput.Source], modelID: String, replyLanguage: ReplyLanguage,
+                     allowDispatch: @escaping @Sendable () async -> Bool) async throws -> [MemoryReplyCandidate] {
+        let request = try memoryReplyRequest(id: id, sources: sources, modelID: modelID, replyLanguage: replyLanguage, at: Date())
+        let data = try await send(request, allowDispatch: allowDispatch)
+        return try Self.memoryReplyOutput(from: data, for: id, modelID: modelID)
+    }
+
+    static func memoryReplyOutput(from data: Data, for id: UUID, modelID: String) throws -> [MemoryReplyCandidate] {
+        let value = try memoryResponse(from: data, for: id, modelID: modelID, field: "candidates", limit: memoryReplyResponseLimit)
+        guard let candidates = value as? [[String: String]], (2...5).contains(candidates.count) else { throw Failure.invalidResult }
+        let replies = try candidates.map { candidate in
+            guard Set(candidate.keys) == ["strategy", "text", "tradeoff", "possible_reaction"],
+                  let strategy = candidate["strategy"], isBoundedOutput(strategy, limit: 120),
+                  let text = candidate["text"], isBoundedOutput(text, limit: 1500, allowLineBreaks: true),
+                  let tradeoff = candidate["tradeoff"], isBoundedOutput(tradeoff, limit: 600),
+                  let reaction = candidate["possible_reaction"], isBoundedOutput(reaction, limit: 600) else {
+                throw Failure.invalidResult
+            }
+            return MemoryReplyCandidate(strategy: strategy, text: text, tradeoff: tradeoff, possibleReaction: reaction)
+        }
+        guard OfflineReply.isValidModelChoices(replies.map { .init(strategy: $0.strategy, text: $0.text, tradeoff: $0.tradeoff) },
+                                               allowedCount: 2...5) else { throw Failure.invalidResult }
+        return replies
+    }
+
+    private static func memoryResponse(from data: Data, for id: UUID, modelID: String?, field: String, limit: Int) throws -> Any {
+        var expected: Set<String> = ["request_id", "mode", field]
+        if modelID != nil { expected.insert("model_id") }
+        guard data.count <= limit, modelID.map(modelIDs.contains) ?? true,
+              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], Set(body.keys) == expected,
+              body["request_id"] as? String == id.uuidString.lowercased(), body["mode"] as? String == Mode.live.rawValue,
+              body["model_id"] as? String == modelID, let value = body[field] else { throw Failure.invalidResult }
+        return value
+    }
+
+    private static func isBoundedOutput(_ value: String, limit: Int, allowLineBreaks: Bool = false) -> Bool {
+        value.utf8.count <= limit && value.unicodeScalars.contains { !$0.properties.isWhitespace }
+            && value.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control || (allowLineBreaks && $0.value == 10) }
     }
     #endif
 
@@ -549,12 +667,12 @@ struct ManagedScreenshotSession: Sendable {
     }
 
     private func send(_ request: URLRequest, allowDispatch: @escaping @Sendable () async -> Bool) async throws -> Data {
-        guard await allowDispatch() else { throw Failure.invalidScope }
+        guard await allowDispatch(), Date() < expiresAt else { throw Failure.invalidScope }
         try Task.checkCancellation()
         let data: Data
         if let certificate {
             let seconds = switch request.url?.lastPathComponent {
-            case "image-workspace", "memory-review": 34
+            case "image-workspace", "memory-review", "memory-reply", "models": 34
             case "renew", "usage": 10
             default: 18
             }
@@ -562,7 +680,8 @@ struct ManagedScreenshotSession: Sendable {
                 group.addTask {
                     try await ManagedPinnedGateway.response(
                         to: request, leaf: certificate, authority: certificateAuthority ?? certificate,
-                        limit: Self.responseLimit, allowDispatch: { await allowDispatch() && Date() < expiresAt }
+                        limit: request.url?.lastPathComponent == "memory-reply" ? Self.memoryReplyResponseLimit : Self.responseLimit,
+                        allowDispatch: { await allowDispatch() && Date() < expiresAt }
                     )
                 }
                 group.addTask {
@@ -577,7 +696,8 @@ struct ManagedScreenshotSession: Sendable {
             data = try await load(request)
         }
         try Task.checkCancellation()
-        guard Date() < expiresAt, await allowDispatch() else { throw Failure.invalidScope }
+        guard Date() < expiresAt, await allowDispatch(), Date() < expiresAt else { throw Failure.invalidScope }
+        try Task.checkCancellation()
         return data
     }
 

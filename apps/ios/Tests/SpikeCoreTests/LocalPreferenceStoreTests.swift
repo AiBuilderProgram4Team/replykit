@@ -270,6 +270,103 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertTrue(try store.searchPersonMemory(browse, for: person, at: now).entries.isEmpty)
     }
 
+    func testPersonObservationCategoryCorrectionKeepsEvidenceAndAuthorization() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic Sam", ownerID: scope.ownerID),
+                                            organizesMemory: true, savesCopies: false, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        let id = UUID()
+        let excerpt = "Please text first. Meet by the east entrance."
+        let original = MemoryObservation(category: .plan, summary: "Text before arrival", quotation: "Please text first.")
+        let sibling = MemoryObservation(category: .plan, summary: "East entrance", quotation: "Meet by the east entrance.")
+        try store.saveOrganizedMemory(id, source: .imageText, text: excerpt, observations: [original, sibling],
+                                      for: person, consent: consent, at: now)
+
+        let plans = try XCTUnwrap(PersonMemoryQuery(keyword: "", category: .plan))
+        let shown = try XCTUnwrap(store.searchPersonMemory(plans, for: person, at: now).entries.first?.observations)
+        let approvedAt = now.addingTimeInterval(1)
+        try store.setPersonObservationConfirmation(true, reviewing: try XCTUnwrap(shown.first?.review),
+                                                   for: person, at: approvedAt)
+        let approved = try XCTUnwrap(store.searchPersonMemory(plans, for: person, at: approvedAt)
+            .entries.first?.observations.first?.review)
+        let priorSnapshot = try store.preparePersonMemoryReview(.category(.plan), for: person, at: approvedAt)
+        let editedAt = approvedAt.addingTimeInterval(1)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        try reopened.setPersonObservationCategory(.boundary, reviewing: approved, for: person, at: editedAt)
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: approved, for: person, at: editedAt))
+        XCTAssertThrowsError(try store.validatePersonMemoryReview(priorSnapshot, for: person, at: editedAt))
+        XCTAssertEqual(try store.searchPersonMemory(plans, for: person, at: editedAt).entries.first?.observations
+            .map(\.observation), [sibling])
+        XCTAssertEqual(try store.preparePersonMemoryReview(.category(.plan), for: person, at: editedAt).evidence, [])
+
+        let changed = MemoryObservation(category: .boundary, summary: original.summary, quotation: original.quotation)
+        let boundaries = try XCTUnwrap(PersonMemoryQuery(keyword: "text first", category: .boundary, confirmedOnly: true))
+        let result = try XCTUnwrap(store.searchPersonMemory(boundaries, for: person, at: editedAt).entries.first)
+        XCTAssertEqual(result.id, id)
+        XCTAssertEqual(result.source, .imageText)
+        XCTAssertEqual(result.recordedAt, now)
+        XCTAssertEqual(result.observations.map(\.observation), [changed])
+        let currentReview = try XCTUnwrap(result.observations.first?.review)
+        let reference = try reopened.confirmedPersonObservation(reviewing: currentReview, for: person, at: editedAt)
+        XCTAssertEqual(reference.observation, changed)
+        XCTAssertEqual(reference.confirmedAt, approvedAt)
+        XCTAssertEqual(reference.expiresAt, consent.expiresAt)
+        XCTAssertEqual(try reopened.preparePersonMemoryReview(.category(.boundary), for: person, at: editedAt).evidence
+            .map(\.text), [original.quotation])
+
+        try reopened.saveOrganizedMemory(id, source: .imageText, text: excerpt, observations: [original, sibling],
+                                        for: person, consent: consent, at: editedAt)
+        XCTAssertThrowsError(try reopened.saveOrganizedMemory(id, source: .imageText, text: excerpt,
+                                                             observations: [changed, sibling], for: person, consent: consent,
+                                                             at: editedAt))
+        let export = try store.withPersonMemoryExport(for: person, consent: consent, clock: { editedAt }) { $0 }
+        let document = try XCTUnwrap(JSONSerialization.jsonObject(with: export) as? [String: Any])
+        XCTAssertEqual(document["format"] as? String, "replykit-person-memory/v1")
+        let exported = try XCTUnwrap((document["records"] as? [[String: Any]])?.first?["observations"]
+            as? [[String: Any]])
+        XCTAssertEqual(exported.compactMap { $0["category"] as? String }, ["boundary", "plan"])
+        XCTAssertEqual(exported.compactMap { $0["quotation"] as? String }, [original.quotation, sibling.quotation])
+        XCTAssertEqual(exported.first?["confirmedAt"] as? Double, approvedAt.timeIntervalSince1970)
+        XCTAssertNil(exported.last?["confirmedAt"])
+
+        try reopened.setPersonObservationCategory(.boundary, reviewing: currentReview, for: person, at: editedAt)
+        XCTAssertEqual(try store.confirmedPersonObservation(reviewing: currentReview, for: person, at: editedAt).observation,
+                       changed)
+        try reopened.setPersonObservationCategory(.plan, reviewing: currentReview, for: person, at: editedAt)
+        XCTAssertEqual(try store.personMemory(for: person, at: editedAt).first?.observations, [original, sibling])
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: approved, for: person, at: editedAt))
+    }
+
+    func testPersonObservationCategoryCorrectionRejectsStaleAndCrossPersonChanges() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic Sam", ownerID: scope.ownerID),
+                                            organizesMemory: true, savesCopies: false, at: now)
+        let other = try store.updatePerson(store.createPerson(person.name, ownerID: scope.ownerID),
+                                           organizesMemory: true, savesCopies: false, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        let original = MemoryObservation(category: .other, summary: "Text first", quotation: "Text first")
+        try store.saveOrganizedMemory(UUID(), source: .text, text: "Text first", observations: [original],
+                                      for: person, consent: consent, at: now)
+        let all = try XCTUnwrap(PersonMemoryQuery(keyword: "", category: nil))
+        let confirmed = try XCTUnwrap(PersonMemoryQuery(keyword: "", category: nil, confirmedOnly: true))
+        let review = try XCTUnwrap(store.searchPersonMemory(all, for: person, at: now)
+            .entries.first?.observations.first?.review)
+
+        XCTAssertThrowsError(try store.setPersonObservationCategory(.plan, reviewing: review, for: other, at: now))
+        XCTAssertThrowsError(try store.setPersonObservationCategory(.copiedReply, reviewing: review, for: person, at: now))
+        XCTAssertThrowsError(try store.setPersonObservationCategory(.plan, reviewing: review, for: person, at: consent.expiresAt))
+        try store.setPersonObservationCategory(.preference, reviewing: review, for: person, at: now)
+        XCTAssertThrowsError(try store.setPersonObservationCategory(.plan, reviewing: review, for: person, at: now))
+        XCTAssertTrue(try store.searchPersonMemory(confirmed, for: person, at: now).entries.isEmpty)
+        XCTAssertEqual(try store.personMemory(for: person, at: now).first?.observations.first?.category, .preference)
+        XCTAssertTrue(try store.personMemory(for: other, at: now).isEmpty)
+        let changed = try XCTUnwrap(store.searchPersonMemory(all, for: person, at: now)
+            .entries.first?.observations.first?.review)
+        try store.revoke(consent)
+        XCTAssertThrowsError(try store.setPersonObservationCategory(.plan, reviewing: changed, for: person, at: now))
+        XCTAssertTrue(try store.personMemory(for: person, at: now).isEmpty)
+    }
+
     func testReplyReferenceRevalidatesTheSelectedConfirmedObservation() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let person = try store.updatePerson(store.createPerson("Synthetic Sam", ownerID: scope.ownerID),

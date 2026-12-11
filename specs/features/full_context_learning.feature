@@ -169,6 +169,15 @@ Feature: Verified context, learning, decision routing, and skills
     And a stale selection cannot confirm a replacement record or another person's observation
 
   @FR-FULL-015
+  Scenario: Correcting a category retains the observation and its original evidence
+    Given an authorized person has an organized observation with its exact quotation
+    When the user changes the category of that observation
+    Then the original quotation, source, save time and confirmation remain intact
+    And search, category review and export use the corrected category
+    And changing back to the original category removes the correction
+    And stale selections, copied drafts, raw excerpts and other people's observations cannot be reclassified
+
+  @FR-FULL-015
   Scenario: A reply can reference an explicitly selected local observation
     Given a confirmed conversation excerpt and two separately scoped people
     When the user selects one person's confirmed observation in the reply workbench
@@ -264,6 +273,17 @@ Feature: Verified context, learning, decision routing, and skills
     And a response may cite only eligible lines in that request
     And the result is temporary and opens the corresponding local original
     And opening a local review, changing or revoking evidence, or using an enrollment without this capability never dispatches the preview
+
+  @FR-FULL-015
+  Scenario: The OpenRouter model chosen in Settings governs People analysis and replies
+    Given the private managed enrollment permits review and explicitly permits saved-record replies
+    And the OpenRouter catalog has two eligible pinned Azure model routes
+    When the user chooses the second model in Settings and confirms one disclosed scope
+    Then the selected route receives exactly the approved saved lines with no fallback
+    And analysis shows each interpretation and uncertainty separately from its saved evidence
+    And a reply uses only one selected record and offers manually copyable alternatives
+    And replacing the selection or revoking it cannot publish or copy an old result
+    And cancellation, unavailable models and review-only enrollments cannot dispatch a saved-record reply
 
   @FR-FULL-016
   Scenario: One observation cannot classify a new contact

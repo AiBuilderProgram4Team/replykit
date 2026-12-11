@@ -40,13 +40,21 @@ struct PersonMemory: Identifiable, Equatable {
         let source: Source
         let observations: [MemoryObservation]
         var confirmations: [Int: Date]? = nil
+        var categoryOverrides: [Int: MemoryObservation.Category]? = nil
     }
 
     let id: UUID
     let recordedAt: Date
     fileprivate let content: Content
     var source: Source { content.source }
-    var observations: [MemoryObservation] { content.observations }
+
+    var observations: [MemoryObservation] {
+        guard let overrides = content.categoryOverrides else { return content.observations }
+        return content.observations.enumerated().map { position, observation in
+            guard let category = overrides[position] else { return observation }
+            return .init(category: category, summary: observation.summary, quotation: observation.quotation)
+        }
+    }
 }
 
 struct PersonMemoryQuery: Equatable {
@@ -702,11 +710,32 @@ final class LocalPreferenceStore {
                 guard confirmations.removeValue(forKey: review.position) != nil else { return }
             }
             content.confirmations = confirmations.isEmpty ? nil : confirmations
-            let payload = try seal(JSONEncoder().encode(content),
-                                   using: recordBinding(record, for: review.consent, domain: "person-memory-v1"))
-            try database.execute("UPDATE person_memory SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
-                                 [.blob(payload)] + person.scope.bindings + [.uuid(record.id)])
+            try updatePersonMemory(content, record: record, consent: review.consent)
         }
+    }
+
+    func setPersonObservationCategory(_ category: MemoryObservation.Category, reviewing review: PersonMemoryObservationReview,
+                                      for person: LocalPerson, at now: Date) throws {
+        guard category != .copiedReply else { throw StoreError.invalidInput }
+        try database.transaction {
+            let (record, memory) = try reviewedPersonMemory(review, for: person, at: now)
+            var content = memory.content
+            let position = review.position
+            guard content.confirmations?[position].map({ $0 <= now }) ?? true else { throw StoreError.stalePersonMemory }
+            var overrides = content.categoryOverrides ?? [:]
+            let original = content.observations[position].category
+            guard category != (overrides[position] ?? original) else { return }
+            overrides[position] = category == original ? nil : category
+            content.categoryOverrides = overrides.isEmpty ? nil : overrides
+            try updatePersonMemory(content, record: record, consent: review.consent)
+        }
+    }
+
+    private func updatePersonMemory(_ content: PersonMemory.Content, record: PreferenceRecord, consent: PreferenceConsent) throws {
+        let payload = try seal(JSONEncoder().encode(content),
+                               using: recordBinding(record, for: consent, domain: "person-memory-v1"))
+        try database.execute("UPDATE person_memory SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
+                             [.blob(payload)] + consent.scope.bindings + [.uuid(record.id)])
     }
 
     func confirmedPersonObservation(reviewing review: PersonMemoryObservationReview, for person: LocalPerson,
@@ -733,7 +762,7 @@ final class LocalPreferenceStore {
               record.createdAt <= now, now < record.expiresAt,
               SHA256.hash(data: record.payload) == review.recordRevision else { throw StoreError.stalePersonMemory }
         let memory = try openPersonMemory(record, consent: review.consent)
-        guard memory.source.needsObservationReview, memory.observations.indices.contains(review.position) else {
+        guard memory.source.needsObservationReview, memory.content.observations.indices.contains(review.position) else {
             throw StoreError.stalePersonMemory
         }
         return (record, memory)
@@ -756,7 +785,9 @@ final class LocalPreferenceStore {
         let bindings = person.scope.bindings + [.uuid(id)]
         if let existing = try personMemoryRecord(id, in: person.scope) {
             let saved = try openPersonMemory(existing, consent: consent)
-            guard saved.source == content.source, saved.observations == content.observations else { throw StoreError.invalidInput }
+            guard saved.source == content.source, saved.content.observations == content.observations else {
+                throw StoreError.invalidInput
+            }
             return
         }
         let record = PreferenceRecord(id: id, createdAt: recordedAt, expiresAt: consent.expiresAt, payload: Data())
@@ -779,6 +810,12 @@ final class LocalPreferenceStore {
         if let confirmations = content.confirmations {
             guard content.source.needsObservationReview, confirmations.allSatisfy({ position, date in
                 content.observations.indices.contains(position) && record.createdAt <= date && date < record.expiresAt
+            }) else { throw StoreError.unreadable }
+        }
+        if let overrides = content.categoryOverrides {
+            guard content.source.needsObservationReview, overrides.allSatisfy({ position, category in
+                content.observations.indices.contains(position) && category != .copiedReply
+                    && category != content.observations[position].category
             }) else { throw StoreError.unreadable }
         }
         return PersonMemory(id: record.id, recordedAt: record.createdAt, content: content)

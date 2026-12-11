@@ -10,6 +10,7 @@ import ssl
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from hmac import compare_digest, digest
 from pathlib import Path
 from time import monotonic as _monotonic
@@ -46,11 +47,15 @@ from services.runtime.managed_screenshot_openrouter import (
     ManagedGeneration,
     ReplyLanguage,
     Transport,
+    complete_memory_reply,
     complete_memory_review,
     create_live_generator,
+    list_memory_models,
+    memory_model_id,
     prepare_confirmed_excerpt,
     prepare_follow_up,
     prepare_image_workspace,
+    prepare_memory_reply,
     prepare_memory_review,
 )
 from services.runtime.model_demo import load_demo_exchange
@@ -69,7 +74,7 @@ _CONFIRMED_REQUEST_WIRE_BYTES = 6 * MAX_CONFIRMED_EXCERPT_BYTES + 128
 _FOLLOW_UP_REQUEST_WIRE_BYTES = _CONFIRMED_REQUEST_WIRE_BYTES + 6 * (
     MAX_FOLLOW_UP_QUESTION_BYTES + MAX_PRIOR_QUESTION_BYTES + MAX_PRIOR_ANSWER_BYTES
 ) + 192
-_MEMORY_REVIEW_REQUEST_WIRE_BYTES = 6 * MAX_MEMORY_REVIEW_BYTES + 128
+_MEMORY_REVIEW_REQUEST_WIRE_BYTES = 6 * MAX_MEMORY_REVIEW_BYTES + 256
 _LAN_SUBNETS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _FIXTURE_SECTIONS = {
     "understanding": {
@@ -124,14 +129,16 @@ def _follow_up_key(text: str) -> str:
     return value
 
 
-async def _read_demo_settings(request: Request, *, fields: set[str], limit: int = 64) -> dict | JSONResponse:
+async def _read_demo_settings(
+    request: Request, *, fields: set[str], optional_fields: tuple[str, ...] = (), limit: int = 64,
+) -> dict | JSONResponse:
     try:
         async with asyncio.timeout(3):
             raw = await _read_json_wire(request, limit)
         if isinstance(raw, Failure):
             return _error(_HTTP_FAILURES[raw], raw.value)
         body = _decode(raw)
-        if not isinstance(body, dict) or body.keys() != fields:
+        if not isinstance(body, dict) or not fields <= body.keys() <= fields.union(optional_fields):
             return _error(400, "invalid_request")
         return body
     except (RecursionError, ValueError):
@@ -150,6 +157,7 @@ def create_managed_screenshot_app(
     allow_confirmed_excerpts: bool = False,
     allow_confirmed_images: bool = False,
     allow_memory_review: bool = False,
+    allow_memory_reply: bool = False,
     live_dispatches: int = 1,
     demo_unlimited: bool = False,
     renewal_token: str | None = None,
@@ -171,6 +179,8 @@ def create_managed_screenshot_app(
         raise ValueError("confirmed input requires one explicitly enabled live scope")
     if type(allow_memory_review) is not bool or (allow_memory_review and not confirmed_pilot):
         raise ValueError("saved interaction review requires a private confirmed input scope")
+    if type(allow_memory_reply) is not bool or (allow_memory_reply and not allow_memory_review):
+        raise ValueError("saved interaction replies require a private saved interaction scope")
     if type(demo_unlimited) is not bool or (demo_unlimited and (not confirmed_pilot or live_dispatches != 1)):
         raise ValueError("unlimited demo requires a private live scope without a custom dispatch cap")
     if renewal_token is not None and (
@@ -432,31 +442,65 @@ def create_managed_screenshot_app(
     async def follow_up(request: Request) -> JSONResponse:
         return await managed(request, workspace=False, follow_up=True)
 
-    @app.post("/v1/managed/memory-review")
-    async def memory_review(request: Request) -> JSONResponse:
+    def memory_access_error(request: Request, enabled: bool) -> JSONResponse | None:
         if not _authorized(request, token):
             return _error(401, "unauthorized")
         if not session_active():
             return _error(403, "expired")
-        if not allow_memory_review or openrouter_key is None or request.scope["scheme"] != "https":
+        if not enabled or openrouter_key is None or request.scope["scheme"] != "https":
             return _error(403, "policy_blocked")
         if request.url.query:
             return _error(400, "invalid_request")
         if capacity.locked():
             return _error(429, "busy")
+        return None
+
+    @app.get("/v1/managed/models")
+    async def models(request: Request) -> JSONResponse:
+        if error := memory_access_error(request, allow_memory_review):
+            return error
+        if not settings_usage.admit_attempt(monotonic()):
+            return _error(429, "rate_limited")
+        try:
+            async with capacity, asyncio.timeout(budget.timeout_seconds):
+                choices = await list_memory_models(openrouter_key, transport=transport)
+                if not session_active():
+                    return _error(403, "expired")
+                return JSONResponse({"models": choices}, headers={"Cache-Control": "no-store"})
+        except TimeoutError:
+            return _error(429, "timeout")
+        except Exception:
+            return _error(503, "provider_unavailable") if session_active() else _error(403, "expired")
+
+    async def saved_interaction(request: Request, *, draft_reply: bool) -> JSONResponse:
+        if error := memory_access_error(request, allow_memory_reply if draft_reply else allow_memory_review):
+            return error
         if not usage.admit_attempt(monotonic()):
             return _error(429, "rate_limited")
 
         try:
             async with capacity, asyncio.timeout(budget.timeout_seconds):
-                body = await _read_demo_settings(request, fields={"request_id", "lines"}, limit=_MEMORY_REVIEW_REQUEST_WIRE_BYTES)
+                fields = {"request_id", "lines"}
+                if draft_reply:
+                    fields.update(("model_id", "reply_language"))
+                body = await _read_demo_settings(
+                    request, fields=fields, optional_fields=() if draft_reply else ("model_id",),
+                    limit=_MEMORY_REVIEW_REQUEST_WIRE_BYTES,
+                )
                 if isinstance(body, JSONResponse):
                     return body
                 try:
                     identifier = _request_uuid(body["request_id"])
                     if str(identifier) != body["request_id"]:
                         raise ValueError
-                    review = prepare_memory_review(body["lines"])
+                    model = memory_model_id(body["model_id"]) if "model_id" in body else None
+                    if draft_reply:
+                        reply_language = ReplyLanguage(body["reply_language"])
+                        reply_request = prepare_memory_reply(body["lines"], model, reply_language)
+                        generate_saved = partial(complete_memory_reply, openrouter_key, reply_request)
+                    else:
+                        review = prepare_memory_review(body["lines"], model)
+                        generate_saved = partial(complete_memory_review, openrouter_key, review)
                 except ValueError:
                     return _error(400, "invalid_request")
                 if not session_active():
@@ -466,22 +510,31 @@ def create_managed_screenshot_app(
                 failure = await reserve(identifier, True)
                 if failure is not None:
                     return _error(_HTTP_FAILURES[failure], failure.value)
-                findings = await _run_until_disconnect(request, complete_memory_review(
-                    openrouter_key, review, transport=transport,
+                result = await _run_until_disconnect(request, generate_saved(
+                    transport=transport,
                     may_dispatch=session_active, report_usage=report_usage,
                 ))
-                if findings is None:
+                if result is None:
                     return _error(400, "disconnected")
                 if not session_active():
                     return _error(403, "expired")
-                return JSONResponse(
-                    {"request_id": str(identifier), "mode": "live", "findings": findings},
-                    headers={"Cache-Control": "no-store"},
-                )
+                response = {"request_id": str(identifier), "mode": "live",
+                            ("candidates" if draft_reply else "findings"): result}
+                if model is not None:
+                    response["model_id"] = model
+                return JSONResponse(response, headers={"Cache-Control": "no-store"})
         except TimeoutError:
             return _error(429, "timeout")
         except Exception:
             return _error(503, "provider_unavailable") if session_active() else _error(403, "expired")
+
+    @app.post("/v1/managed/memory-review")
+    async def memory_review(request: Request) -> JSONResponse:
+        return await saved_interaction(request, draft_reply=False)
+
+    @app.post("/v1/managed/memory-reply")
+    async def memory_reply(request: Request) -> JSONResponse:
+        return await saved_interaction(request, draft_reply=True)
 
     @app.api_route("/v1/managed/usage", methods=["GET", "POST"])
     async def demo_usage(request: Request) -> JSONResponse:
@@ -610,6 +663,7 @@ def _write_session(
     renewal_token: str | None = None, renewal_expiry: datetime | None = None,
     renewal_without_expiry: bool = False,
     memory_review: bool = False,
+    memory_reply: bool = False,
 ) -> None:
     payload = {
         "origin": origin, "token": token, "mode": mode, "certificate": certificate, "certificateAuthority": authority,
@@ -618,6 +672,8 @@ def _write_session(
     }
     if memory_review:
         payload["memoryReview"] = True
+    if memory_reply:
+        payload["memoryReply"] = True
     if renewal_token is not None and renewal_without_expiry:
         payload["renewalToken"] = renewal_token
         payload["renewalWithoutExpiry"] = True
@@ -641,6 +697,8 @@ def main() -> None:
                         help="enable confirmed JPEG images for this private live HTTPS session")
     parser.add_argument("--allow-memory-review", action="store_true",
                         help="enable explicitly approved saved interaction review for this private live HTTPS session")
+    parser.add_argument("--allow-memory-reply", action="store_true",
+                        help="enable explicitly approved drafts from saved interactions for this private live HTTPS session")
     dispatch = parser.add_mutually_exclusive_group()
     dispatch.add_argument("--live-dispatches", type=int, default=1)
     dispatch.add_argument("--demo-unlimited", action="store_true",
@@ -670,6 +728,8 @@ def main() -> None:
         parser.error("choose one confirmed input scope")
     if args.allow_memory_review and not (args.allow_confirmed_excerpts or args.allow_confirmed_images):
         parser.error("--allow-memory-review requires a confirmed live input scope")
+    if args.allow_memory_reply and not args.allow_memory_review:
+        parser.error("--allow-memory-reply requires --allow-memory-review")
     if args.demo_unlimited and not (args.allow_confirmed_excerpts or args.allow_confirmed_images):
         parser.error("--demo-unlimited requires a confirmed live input scope")
     if args.demo_phone_renewal and (not args.demo_unlimited or args.session_file is None):
@@ -701,6 +761,7 @@ def main() -> None:
             allow_confirmed_excerpts=args.allow_confirmed_excerpts,
             allow_confirmed_images=args.allow_confirmed_images,
             allow_memory_review=args.allow_memory_review,
+            allow_memory_reply=args.allow_memory_reply,
         )
         if args.session_file is not None:
             scheme = "https" if tls else "http"
@@ -711,6 +772,7 @@ def main() -> None:
                 renewal_token=renewal_token, renewal_expiry=app.state.enrollment_expiry,
                 renewal_without_expiry=args.demo_no_enrollment_expiry,
                 memory_review=args.allow_memory_review,
+                memory_reply=args.allow_memory_reply,
             )
     except (OSError, ValueError):
         raise SystemExit("check the token, port, TLS files, live provider and unused session path") from None

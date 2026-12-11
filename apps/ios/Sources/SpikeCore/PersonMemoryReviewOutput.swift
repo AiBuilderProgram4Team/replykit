@@ -72,20 +72,37 @@ struct PersonMemoryReviewOutput: Sendable {
         case timing, preference, boundary
     }
 
+    struct Interpretation: Sendable {
+        let reading: String
+        let uncertainty: String
+    }
+
     struct Candidate {
         let topic: Topic
         let lineIDs: [Int]
+        let interpretation: Interpretation?
+
+        init(topic: Topic, lineIDs: [Int], interpretation: Interpretation? = nil) {
+            self.topic = topic
+            self.lineIDs = lineIDs
+            self.interpretation = interpretation
+        }
     }
 
     struct Finding: Sendable {
         let topic: Topic
         let statement: String
         let evidenceNumbers: [Int]
+        private let interpretation: Interpretation?
 
-        fileprivate init(topic: Topic, statement: String, evidenceNumbers: [Int]) {
+        var reading: String? { interpretation?.reading }
+        var uncertainty: String? { interpretation?.uncertainty }
+
+        fileprivate init(topic: Topic, statement: String, evidenceNumbers: [Int], interpretation: Interpretation?) {
             self.topic = topic
             self.statement = statement
             self.evidenceNumbers = evidenceNumbers
+            self.interpretation = interpretation
         }
     }
 
@@ -109,7 +126,8 @@ struct PersonMemoryReviewOutput: Sendable {
             }) else { return nil }
             var seen: Set<Int> = []
             findings.append(.init(topic: candidate.topic, statement: quotations.joined(separator: "\n"),
-                                  evidenceNumbers: citedLines.map(\.sourceNumber).filter { seen.insert($0).inserted }))
+                                  evidenceNumbers: citedLines.map(\.sourceNumber).filter { seen.insert($0).inserted },
+                                  interpretation: candidate.interpretation))
         }
         self.findings = findings
     }
