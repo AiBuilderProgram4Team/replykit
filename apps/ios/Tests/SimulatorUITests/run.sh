@@ -3,13 +3,20 @@ set -euo pipefail
 
 ios_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 run_dir=$(mktemp -d -t communication-spike-simulator)
+result="$run_dir/OfflineFlow.xcresult"
 simulator=
 cleanup() {
+    local status=$?
     if [[ -n "$simulator" ]]; then
         xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
         xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
     fi
-    rm -r -- "$run_dir"
+    if [[ "$status" -ne 0 && -d "$result" ]]; then
+        rm -rf -- "$run_dir/Build" "$run_dir/SyntheticHost.app"
+        printf 'Simulator result bundle retained: %s\n' "$result" >&2
+    else
+        rm -r -- "$run_dir"
+    fi
 }
 trap cleanup EXIT
 
@@ -28,7 +35,6 @@ xcrun --sdk iphonesimulator swiftc -parse-as-library -target "$(uname -m)-apple-
 codesign --sign - "$host_app"
 xcrun simctl install "$simulator" "$host_app"
 
-result="$run_dir/OfflineFlow.xcresult"
 test_status=0
 xcodebuild -quiet -project "$ios_dir/CommunicationSpike.xcodeproj" -scheme CommunicationSpikeSimulator \
     -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO \

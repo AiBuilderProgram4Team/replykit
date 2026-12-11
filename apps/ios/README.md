@@ -47,7 +47,7 @@ Install the iOS 26.5 Simulator runtime in Xcode. Run the full verification from 
 ./dev verify ios-simulator
 ```
 
-The command runs the Swift tests, Simulator UI tests, and unsigned Release bundle check. Run `apps/ios/Tests/SimulatorUITests/run.sh` for UI tests alone. The UI runner builds the app and keyboard extension, installs the Synthetic Chat fixture, and removes its temporary simulator and result bundle after printing the results. The Debug **本機建議耗時** row shows local reply timing. Device performance requires physical measurement.
+The command runs the Swift tests, Simulator UI tests, and unsigned Release bundle check. Run `apps/ios/Tests/SimulatorUITests/run.sh` for UI tests alone. The runner installs the Synthetic Chat fixture and removes its temporary simulator and build artifacts. On failure it prints the path to the saved `.xcresult` when Xcode produced one. The Debug **本機建議耗時** row shows local reply timing. Device performance requires physical measurement.
 
 ## Cross-app simulator verification
 
