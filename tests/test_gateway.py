@@ -187,12 +187,13 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, result["status"], self.calls), (200, "ok", 1))
 
     async def test_slow_body_consumes_request_budget_and_releases_capacity(self):
+        validate_payload("request.schema.json", json.loads(self.raw))
         app = self.app(budget=Budget(timeout_seconds=0.08))
         stalled = asyncio.Event()
         status, result, received = await self.send(app, receive_body=stalled)
         self.assertEqual((status, result, received, self.calls), (429, {"error": "timeout"}, 0, 0))
         status, result, _ = await self.send(app)
-        self.assertEqual((status, result["status"], self.calls), (200, "ok", 1))
+        self.assertEqual((status, result.get("status"), self.calls), (200, "ok", 1), result)
 
     async def test_provider_unavailable_uses_sanitized_503(self):
         async def unavailable(_prompt):
