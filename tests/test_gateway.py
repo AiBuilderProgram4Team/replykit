@@ -11,11 +11,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-import test_runtime
 from services.runtime.gateway import create_app
 from services.runtime.harness import Authority, Budget, Provider
 from starter.contracts import validate_payload
 from starter.guards import ContextBinding
+from tests.test_runtime import installed_skill_fixture
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "contracts" / "execute.json"
@@ -108,7 +108,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"error": "unauthorized"})
 
     async def test_authenticated_route_uses_its_local_installed_skill_and_denies_after_uninstall(self):
-        selection, _ = test_runtime.installed_skill_fixture()
+        selection, _ = installed_skill_fixture()
         app = create_app(
             bearer_token=self.token, owner_id=self.authority.owner_id, authorized_scope=lambda: self.authority,
             provider=replace(self.provider, accepts_skill_guidance=True), clock=lambda: CLOCK,
