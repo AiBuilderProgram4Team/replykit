@@ -43,6 +43,17 @@ Check `review_coverage` before interpreting preferences. It counts planned and r
 
 Freeze the original rating files before exporting adjudication packets. Add `--adjudicate-from <rating-file>` for each original submission to the existing `benchmark_review export` command. The packet shows only conflicting pairs from that pass and hides the prior votes. Assign it to a reviewer who saw neither orientation of those pairs. If both orientations need adjudication, use distinct reviewers. Supply the downloaded JSON with `--adjudications <file>` on `benchmark_review import` or `benchmark_report`, alongside the exact original ratings. Any change to the original files requires a new adjudication packet. The report keeps original agreement and rubric scores. An adjudicator can resolve the preference or leave it unknown, and any new safety flags are retained either way.
 
+## Local Agent change diagnostic
+
+Run the frozen diagnostic against a Mac with Apple Foundation Models available. The command uses only the diagnostic fixtures and actions from the existing smoke and development splits. The U12 holdout is never sent to the model.
+
+```sh
+python -m evaluations.agent_improvement plan
+python -m evaluations.agent_improvement run
+```
+
+The baseline uses the iOS screenshot assistant instructions and the same structured reply shape. The diagnostic uses greedy decoding and fresh on-device sessions. It compares paired outputs against fixed behavioral checks and aggregates failure categories, including unsolicited drafts, unsupported claims, uncertainty and missing next steps. It can retry one focused change from the development findings. A development winner must also improve on the untouched diagnostic confirmation split without adding failures. A tie or regression retains the baseline. An `incomplete` confirmation also retains the baseline and records that some paired results are missing. The report contains case IDs and check results without prompts or model answers. Research findings do not confer product activation or satisfy release gates.
+
 ## OpenRouter baseline pilot
 
 `python -m evaluations.openrouter_pilot` prints the frozen three-case baseline plan without reading account credentials or sending a request. A live pilot requires approval for up to three calls under US$0.02, the effective retention confirmation, and `--approval-id <recorded-uuid> --confirm-budget-and-retention`. Its exclusive local marker prevents reuse. Requests stop if usage is unavailable or a reported charge exceeds its estimate. This pilot checks output shape and records per-case costs and local execution time for Reply, Understand and Review. It yields no human comparison or user-facing latency evidence.

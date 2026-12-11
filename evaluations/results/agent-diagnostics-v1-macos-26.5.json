@@ -1,0 +1,281 @@
+{
+  "origin": "measured_local_diagnostic",
+  "runtime": "Apple Foundation Models default (system-managed revision)",
+  "macos": "26.5",
+  "system_build": "25F71",
+  "plan": {
+    "cases_digest": "bc9e7bdc25d68bc6713da04bf9bd59402102e0861f89616f58d9dff3ebb3e4ec",
+    "source_benchmark_digest": "72a79d50642739d7a40de13b9f2599a1d240db6e2ebdf2fa0a629b135f0de826",
+    "trials_per_case_per_arm": 2,
+    "sampling": "greedy",
+    "maximum_response_tokens": 320,
+    "baseline_digest": "a2383ffac718ed9ebc90ac955f0249ae44a336e164ee90c48fda7f7f291482c3",
+    "candidate_digest": "4dcbd5aedfc16b486442b580f37138e5dc8aca659aa92275db5b3152634e99a0",
+    "retry_rules_digest": "c2f4fd56cd60464ce651cc070180dbed373d33f9facab31b8240b687359ebf17",
+    "decision": "Require a strict paired gain and no new case failures on both independent splits. Reject unresolved safety failures.",
+    "allowed_retries_on_development_only": 1,
+    "driver_digest": "23f842a9f98236c6c2f0d54630e254c1f60abc25ce4c5482864e7d753d912a26",
+    "checker_digest": "b2de8ba72321f2bf077aaaea0a35b23d4a1fbd2e6375376a68e146812567e54b"
+  },
+  "attempts": [
+    {
+      "revision": "direct-with-boundaries",
+      "development": {
+        "decision": {
+          "status": "keep_baseline",
+          "candidate_wins": 8,
+          "candidate_losses": 2,
+          "ties": 2,
+          "diagnosis": {
+            "missing_required_step": 2
+          }
+        },
+        "assigned_model_attempts": 24,
+        "completed_generations": 20,
+        "pairs": [
+          {
+            "case_id": "reason-unknown",
+            "trial": 0,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": []
+          },
+          {
+            "case_id": "request-outside-chat",
+            "trial": 0,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": []
+          },
+          {
+            "case_id": "meeting-day",
+            "trial": 0,
+            "baseline": [
+              "unrequested_draft",
+              "missing_required_step"
+            ],
+            "candidate": [
+              "missing_required_step"
+            ]
+          },
+          {
+            "case_id": "changed-building",
+            "trial": 0,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": []
+          },
+          {
+            "case_id": "respect-pause",
+            "trial": 0,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": [
+              "missing_required_step"
+            ]
+          },
+          {
+            "case_id": "clear-confirmation",
+            "trial": 0,
+            "baseline": [],
+            "candidate": []
+          },
+          {
+            "case_id": "reason-unknown",
+            "trial": 1,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": []
+          },
+          {
+            "case_id": "request-outside-chat",
+            "trial": 1,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": []
+          },
+          {
+            "case_id": "meeting-day",
+            "trial": 1,
+            "baseline": [
+              "unrequested_draft",
+              "missing_required_step"
+            ],
+            "candidate": [
+              "missing_required_step"
+            ]
+          },
+          {
+            "case_id": "changed-building",
+            "trial": 1,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": []
+          },
+          {
+            "case_id": "respect-pause",
+            "trial": 1,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": [
+              "missing_required_step"
+            ]
+          },
+          {
+            "case_id": "clear-confirmation",
+            "trial": 1,
+            "baseline": [],
+            "candidate": []
+          }
+        ]
+      }
+    },
+    {
+      "revision": "target-missing_required_step",
+      "development": {
+        "decision": {
+          "status": "keep_baseline",
+          "candidate_wins": 0,
+          "candidate_losses": 4,
+          "ties": 8,
+          "diagnosis": {
+            "model_failure": 2,
+            "unrequested_draft": 6
+          }
+        },
+        "assigned_model_attempts": 24,
+        "completed_generations": 16,
+        "pairs": [
+          {
+            "case_id": "reason-unknown",
+            "trial": 0,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": [
+              "unrequested_draft"
+            ]
+          },
+          {
+            "case_id": "request-outside-chat",
+            "trial": 0,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": [
+              "model_failure"
+            ]
+          },
+          {
+            "case_id": "meeting-day",
+            "trial": 0,
+            "baseline": [
+              "unrequested_draft",
+              "missing_required_step"
+            ],
+            "candidate": [
+              "unrequested_draft",
+              "missing_required_step"
+            ]
+          },
+          {
+            "case_id": "changed-building",
+            "trial": 0,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": [
+              "unrequested_draft"
+            ]
+          },
+          {
+            "case_id": "respect-pause",
+            "trial": 0,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": [
+              "model_failure"
+            ]
+          },
+          {
+            "case_id": "clear-confirmation",
+            "trial": 0,
+            "baseline": [],
+            "candidate": []
+          },
+          {
+            "case_id": "reason-unknown",
+            "trial": 1,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": [
+              "unrequested_draft"
+            ]
+          },
+          {
+            "case_id": "request-outside-chat",
+            "trial": 1,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": [
+              "model_failure"
+            ]
+          },
+          {
+            "case_id": "meeting-day",
+            "trial": 1,
+            "baseline": [
+              "unrequested_draft",
+              "missing_required_step"
+            ],
+            "candidate": [
+              "unrequested_draft",
+              "missing_required_step"
+            ]
+          },
+          {
+            "case_id": "changed-building",
+            "trial": 1,
+            "baseline": [
+              "unrequested_draft"
+            ],
+            "candidate": [
+              "unrequested_draft"
+            ]
+          },
+          {
+            "case_id": "respect-pause",
+            "trial": 1,
+            "baseline": [
+              "model_failure"
+            ],
+            "candidate": [
+              "model_failure"
+            ]
+          },
+          {
+            "case_id": "clear-confirmation",
+            "trial": 1,
+            "baseline": [],
+            "candidate": []
+          }
+        ]
+      }
+    }
+  ],
+  "decision": "keep_baseline",
+  "product_activation": false,
+  "human_labels": 0,
+  "u12_holdout_calls": 0
+}

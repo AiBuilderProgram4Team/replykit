@@ -40,7 +40,7 @@
   "U35": {"state": "NOT_STARTED"},
   "U36": {"state": "NOT_STARTED"},
   "U37": {"state": "IN_PROGRESS", "reason": "The Python lockfile SBOM is verified. Installed artefacts, native dependency coverage and the U32 service security gates remain open."},
-  "U38": {"state": "NOT_STARTED"},
+  "U38": {"state": "IN_PROGRESS", "reason": "A measured local Agent diagnostic compared two candidates with the baseline and retained the baseline after a targeted retry. The complete benchmark is pending.", "external_blockers": ["Full quality evaluation requires the approved frozen study, authorized provider routes and independent blinded human ratings."]},
   "U39": {"state": "NOT_STARTED"},
   "U40": {"state": "NOT_STARTED"},
   "U41": {"state": "NOT_STARTED"},

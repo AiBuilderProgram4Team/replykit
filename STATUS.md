@@ -44,6 +44,8 @@ Owner decisions still include the licensed distribution scope, pricing, public p
 
 Phase 9 has three local [Communication Intelligence operations](evidence/U44.md), [scoped and revocable grants](evidence/U46.md), an opt-in [POSIX MCP fixture](evidence/U45.md), authenticated synthetic loopback with [Python and TypeScript clients](evidence/U48.md), and a separate [comparison rehearsal](evidence/U49.md). Run `./dev verify external-agents` to replay the local gates. The [Muse evidence](evidence/U47.md) records the official connector path, Taiwan iOS listing and the unverified account and retention gates. No connector is published. No measured external-agent comparison has run.
 
+U38's local Apple model diagnostic compared two Agent candidates with the same baseline and retained the baseline. It recorded 48 attempts across the initial comparison and one diagnosed retry. The production Agent and frozen U12 holdout remain unchanged. [Measured diagnostic](evidence/U38.md)
+
 ## Resume development
 
 Run `./dev next --all`. I03 needs a signed keyboard replay and its cloud release review. U14 can extend local source/layout coverage and U15 still needs broader memory types, agent retrieval and consolidation. U18 can extend contract and calibration coverage. U23 can extend the local installed-package lifecycle while remote acquisition awaits a licensed source. U44 and U46 have scoped local entry points with consumer contracts, durable permissions and external authentication still open. Native Live still awaits U14 and U25. Hosted and self-hosted runtime integration still awaits U18 and U19. Run `./dev verify gateway` or `./dev verify self-host` to reproduce the current service checkpoints.

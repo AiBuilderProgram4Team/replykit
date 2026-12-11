@@ -31,6 +31,14 @@ Feature: Full-product assurance and release
     Then the report accounts for order reversals, ties, conflicts, and missing ratings
     And a model judge alone cannot satisfy the benchmark approval gate
 
+  @FR-FULL-038
+  Scenario: An observed regression selects a development retry without changing production
+    Given a frozen paired comparison of a local model and an experimental instruction
+    When the candidate adds failures on development cases
+    Then the dominant failing check can select a bounded retry on the same development cases
+    And an unproven candidate leaves the baseline in use and the confirmation split unopened
+    And a winning diagnostic comparison still requires the product's release approval
+
   @FR-FULL-039
   Scenario: An optimization is compared against a like-for-like baseline
     Given a pinned workload and a baseline on the same device and route
