@@ -57,13 +57,22 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(understanding.label.contains("意圖"))
         XCTAssertTrue(understanding.label.contains("不確定"))
 
-        host.buttons["screenshotModeReview"].tap()
+        let reviewMode = host.buttons["screenshotModeReview"]
+        reviewMode.tap()
         let draft = host.textViews["screenshotDraft"]
         XCTAssertTrue(draft.waitForExistence(timeout: 5))
         draft.tap()
+        let keyboard = host.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         draft.typeText("Reply right now.")
+        XCTAssertEqual(draft.value as? String, "Reply right now.")
+        scrollTo(reviewMode, in: host, upwards: false)
+        reviewMode.tap()
+        XCTAssertTrue(keyboard.wait(for: \.exists, toEqual: false, timeout: 5))
+        XCTAssertEqual(draft.value as? String, "Reply right now.")
         let review = host.buttons["screenshotReviewDraft"]
         scrollTo(review, in: host, upwards: true)
+        XCTAssertTrue(review.isEnabled)
         review.tap()
         let tone = host.descendants(matching: .any)["screenshotToneResult"]
         XCTAssertTrue(tone.waitForExistence(timeout: 5))
@@ -123,14 +132,17 @@ final class OfflineFlowUITests: XCTestCase {
         host.buttons["screenshotCloudCancelRequest"].tap()
 
         cloudSettings.tap()
+        let closeCloudSettings = host.buttons["screenshotCloudCloseSettings"]
+        XCTAssertTrue(closeCloudSettings.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let removeCloud = host.buttons["screenshotCloudRemoveKey"]
         scrollTo(removeCloud, in: host, upwards: true)
-        removeCloud.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
+        removeCloud.tap()
         let confirmRemoval = host.buttons["screenshotCloudConfirmRemoveKey"]
         XCTAssertTrue(confirmRemoval.waitForExistence(timeout: 5))
-        confirmRemoval.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
+        scrollTo(confirmRemoval, in: host, upwards: true)
+        confirmRemoval.tap()
         XCTAssertTrue(host.staticTexts["screenshotCloudCredentialStatus"].label.contains("尚未設定"))
-        host.buttons["screenshotCloudCloseSettings"].tap()
+        closeCloudSettings.tap()
         host.buttons["screenshotModeReply"].tap()
         XCTAssertTrue(cloudSetup.waitForExistence(timeout: 5))
 

@@ -24,3 +24,9 @@
 
 - U12 remains blocked on effective provider retention, approved live A/B/C/D runs, human blind ratings, and validated sample size and regression thresholds. This run made zero billable calls.
 - U13 awaits U12. A single signed iPhone replay remains for the P1 workflow, keyboard lifecycle, on-device timing, and lock and unlock protection. Release policy and approval remain pending. Direct capture has separate hardware requirements. This run used no physical device.
+
+## December 11 iOS 26.5 regression
+
+The full `96a5a04` run finished with 34 UI passes and three failures. A retained iPhone 17 result bundle on `d7e8774` independently replayed all three. The local memory conflict and offline copy and revocation cases passed. The screenshot edit and copy case reproduced a tap in the keyboard area rather than on the settled review button. Explicitly dismissing the editor reached the tone result and exposed a second tap at the preceding settings geometry. The updated test confirms the entered draft and focus transition, waits for settings, then uses the settled native controls.
+
+The corrected screenshot case passed on the same Simulator with no skips and all existing tone, confirmation, removal and copy assertions. The case used a synthetic screenshot and a fixture credential. It made no provider call. This focused result does not replace the full integrated replay.
