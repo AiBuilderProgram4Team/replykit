@@ -234,6 +234,58 @@ final class CaptureSessionTests: XCTestCase {
         XCTAssertNil(session.selection(for: segment.id, draft: "", draftVersion: 0, at: start))
     }
 
+    func testSessionPreservesAndReanchorsCoverageWhenJoiningScreenshots() throws {
+        var session = try makeSession()
+        let first = try frame(["以前", "收到", "收到"], in: session)
+        let earliestGap = ContextCoverage.Gap.before(.unobserved)
+        let retainedGap = ContextCoverage.Gap.between(
+            after: first.messages[0].id, before: first.messages[1].id, reason: .uncertainAlignment
+        )
+        try session.append(first, coverage: try coverage(for: first, gaps: [
+            earliestGap, retainedGap, .after(.missingFrames),
+        ]), at: start)
+        let segmentID = try XCTUnwrap(session.view(at: start)?.segments[0].id)
+        let initial = try XCTUnwrap(session.selection(for: segmentID, draft: "", draftVersion: 0, at: start))
+        XCTAssertEqual(initial.coverage.gaps, [earliestGap, retainedGap, .after(.missingFrames)])
+
+        let second = try frame(["收到", "收到", "之後"], in: session)
+        let incomingGap = ContextCoverage.Gap.between(
+            after: second.messages[1].id, before: second.messages[2].id, reason: .uncertainAlignment
+        )
+        try session.append(second, coverage: try coverage(for: second, gaps: [
+            .before(.outsideSelection), incomingGap, .after(.outsideSelection),
+        ]), confirming: .init(expectedVersion: session.version, count: 2, direction: .newer), at: start)
+        let stitched = try XCTUnwrap(session.selection(for: segmentID, draft: "", draftVersion: 0, at: start))
+        XCTAssertEqual(stitched.snapshot.messages.map(\.id), first.messages.map(\.id) + [second.messages[2].id])
+        XCTAssertEqual(Set(stitched.coverage.gaps), [
+            earliestGap, retainedGap, .unknown(.missingFrames),
+            .between(after: first.messages[2].id, before: second.messages[2].id, reason: .uncertainAlignment),
+            .after(.outsideSelection),
+        ])
+        XCTAssertFalse(stitched.coverage.historyComplete)
+        XCTAssertTrue(stitched.coverage.matches(stitched.snapshot))
+        XCTAssertFalse(initial.coverage.matches(stitched.snapshot))
+    }
+
+    func testAnOverlappingFrameDoesNotClearAnInternalGapOrDuplicateItsEvidence() throws {
+        var session = try makeSession()
+        let first = try frame(["合成 A", "合成 B", "合成 C"], in: session)
+        let originalGap = ContextCoverage.Gap.between(
+            after: first.messages[0].id, before: first.messages[1].id, reason: .uncertainAlignment
+        )
+        try session.append(first, coverage: try coverage(for: first, gaps: [originalGap]), at: start)
+        let segmentID = try XCTUnwrap(session.view(at: start)?.segments[0].id)
+        let second = try frame(["合成 A", "合成 B"], in: session)
+        let incomingGap = ContextCoverage.Gap.between(
+            after: second.messages[0].id, before: second.messages[1].id, reason: .uncertainAlignment
+        )
+        try session.append(second, coverage: try coverage(for: second, gaps: [incomingGap]),
+                           confirming: .init(expectedVersion: session.version, count: 2, direction: .older), at: start)
+        let stitched = try XCTUnwrap(session.selection(for: segmentID, draft: "", draftVersion: 0, at: start))
+        XCTAssertEqual(stitched.snapshot.messages.map(\.id), first.messages.map(\.id))
+        XCTAssertEqual(stitched.coverage.gaps, [originalGap])
+    }
+
     func testImageOCRCacheReusesRecognitionWithoutMergingFramesOrCrossingLease() throws {
         var session = try makeSession()
         let bytes = try SyntheticFrame.png(SyntheticFrame.render(lines: [
@@ -489,6 +541,14 @@ final class CaptureSessionTests: XCTestCase {
 
     private func makeSession() throws -> CaptureSession {
         try CaptureSession(conversationID: UUID(), startedAt: start, expiresAt: start.addingTimeInterval(300))
+    }
+
+    private func coverage(for snapshot: ContextSnapshot, gaps: [ContextCoverage.Gap]) throws -> ContextCoverage {
+        try XCTUnwrap(ContextCoverage(
+            snapshot: snapshot, sourceMode: .snapshot,
+            certainties: Dictionary(uniqueKeysWithValues: snapshot.messages.map { ($0.id, .unconfirmed) }),
+            gaps: gaps
+        ))
     }
 
     private func frame(

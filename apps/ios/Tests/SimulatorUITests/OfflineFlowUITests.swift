@@ -1167,9 +1167,7 @@ final class OfflineFlowUITests: XCTestCase {
         session.tap()
         app.buttons["startLocalSession"].tap()
         let region = app.descendants(matching: .any)["sessionImageRegion"].firstMatch
-        scrollTo(region, in: app, upwards: false)
-        region.tap()
-        app.buttons["上半部"].firstMatch.tap()
+        selectSessionPicker("上半部", picker: region, in: app, upwards: false)
         chooseSyntheticSessionImage(in: app)
 
         let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
@@ -1195,19 +1193,19 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(append.isEnabled, "Withdrawing confirmation must disable append")
         switchTap.tap()
         append.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5), "The first preview must close before the next import")
         XCTAssertTrue(app.staticTexts["sessionSegment0"].waitForExistence(timeout: 5), "Append must create segment zero")
         XCTAssertTrue(app.staticTexts["SYNTHETIC FILE TEST"].exists)
         XCTAssertFalse(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
         XCTAssertTrue(app.staticTexts["未指定說話者 · 文字未確認"].exists,
                       "Room attestation must leave speaker and OCR text unconfirmed")
 
-        scrollTo(region, in: app, upwards: false)
-        region.tap()
-        app.buttons["下半部"].firstMatch.tap()
+        selectSessionPicker("下半部", picker: region, in: app, upwards: false)
         chooseSyntheticSessionImage(in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 10), "OCR preview must reappear on a new import")
         XCTAssertEqual(coverage.label, "辨識範圍為截圖下半部。上半部未掃描。",
                        "A new import must report its own region, including which half was omitted")
+        XCTAssertTrue(app.staticTexts["SYNTHETIC HIDDEN BOTTOM"].exists)
         XCTAssertFalse(append.isEnabled, "A new screenshot ticket requires its own confirmation")
         app.buttons["cancelSessionImage"].tap()
         XCTAssertTrue(app.staticTexts["sessionSegment0"].exists)
@@ -1333,7 +1331,7 @@ final class OfflineFlowUITests: XCTestCase {
 
     func testSessionImageStitchesOnlyConfirmedMatchingBoundary() {
         let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
-        host.launchArguments = ["--prepare-import-fixture"]
+        host.launchArguments = ["--prepare-import-fixture", "--separated-import-blocks"]
         host.launch()
 
         let app = XCUIApplication()
@@ -1353,6 +1351,7 @@ final class OfflineFlowUITests: XCTestCase {
 
         let preview = app.descendants(matching: .any)["sessionImagePreview"].firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["sessionImageContinuity"].label, "有 1 處訊息可能不連續。")
         let append = app.buttons["appendSessionImage"]
         XCTAssertEqual(append.label, "另存一段")
         XCTAssertFalse(append.isEnabled)
@@ -1364,9 +1363,7 @@ final class OfflineFlowUITests: XCTestCase {
 
         let mode = app.descendants(matching: .any)["sessionImageOverlapMode"].firstMatch
         XCTAssertTrue(mode.waitForExistence(timeout: 5), "Preview must offer a choice to verify the overlapping lines")
-        scrollTo(mode, in: app, upwards: true)
-        mode.tap()
-        app.buttons["接在前面"].firstMatch.tap()
+        selectSessionPicker("接在前面", picker: mode, in: app, upwards: true)
         let stored = app.descendants(matching: .any)["sessionImageOverlapStored0"].firstMatch
         let captured = app.descendants(matching: .any)["sessionImageOverlapCaptured0"].firstMatch
         scrollTo(captured, in: app, upwards: true)
@@ -1378,9 +1375,7 @@ final class OfflineFlowUITests: XCTestCase {
         let mismatch = app.staticTexts["sessionImageOverlapMismatch"]
         scrollTo(mismatch, in: app, upwards: true)
         XCTAssertTrue(preview.exists, "A rejected boundary must keep the screenshot available for correction")
-        scrollTo(mode, in: app, upwards: false)
-        mode.tap()
-        app.buttons["接在後面"].firstMatch.tap()
+        selectSessionPicker("接在後面", picker: mode, in: app, upwards: false)
         scrollTo(captured, in: app, upwards: true)
         XCTAssertEqual(stored.label, "上一段 · 第 2 則 · 未指定說話者，SYNTHETIC FILE TEST")
         XCTAssertEqual(captured.label, "這張截圖 · 第 1 則 · 未指定說話者，SYNTHETIC FILE TEST")
@@ -1396,10 +1391,27 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
         let newLine = app.staticTexts["SYNTHETIC HIDDEN BOTTOM"]
         scrollTo(newLine, in: app, upwards: true)
+        XCTAssertEqual(app.staticTexts["sessionSegmentContinuity"].label, "有 1 處訊息可能不連續。")
         XCTAssertTrue(firstSegment.exists)
         XCTAssertTrue(app.staticTexts["SYNTHETIC EARLIER"].exists)
         XCTAssertEqual(app.staticTexts.matching(identifier: "SYNTHETIC FILE TEST").count, 1)
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
+    }
+
+    private func selectSessionPicker(_ title: String, picker: XCUIElement, in app: XCUIApplication, upwards: Bool) {
+        let option = app.buttons[title].firstMatch
+        let selected = NSPredicate { _, _ in picker.value as? String == title }
+        for _ in 0..<2 {
+            if !option.exists {
+                scrollTo(picker, in: app, upwards: upwards)
+                picker.tap()
+            }
+            XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            option.tap()
+            let changed = XCTNSPredicateExpectation(predicate: selected, object: picker)
+            if XCTWaiter.wait(for: [changed], timeout: 2) == .completed { return }
+        }
+        XCTAssertEqual(picker.value as? String, title, "The picker must commit the requested selection")
     }
 
     private func chooseSyntheticSessionImage(in app: XCUIApplication, using identifier: String = "chooseSessionImage") {

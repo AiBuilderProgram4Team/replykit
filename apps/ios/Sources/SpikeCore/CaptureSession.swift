@@ -73,6 +73,7 @@ struct CaptureSession: Sendable {
         let id = UUID()
         fileprivate(set) var lines: [Line]
         fileprivate(set) var observedAt: Date
+        fileprivate(set) var gaps: [ContextCoverage.Gap]
     }
 
     struct View: Equatable {
@@ -143,13 +144,14 @@ struct CaptureSession: Sendable {
             else { throw Failure.invalidObservation }
             return Line(message, observedAt: observedAt, certainty: certaintyByID[message.id] ?? .unconfirmed)
         }
+        let gaps = coverage?.gaps ?? [.before(.outsideSelection), .after(.outsideSelection)]
         if let overlap {
             guard var segment = updated.popLast() else { throw Failure.invalidOverlap }
-            try Self.merge(lines, into: &segment, confirming: overlap)
+            try Self.merge(lines, gaps: gaps, into: &segment, confirming: overlap)
             segment.observedAt = observedAt
             updated.append(segment)
         } else {
-            updated.append(Segment(lines: lines, observedAt: observedAt))
+            updated.append(Segment(lines: lines, observedAt: observedAt, gaps: gaps))
         }
         guard Self.fitsTextBudget(updated) else { throw Failure.capacityExceeded }
         segments = updated
@@ -205,7 +207,7 @@ struct CaptureSession: Sendable {
               let coverage = ContextCoverage(
                   snapshot: snapshot, sourceMode: .session,
                   certainties: Dictionary(uniqueKeysWithValues: segment.lines.map { ($0.id, $0.certainty) }),
-                  gaps: [.before(.outsideSelection), .after(.outsideSelection)]
+                  gaps: segment.gaps
               )
         else { return nil }
         return ContextSelection(snapshot: snapshot, coverage: coverage)
@@ -267,7 +269,9 @@ struct CaptureSession: Sendable {
         return segments
     }
 
-    private static func merge(_ incoming: [Line], into segment: inout Segment, confirming overlap: ConfirmedOverlap) throws {
+    private static func merge(
+        _ incoming: [Line], gaps: [ContextCoverage.Gap], into segment: inout Segment, confirming overlap: ConfirmedOverlap
+    ) throws {
         guard let ranges = overlap.ranges(storedCount: segment.lines.count, capturedCount: incoming.count)
         else { throw Failure.invalidOverlap }
         let stitched = try zip(segment.lines[ranges.stored], incoming[ranges.captured]).map { stored, captured in
@@ -282,11 +286,38 @@ struct CaptureSession: Sendable {
             }
             return combined
         }
+        let lines: [Line]
         switch overlap.direction {
         case .older:
-            segment.lines = Array(incoming[..<ranges.captured.lowerBound]) + stitched + segment.lines[ranges.stored.upperBound...]
+            lines = Array(incoming[..<ranges.captured.lowerBound]) + stitched + segment.lines[ranges.stored.upperBound...]
         case .newer:
-            segment.lines = Array(segment.lines[..<ranges.stored.lowerBound]) + stitched + incoming[ranges.captured.upperBound...]
+            lines = Array(segment.lines[..<ranges.stored.lowerBound]) + stitched + incoming[ranges.captured.upperBound...]
+        }
+        let retainedIDs = Dictionary(uniqueKeysWithValues: zip(incoming[ranges.captured], stitched).map { ($0.id, $1.id) })
+        let prior = reanchor(segment.gaps, from: segment.lines, to: lines)
+        let added = reanchor(gaps, from: incoming, to: lines, retainedIDs: retainedIDs)
+        var seen = Set<ContextCoverage.Gap>()
+        let combined = (prior + added).filter { seen.insert($0).inserted }
+        guard combined.count <= ContextCoverage.maximumGapCount else { throw Failure.capacityExceeded }
+        segment.lines = lines
+        segment.gaps = combined.isEmpty ? [.unknown(.unobserved)] : combined
+    }
+
+    private static func reanchor(
+        _ gaps: [ContextCoverage.Gap], from original: [Line], to combined: [Line], retainedIDs: [UUID: UUID] = [:]
+    ) -> [ContextCoverage.Gap] {
+        let first = original.first.map { retainedIDs[$0.id] ?? $0.id }
+        let last = original.last.map { retainedIDs[$0.id] ?? $0.id }
+        return gaps.compactMap { gap in
+            switch gap {
+            case let .between(after, before, reason):
+                .between(after: retainedIDs[after] ?? after, before: retainedIDs[before] ?? before, reason: reason)
+            case let .before(reason) where first != combined.first?.id,
+                 let .after(reason) where last != combined.last?.id:
+                reason == .outsideSelection ? nil : .unknown(reason)
+            default:
+                gap
+            }
         }
     }
 

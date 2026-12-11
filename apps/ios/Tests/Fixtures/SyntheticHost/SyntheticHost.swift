@@ -14,7 +14,8 @@ struct SyntheticHost: App {
 
     init() {
         if ProcessInfo.processInfo.arguments.contains("--prepare-import-fixture") {
-            let size = CGSize(width: 640, height: 260)
+            let separatedBlocks = ProcessInfo.processInfo.arguments.contains("--separated-import-blocks")
+            let size = CGSize(width: 640, height: separatedBlocks ? 420 : 260)
             let png = UIGraphicsImageRenderer(size: size).pngData { canvas in
                 UIColor.white.setFill()
                 canvas.fill(CGRect(origin: .zero, size: size))
@@ -23,7 +24,7 @@ struct SyntheticHost: App {
                     withAttributes: [.font: UIFont.boldSystemFont(ofSize: 35), .foregroundColor: UIColor.black]
                 )
                 ("SYNTHETIC HIDDEN BOTTOM" as NSString).draw(
-                    at: CGPoint(x: 40, y: 180),
+                    at: CGPoint(x: 40, y: separatedBlocks ? 310 : 180),
                     withAttributes: [.font: UIFont.boldSystemFont(ofSize: 35), .foregroundColor: UIColor.black]
                 )
             }

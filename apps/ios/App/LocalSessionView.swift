@@ -158,6 +158,7 @@ struct LocalSessionView: View {
                         }
                     }
                     .accessibilityIdentifier("sessionImageRegion")
+                    .accessibilityValue(imageRegionChoice.rawValue)
                     .disabled(imageRead != nil)
                     if imageRegionChoice == .rectangle {
                         importRectangleControls
@@ -178,6 +179,7 @@ struct LocalSessionView: View {
 
                 ForEach(Array(current.segments.enumerated()), id: \.element.id) { index, segment in
                     Section {
+                        Self.continuityNotice(for: segment.gaps, identifier: "sessionSegmentContinuity")
                         ForEach(Array(segment.lines.enumerated()), id: \.element.id) { position, line in
                             lineRow(line, earlierLines: segment.lines.prefix(position), sessionID: session.id,
                                     version: current.version)
@@ -311,6 +313,23 @@ struct LocalSessionView: View {
         case .confirmed: "已確認文字"
         case .unconfirmed: "文字未確認"
         case .ocrUncertain: "辨識可能有誤"
+        }
+    }
+
+    @ViewBuilder
+    private static func continuityNotice(for gaps: [ContextCoverage.Gap], identifier: String) -> some View {
+        let internalCount = Set(gaps.compactMap { gap -> UUID? in
+            guard case let .between(after, _, _) = gap else { return nil }
+            return after
+        }).count
+        let unknownRange = gaps.contains { $0.location == .unknown }
+        if internalCount > 0 || unknownRange {
+            let internalNotice = internalCount > 0 ? "有 \(internalCount) 處訊息可能不連續。" : ""
+            let unknownNotice = unknownRange ? "部分訊息的涵蓋範圍無法確定。" : ""
+            Text(internalNotice + unknownNotice)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(identifier)
         }
     }
 
@@ -639,6 +658,9 @@ struct LocalSessionView: View {
                         Text(coverageDescription)
                             .font(.subheadline)
                             .accessibilityIdentifier("sessionImageCoverage")
+                        LocalSessionView.continuityNotice(
+                            for: preview.selection.coverage.gaps, identifier: "sessionImageContinuity"
+                        )
                         Toggle("我確認這張截圖屬於目前對話", isOn: $roomConfirmed)
                             .accessibilityIdentifier("confirmSessionImageConversation")
                             .accessibilityHint("請和原始聊天核對。不確定時請取消。")
@@ -687,6 +709,7 @@ struct LocalSessionView: View {
                 ForEach(Overlap.allCases) { Text($0.rawValue).tag($0) }
             }
             .accessibilityIdentifier("sessionImageOverlapMode")
+            .accessibilityValue(overlap.rawValue)
             if let ranges = confirmedOverlap?.ranges(storedCount: previous.lines.count, capturedCount: captured.count) {
                 let maximum = min(previous.lines.count, captured.count)
                 if maximum > 1 {

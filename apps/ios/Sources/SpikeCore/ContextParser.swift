@@ -36,7 +36,7 @@ struct ContextDraft: Sendable {
             let side = certainties[message.id] == .ocrUncertain ? .unknown : ContextParser.screenshotSide(bounds)
             let line = ScreenshotTranscript.Line(text: message.text, side: side)
             if let previous, let section = sections.indices.last,
-               previous.minY - bounds.maxY <= max(0.12, 3 * max(previous.height, bounds.height)) {
+               !Self.isVisuallySeparated(previous, bounds) {
                 sections[section].append(line)
             } else {
                 sections.append([line])
@@ -78,11 +78,19 @@ struct ContextDraft: Sendable {
             conversationID: conversationID, sessionID: sessionID, version: version,
             draftVersion: draftVersion, observedAt: observedAt, draft: draft
         )
+        let gaps = zip(messages, messages.dropFirst()).compactMap { earlier, later -> ContextCoverage.Gap? in
+            guard Self.isVisuallySeparated(earlier.bounds, later.bounds) else { return nil }
+            return .between(after: earlier.id, before: later.id, reason: .uncertainAlignment)
+        }
         guard let coverage = ContextCoverage(
             snapshot: snapshot, sourceMode: .snapshot, certainties: certainties,
-            gaps: [.before(.outsideSelection), .after(.outsideSelection)]
+            gaps: [.before(.outsideSelection)] + gaps + [.after(.outsideSelection)]
         ) else { throw ContextParserError.invalidSnapshot }
         return ContextSelection(snapshot: snapshot, coverage: coverage)
+    }
+
+    private static func isVisuallySeparated(_ earlier: CGRect, _ later: CGRect) -> Bool {
+        earlier.minY - later.maxY > max(0.12, 3 * max(earlier.height, later.height))
     }
 }
 

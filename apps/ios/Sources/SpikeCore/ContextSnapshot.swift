@@ -14,6 +14,8 @@ struct ContextSelection {
 }
 
 struct ContextCoverage: Encodable {
+    static let maximumGapCount = ContextSnapshot.maxMessages + 1
+
     enum Mode: String, Encodable {
         case manualImport = "manual_import"
         case snapshot, session, live
@@ -36,7 +38,7 @@ struct ContextCoverage: Encodable {
         }
     }
 
-    enum Gap: Hashable, Encodable {
+    enum Gap: Hashable, Encodable, Sendable {
         enum Location: String, Encodable {
             case beforeSelection = "before_selection"
             case afterSelection = "after_selection"
@@ -44,7 +46,7 @@ struct ContextCoverage: Encodable {
             case unknown
         }
 
-        enum Reason: String, Encodable {
+        enum Reason: String, Encodable, Sendable {
             case outsideSelection = "outside_selection"
             case missingFrames = "missing_frames"
             case uncertainAlignment = "uncertain_alignment"
@@ -93,6 +95,7 @@ struct ContextCoverage: Encodable {
     let observations: [Observation]
     let gaps: [Gap]
     private let fingerprint: SHA256.Digest
+    private let sourceBounds: [CGRect]
 
     init?(snapshot: ContextSnapshot, sourceMode: Mode, certainties: [UUID: Certainty], gaps: [Gap]) {
         let messages = snapshot.messages
@@ -101,7 +104,7 @@ struct ContextCoverage: Encodable {
                   message.order == order && (1...256).contains(message.sourceRef.utf8.count)
                       && !message.sourceRef.contains(where: { $0.isWhitespace })
               }),
-              (1...(ContextSnapshot.maxMessages + 1)).contains(gaps.count), Set(gaps).count == gaps.count,
+              (1...Self.maximumGapCount).contains(gaps.count), Set(gaps).count == gaps.count,
               let fingerprint = Self.fingerprint(of: snapshot)
         else { return nil }
         let positions = Dictionary(uniqueKeysWithValues: messages.enumerated().map { ($1.id, $0) })
@@ -123,10 +126,11 @@ struct ContextCoverage: Encodable {
         self.observations = observations
         self.gaps = gaps
         self.fingerprint = fingerprint
+        sourceBounds = messages.map(\.bounds)
     }
 
     func matches(_ snapshot: ContextSnapshot) -> Bool {
-        Self.fingerprint(of: snapshot) == fingerprint
+        Self.fingerprint(of: snapshot) == fingerprint && snapshot.messages.map(\.bounds) == sourceBounds
     }
 
     private static func fingerprint(of snapshot: ContextSnapshot) -> SHA256.Digest? {

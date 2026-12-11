@@ -54,6 +54,17 @@ final class ContextParserTests: XCTestCase {
         XCTAssertEqual(transcript.text(for: 0), "左側：看展嗎？\n右側：星期六可以。")
         XCTAssertEqual(transcript.text(for: 1), "左側：另一段對話\n右側：先回這一段。")
         XCTAssertNil(transcript.text(for: 2))
+
+        let selection = try draft.confirmWithCoverage(
+            conversationID: scopeID, sessionID: UUID(), version: 4, draftVersion: 0,
+            observedAt: Date(timeIntervalSince1970: 1_800_000_000), draft: ""
+        )
+        let messages = selection.snapshot.messages
+        XCTAssertEqual(selection.coverage.gaps, [
+            .before(.outsideSelection),
+            .between(after: messages[1].id, before: messages[2].id, reason: .uncertainAlignment),
+            .after(.outsideSelection),
+        ])
     }
 
     func testScreenshotTranscriptLeavesAnIsolatedLineUnmodified() throws {
@@ -64,8 +75,8 @@ final class ContextParserTests: XCTestCase {
     func testCoverageDistinguishesOCRUncertaintyCorrectionAndMissingHistory() throws {
         var draft = try ContextParser.parse(lines: [
             line("合成訊息 A", x: 0.05, y: 0.8, confidence: 0.2),
-            line("合成訊息 B", x: 0.05, y: 0.5),
-            line("合成訊息 C", x: 0.05, y: 0.2),
+            line("合成訊息 B", x: 0.05, y: 0.70),
+            line("合成訊息 C", x: 0.05, y: 0.60),
         ], frameID: frameID)
         try draft.correct(message: draft.messages[2].id, text: "合成修正", speaker: .other)
         let selection = try draft.confirmWithCoverage(
@@ -107,6 +118,19 @@ final class ContextParserTests: XCTestCase {
             draftVersion: 1, observedAt: now, messages: snapshot.messages, draft: "New draft"
         ))
         XCTAssertFalse(coverage.matches(edited))
+
+        let relocated = snapshot.messages.map { message in
+            ContextMessage(id: message.id, speaker: message.speaker, text: message.text, order: message.order,
+                           sourceRef: message.sourceRef, bounds: message.bounds.offsetBy(dx: 0.01, dy: 0))
+        }
+        let differentGeometry = try XCTUnwrap(ContextSnapshot(
+            conversationID: snapshot.conversationID, sessionID: snapshot.sessionID, version: snapshot.version,
+            draftVersion: snapshot.draftVersion, observedAt: now, messages: relocated, draft: snapshot.draft
+        ))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        XCTAssertEqual(try encoder.encode(differentGeometry), try encoder.encode(snapshot))
+        XCTAssertFalse(coverage.matches(differentGeometry))
 
         let duplicated = snapshot.messages.map {
             ContextMessage(id: $0.id, speaker: $0.speaker, text: $0.text, order: 0,

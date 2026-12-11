@@ -48,6 +48,14 @@ Feature: Verified context, learning, decision routing, and skills
     And unselected occurrences remain distinct in conversation order
 
   @FR-FULL-014
+  Scenario: An uncertain visual break remains visible after joining a screenshot
+    Given an imported screenshot contains visibly separated blocks of recognized text
+    When the user previews the screenshot and then confirms an exact overlap
+    Then the preview and saved segment show that the messages may be discontinuous
+    And the coverage report points to the surviving adjacent message IDs
+    And it does not claim a complete conversation history
+
+  @FR-FULL-014
   Scenario: Mismatched screenshot boundaries leave the last segment unchanged
     Given the active screenshot preview shows an overlap with different text or speaker evidence
     When the user attempts to append that overlap
