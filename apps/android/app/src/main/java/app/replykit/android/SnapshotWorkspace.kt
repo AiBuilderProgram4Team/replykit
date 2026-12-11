@@ -108,9 +108,10 @@ internal object SnapshotWorkspace {
         pending.value = transcript.edit(text)
     }
 
-    fun confirmTranscript(id: UUID, revision: Long) {
-        val approved = currentTranscript(id)?.approve(revision) ?: return
+    fun confirmTranscript(id: UUID, revision: Long): Boolean {
+        val approved = currentTranscript(id)?.approve(revision) ?: return false
         pending.value = approved
+        return true
     }
 
     fun canCopyTranscript(id: UUID, revision: Long): Boolean =

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_managed_disclosure">只會將目前已確認的文字分享給 %1$s 的私有閘道。閘道會透過 OpenRouter 將文字交由 Azure 處理。</string>
+    <string name="private_managed_action">用代管 AI 分析這段已確認的文字</string>
+    <string name="private_managed_waiting">正在分析你核准的文字…</string>
+    <string name="private_managed_failed">代管服務未回傳有效的回覆。</string>
+    <string name="private_managed_reply">代管 AI 回覆選項</string>
+    <string name="private_managed_understanding">理解</string>
+    <string name="private_managed_draft">草稿</string>
+    <string name="private_managed_followup">追問預覽</string>
+</resources>

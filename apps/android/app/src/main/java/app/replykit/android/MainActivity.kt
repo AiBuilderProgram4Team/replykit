@@ -53,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -370,6 +372,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Transcript(capture: SnapshotWorkspace.State.Transcript) {
         var copied by remember(capture.id, capture.revision) { mutableStateOf(false) }
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
         val candidate = ConfirmedExcerpt.from(capture.text)
         val label = if (capture.source == SnapshotWorkspace.TranscriptSource.MANUAL) R.string.manual_excerpt else R.string.excerpt
         OutlinedTextField(
@@ -382,31 +386,36 @@ class MainActivity : ComponentActivity() {
         if (candidate == null && capture.text.isNotBlank()) Text(stringResource(R.string.text_too_long))
         Button(
             onClick = {
-                if (lifecycle.currentState == Lifecycle.State.RESUMED) {
+                if (lifecycle.currentState == Lifecycle.State.RESUMED &&
                     SnapshotWorkspace.confirmTranscript(capture.id, capture.revision)
+                ) {
+                    focus.clearFocus()
+                    keyboard?.hide()
                 }
             },
             enabled = candidate != null,
         ) { Text(stringResource(R.string.confirm)) }
         if (capture.confirmed) {
+            val copyCurrent: (String) -> Unit = { reply ->
+                if (lifecycle.currentState == Lifecycle.State.RESUMED &&
+                    SnapshotWorkspace.canCopyTranscript(capture.id, capture.revision)
+                ) {
+                    val clip = ClipData.newPlainText(getString(R.string.app_name), reply)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                    }
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                    copied = true
+                }
+            }
+            PrivateManagedConversation(capture, lifecycle, cacheDir, copyCurrent)
             Text(stringResource(R.string.local_replies), style = MaterialTheme.typography.titleMedium)
             for (resource in listOf(R.string.reply_ack, R.string.reply_clarify)) {
                 val reply = stringResource(resource)
                 Text(reply)
-                OutlinedButton({
-                    if (lifecycle.currentState == Lifecycle.State.RESUMED &&
-                        SnapshotWorkspace.canCopyTranscript(capture.id, capture.revision)
-                    ) {
-                        val clip = ClipData.newPlainText(getString(R.string.app_name), reply)
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            clip.description.extras = PersistableBundle().apply {
-                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                            }
-                        }
-                        getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-                        copied = true
-                    }
-                }) { Text(stringResource(R.string.copy_reply)) }
+                OutlinedButton({ copyCurrent(reply) }) { Text(stringResource(R.string.copy_reply)) }
             }
             if (copied) Text(stringResource(R.string.copied))
         }

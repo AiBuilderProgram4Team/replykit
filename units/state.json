@@ -30,7 +30,7 @@
   "U25": {"state": "NOT_STARTED"},
   "U26": {"state": "NOT_STARTED"},
   "U27": {"state": "NOT_STARTED"},
-  "U28": {"state": "IN_PROGRESS", "reason": "Android 16 Emulator replay reverified cross-app offline typing, photo picker and Files share intake, single-frame capture and denial, protected-content handling, on-device OCR and explicit reply paste. Shared AI runtime and U25/U27 integration remain open.", "external_blockers": ["Signed Android hardware is required for capture, revocation, protected content and lifecycle acceptance.", "Google Play review has not run."]},
+  "U28": {"state": "IN_PROGRESS", "reason": "Android 16 Emulator replay verified typing, screenshot import and sharing, OCR, capture and cancellation, and explicit reply paste. Private managed HTTPS Debug preview passed exact synthetic excerpt approval, wrong-pin denial and stale-result withholding against the Gateway with a provider stand-in. Real provider, production enrollment and U25/U27 integration remain open.", "external_blockers": ["Signed Android hardware is required for capture, revocation, protected content and lifecycle acceptance.", "Google Play review has not run."]},
   "U29": {"state": "NOT_STARTED"},
   "U30": {"state": "NOT_STARTED"},
   "U31": {"state": "IN_PROGRESS", "external_blockers": ["ScreenCaptureKit needs a build host with macOS 26.6 or later and the iOS 27 SDK. Native capture indicator, authorized source, protected content and background lifecycle need signed device and platform verification."]},

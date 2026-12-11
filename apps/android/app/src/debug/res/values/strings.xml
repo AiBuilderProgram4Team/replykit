@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_managed_disclosure">Share only this confirmed text with the private gateway at %1$s. It sends the text to OpenRouter for processing by Azure.</string>
+    <string name="private_managed_action">Analyze confirmed text with managed AI</string>
+    <string name="private_managed_waiting">Analyzing the approved text…</string>
+    <string name="private_managed_failed">The managed service did not return a valid reply.</string>
+    <string name="private_managed_reply">Managed reply choices</string>
+    <string name="private_managed_understanding">Understanding</string>
+    <string name="private_managed_draft">Draft</string>
+    <string name="private_managed_followup">Follow-up preview</string>
+</resources>

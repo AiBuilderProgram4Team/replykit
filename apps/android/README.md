@@ -43,3 +43,13 @@ adb shell am start -n app.replykit.android/.RuntimeFixtureActivity \
 Tap **Run synthetic runtime reply**. The local gateway should return two suggestions. When finished, stop the gateway with `kill "$runtime_pid"`, run `adb reverse --remove "tcp:$runtime_port"`, and unset `runtime_token`.
 
 To verify the four sections used by the private iOS Demo, use the same steps with `services.runtime.managed_screenshot` and its `COMM_MANAGED_SCREENSHOT_TOKEN` and `COMM_MANAGED_SCREENSHOT_PORT` environment variables. Add `--ez managed_workspace_fixture true` to the Android launch command. Tap **Run synthetic managed workspace**. It sends only the built-in practice example and requires a fixture-mode server. Confirmed chat content, live providers and release builds are outside this check.
+
+## Private HTTPS preview
+
+An operator can provision the Debug app with an unexpired `live` / `confirmedExcerpt` session issued by the authorized private HTTPS Gateway. The device receives the Gateway credential. The backend handles the provider API key.
+
+```sh
+adb shell -T 'run-as app.replykit.android sh -c "set -C; umask 077; cat > cache/replykit-managed-test.json"' < "$managed_session_file"
+```
+
+Confirm the current excerpt, then use **Analyze confirmed text with managed AI** after reviewing the disclosure. The app consumes the enrollment file and holds it in memory for that short session. Editing or leaving the workspace discards the result. The Release APK omits the private preview.

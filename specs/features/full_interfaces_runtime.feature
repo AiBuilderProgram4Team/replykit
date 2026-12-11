@@ -104,6 +104,15 @@ Feature: Product interfaces and runtime deployment
     And a live gateway rejects the fixture-only request before reaching its provider
     And the Android Release package omits the rehearsal
 
+  @FR-FULL-028
+  Scenario: Android private managed analysis follows the approved excerpt revision
+    Given an Android Debug installation has an unexpired private HTTPS enrollment
+    And the user has confirmed the current conversation excerpt
+    When the user explicitly approves sharing that exact excerpt with managed analysis
+    Then the server identity must be validated before the excerpt is sent
+    And editing or leaving the active workspace prevents its outstanding result from appearing
+    And copying a current reply still requires a separate tap
+
   @FR-FULL-029
   Scenario: macOS optical fallback requires separate authorization
     Given a selected synthetic macOS window exposes incomplete accessibility text

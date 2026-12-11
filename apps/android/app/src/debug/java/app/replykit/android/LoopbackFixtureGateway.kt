@@ -56,19 +56,23 @@ internal object LoopbackFixtureGateway {
         connection.setRequestProperty("Content-Type", "application/json")
         connection.setFixedLengthStreamingMode(body.size)
         connection.outputStream.use { it.write(body) }
-        require(connection.responseCode == 200)
-        require(connection.contentType?.substringBefore(";")?.trim() == "application/json")
-        require(connection.contentLengthLong <= MAX_WIRE_BYTES)
-        return connection.inputStream.use { input ->
-            val bytes = ByteArray(MAX_WIRE_BYTES + 1)
-            var size = 0
-            while (size < bytes.size) {
-                val count = input.read(bytes, size, bytes.size - size)
-                if (count < 0) break
-                size += count
-            }
-            require(size in 1..MAX_WIRE_BYTES)
-            bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true)
+        return readGatewayResponse(connection)
+    }
+}
+
+internal fun readGatewayResponse(connection: HttpURLConnection): String {
+    require(connection.responseCode == 200)
+    require(connection.contentType?.substringBefore(";")?.trim() == "application/json")
+    require(connection.contentLengthLong <= MAX_WIRE_BYTES)
+    return connection.inputStream.use { input ->
+        val bytes = ByteArray(MAX_WIRE_BYTES + 1)
+        var size = 0
+        while (size < bytes.size) {
+            val count = input.read(bytes, size, bytes.size - size)
+            if (count < 0) break
+            size += count
         }
+        require(size in 1..MAX_WIRE_BYTES)
+        bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true)
     }
 }
