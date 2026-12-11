@@ -80,12 +80,12 @@ Feature: Verified context, learning, decision routing, and skills
     And the exact reviewed text becomes available to the keyboard only after explicit confirmation
 
   @FR-FULL-014
-  Scenario: An unchanged selected region can reuse the last local recognition
+  Scenario: A Session can reuse recognition for its two most recent chosen regions
     Given one active Capture Session and a previously recognized screenshot region
     When a new image has the same selected pixels and full-frame geometry
     Then recognition can reuse those lines without running OCR again
     And the new import has fresh source identities and requires its own room confirmation
-    But a changed selected region or full-frame geometry requires fresh recognition
+    But uncached regions, changed selected pixels or different full-frame geometry require fresh recognition
 
   @FR-FULL-014
   Scenario: Revocation stops collection and invalidates cached context

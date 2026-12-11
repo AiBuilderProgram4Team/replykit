@@ -83,6 +83,7 @@ struct CaptureSession: Sendable {
 
     static let maximumLeaseSeconds: TimeInterval = 300
     private static let maxTextBytes = 32_768
+    private static let maxCachedRegions = 2
 
     let id: UUID
     let conversationID: UUID
@@ -98,7 +99,7 @@ struct CaptureSession: Sendable {
         let lines: [RecognizedLine]
     }
 
-    private var lastRecognition: ImageRecognition?
+    private var recentRecognitions: [ImageRecognition] = []
 
     init(conversationID: UUID, id: UUID = UUID(), startedAt: Date, expiresAt: Date) throws {
         let duration = expiresAt.timeIntervalSince(startedAt)
@@ -178,7 +179,7 @@ struct CaptureSession: Sendable {
         guard (1...ContextParser.maximumImportBytes).contains(bytes.count) else { throw Failure.invalidObservation }
         try Task.checkCancellation()
         let digest = SHA256.hash(data: bytes)
-        let cached = lastRecognition.flatMap { $0.region == region ? $0 : nil }
+        let cached = recentRecognitions.first { $0.region == region }
         let identity: ContextParser.ImportedFrame.Identity
         let lines: [RecognizedLine]
         if let cached, cached.encodedDigest == digest {
@@ -192,7 +193,9 @@ struct CaptureSession: Sendable {
         }
         try Task.checkCancellation()
         let draft = try ContextParser.parse(lines: lines, frameID: frameID)
-        lastRecognition = ImageRecognition(encodedDigest: digest, region: region, identity: identity, lines: lines)
+        recentRecognitions.removeAll { $0.region == region }
+        if recentRecognitions.count == Self.maxCachedRegions { recentRecognitions.removeFirst() }
+        recentRecognitions.append(ImageRecognition(encodedDigest: digest, region: region, identity: identity, lines: lines))
         return draft
     }
 
@@ -257,7 +260,7 @@ struct CaptureSession: Sendable {
 
     mutating func revoke() {
         segments = nil
-        lastRecognition = nil
+        recentRecognitions.removeAll()
     }
 
     private mutating func activeSegments(at now: Date) -> [Segment]? {

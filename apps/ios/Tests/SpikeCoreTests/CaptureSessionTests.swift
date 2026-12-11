@@ -355,6 +355,42 @@ final class CaptureSessionTests: XCTestCase {
         XCTAssertNotEqual(top.messages.first?.id, topAgain.messages.first?.id)
     }
 
+    func testImageOCRCacheReusesOnlyTheTwoMostRecentChosenRegions() throws {
+        var session = try makeSession()
+        let bytes = try SyntheticFrame.png(SyntheticFrame.render(lines: [
+            .init("Top message", speaker: .other, y: 750),
+            .init("Bottom message", speaker: .me, y: 240),
+        ]))
+        var runs = 0
+        let recognize: (ContextParser.ImportedFrame) throws -> [RecognizedLine] = { frame in
+            runs += 1
+            return try ContextParser.recognizeImportedImage(frame)
+        }
+        let scan: (inout CaptureSession, ContextParser.ImportRegion, UUID) throws -> ContextDraft = { session, region, frame in
+            try session.recognizeImportedFrame(bytes, region: region, frameID: frame,
+                                               expectedVersion: 0, at: self.start, recognize: recognize)
+        }
+
+        let original = try scan(&session, .topHalf, UUID())
+        XCTAssertEqual(try scan(&session, .bottomHalf, UUID()).messages.map(\.text), ["Bottom message"])
+        let repeatedID = UUID()
+        let repeatedTop = try scan(&session, .topHalf, repeatedID)
+        XCTAssertEqual(runs, 2)
+        XCTAssertEqual(original.messages.map(\.text), ["Top message"])
+        XCTAssertEqual(repeatedTop.messages.map(\.text), original.messages.map(\.text))
+        XCTAssertEqual(repeatedTop.messages.map(\.sourceRef), ["\(repeatedID.uuidString)#0"])
+        XCTAssertNotEqual(repeatedTop.messages.first?.id, original.messages.first?.id)
+
+        XCTAssertEqual(try scan(&session, .wholeImage, UUID()).messages.map(\.text), ["Top message", "Bottom message"])
+        XCTAssertEqual(try scan(&session, .topHalf, UUID()).messages.map(\.text), ["Top message"])
+        XCTAssertEqual(runs, 3)
+        XCTAssertEqual(try scan(&session, .bottomHalf, UUID()).messages.map(\.text), ["Bottom message"])
+        XCTAssertEqual(runs, 4)
+        session.revoke()
+        XCTAssertThrowsError(try scan(&session, .topHalf, UUID()))
+        XCTAssertEqual(runs, 4)
+    }
+
     func testCustomCropCacheStaysWithinExactChosenRegion() throws {
         var session = try makeSession()
         let left = try XCTUnwrap(ContextParser.ImportRectangle(left: 0, top: 0, right: 49, bottom: 100))
