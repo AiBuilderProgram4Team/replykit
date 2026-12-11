@@ -73,6 +73,27 @@ struct PersonMemoryObservationReview {
     fileprivate let reviewedAt: Date
 }
 
+struct ConfirmedPersonObservation {
+    let observation: MemoryObservation
+    let source: PersonMemory.Source
+    let recordedAt: Date
+    let confirmedAt: Date
+    let expiresAt: Date
+
+    func followUp(in language: OfflineResponseLanguage) -> String {
+        switch (language, observation.category) {
+        case (.english, .plan): "Is our earlier plan still good for you?"
+        case (.english, .preference): "Would you still prefer what we discussed earlier?"
+        case (.english, .boundary): "Does the boundary we discussed still work for you?"
+        case (.english, _): "Is there anything from our earlier conversation you'd like to revisit?"
+        case (.traditionalChinese, .plan): "我們之前談的安排，現在還適合你嗎？"
+        case (.traditionalChinese, .preference): "你現在還偏好我們之前聊的做法嗎？"
+        case (.traditionalChinese, .boundary): "我們之前談的界線，現在還適合你嗎？"
+        case (.traditionalChinese, _): "我們之前聊的內容，有沒有哪部分你想再談談？"
+        }
+    }
+}
+
 struct PersonMemoryMatch: Identifiable {
     struct Observation {
         enum Field { case summary, quotation }
@@ -535,18 +556,7 @@ final class LocalPreferenceStore {
     func setPersonObservationConfirmation(_ confirmed: Bool, reviewing review: PersonMemoryObservationReview,
                                           for person: LocalPerson, at now: Date) throws {
         try database.transaction {
-            try requirePerson(person)
-            guard review.consent.scope == person.scope, review.personRevision == person.revision else {
-                throw StoreError.inactiveConsent
-            }
-            try requireActive(review.consent, at: now)
-            guard review.reviewedAt <= now, let record = try personMemoryRecord(review.recordID, in: person.scope),
-                  record.createdAt <= now, now < record.expiresAt,
-                  SHA256.hash(data: record.payload) == review.recordRevision else { throw StoreError.stalePersonMemory }
-            let memory = try openPersonMemory(record, consent: review.consent)
-            guard memory.source.needsObservationReview, memory.observations.indices.contains(review.position) else {
-                throw StoreError.stalePersonMemory
-            }
+            let (record, memory) = try reviewedPersonMemory(review, for: person, at: now)
             var content = memory.content
             var confirmations = content.confirmations ?? [:]
             let previous = confirmations[review.position]
@@ -563,6 +573,36 @@ final class LocalPreferenceStore {
             try database.execute("UPDATE person_memory SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
                                  [.blob(payload)] + person.scope.bindings + [.uuid(record.id)])
         }
+    }
+
+    func confirmedPersonObservation(reviewing review: PersonMemoryObservationReview, for person: LocalPerson,
+                                    at now: Date) throws -> ConfirmedPersonObservation {
+        try database.transaction {
+            let (record, memory) = try reviewedPersonMemory(review, for: person, at: now)
+            guard let confirmedAt = memory.content.confirmations?[review.position], confirmedAt <= review.reviewedAt else {
+                throw StoreError.stalePersonMemory
+            }
+            return .init(observation: memory.observations[review.position], source: memory.source,
+                         recordedAt: record.createdAt, confirmedAt: confirmedAt,
+                         expiresAt: min(record.expiresAt, review.consent.expiresAt))
+        }
+    }
+
+    private func reviewedPersonMemory(_ review: PersonMemoryObservationReview, for person: LocalPerson,
+                                      at now: Date) throws -> (PreferenceRecord, PersonMemory) {
+        try requirePerson(person)
+        guard review.consent.scope == person.scope, review.personRevision == person.revision else {
+            throw StoreError.inactiveConsent
+        }
+        try requireActive(review.consent, at: now)
+        guard review.reviewedAt <= now, let record = try personMemoryRecord(review.recordID, in: person.scope),
+              record.createdAt <= now, now < record.expiresAt,
+              SHA256.hash(data: record.payload) == review.recordRevision else { throw StoreError.stalePersonMemory }
+        let memory = try openPersonMemory(record, consent: review.consent)
+        guard memory.source.needsObservationReview, memory.observations.indices.contains(review.position) else {
+            throw StoreError.stalePersonMemory
+        }
+        return (record, memory)
     }
 
     private func savePersonMemory(_ id: UUID, _ content: PersonMemory.Content, for person: LocalPerson,

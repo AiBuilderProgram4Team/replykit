@@ -338,6 +338,7 @@ private struct ManualContextView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("localMemoryOwner") private var memoryOwner = ""
     @FocusState private var isStagingText: Bool
     let isCurrent: Bool
     let practice: String
@@ -353,6 +354,9 @@ private struct ManualContextView: View {
     @State private var canRequestAssistance = false
     @State private var suggestionCopied = false
     @State private var selectedReply: ReplyOption?
+    @State private var memoryRequest: MemoryRequest?
+    @State private var memoryReference: MemoryReference?
+    @State private var memoryStatus: String?
     #if DEBUG
     @State private var replyDuration: Duration?
     #endif
@@ -366,6 +370,23 @@ private struct ManualContextView: View {
         case alternate
 
         var number: Int { self == .primary ? 1 : 2 }
+    }
+
+    private struct MemoryRequest: Identifiable {
+        let id: UUID
+        let owner: UUID
+        let snapshot: ManualSnapshot
+    }
+
+    private struct MemoryReference {
+        let request: MemoryRequest
+        let person: LocalPerson
+        let name: String
+        let review: PersonMemoryObservationReview
+        let evidence: ConfirmedPersonObservation
+
+        var expiresAt: Date { min(request.snapshot.expiresAt, evidence.expiresAt) }
+        var language: OfflineResponseLanguage { .forReply(to: request.snapshot.text) }
     }
 
     private enum ContextStatus {
@@ -450,7 +471,10 @@ private struct ManualContextView: View {
                     .padding(.vertical, 14)
                     .frame(maxWidth: .infinity)
                 }
-                .onDisappear { discardPendingPaste() }
+                .onDisappear {
+                    discardPendingPaste()
+                    clearMemoryReference()
+                }
                 .onChange(of: pendingSkill) { _, selection in
                     guard isCurrent else { return }
                     if selection != nil {
@@ -494,9 +518,24 @@ private struct ManualContextView: View {
                 }
             }
             .onChange(of: input) {
-                if containsUnconfirmedText { invalidateAssistanceAfterEdit() }
+                if containsUnconfirmedText {
+                    invalidateAssistanceAfterEdit()
+                    clearMemoryReference()
+                }
             }
             .onChange(of: practice) { invalidateAssistanceAfterEdit() }
+            .onChange(of: memoryOwner) { clearMemoryReference() }
+            .sheet(item: $memoryRequest) { request in
+                ConfirmedMemoryPicker(owner: request.owner) { person, name, review in
+                    selectMemory(for: request, person: person, name: name, review: review)
+                }
+            }
+            .task(id: memoryReference?.expiresAt) {
+                guard let expiry = memoryReference?.expiresAt else { return }
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                catch { return }
+                clearMemoryReference()
+            }
             .task(id: expiresAt) {
                 guard let expiresAt else { return }
                 let delay = max(0, expiresAt.timeIntervalSinceNow)
@@ -724,7 +763,94 @@ private struct ManualContextView: View {
             case .idle:
                 EmptyView()
             }
+            if canUseStagedContext, UUID(uuidString: memoryOwner) != nil {
+                memoryReferencePanel
+            }
         }
+    }
+
+    private var memoryReferencePanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: openMemoryPicker) {
+                Label("參考對象的本機記憶", systemImage: "person.text.rectangle")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("openConfirmedMemoryPicker")
+            if let reference = memoryReference {
+                Text("\(reference.name) · \(reference.evidence.source.referenceTitle)")
+                    .font(.footnote)
+                    .accessibilityIdentifier("replyMemorySource")
+                Text(reference.evidence.observation.quotation).font(.footnote)
+                Text(reference.evidence.recordedAt, format: .dateTime.year().month().day()).font(.footnote)
+                Text(reference.evidence.followUp(in: reference.language))
+                    .accessibilityIdentifier("replyMemoryFollowUp")
+                Button { copyMemoryFollowUp(reference) } label: {
+                    Label("複製確認用回覆", systemImage: "doc.on.doc")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("copyMemoryFollowUp")
+                Button(action: clearMemoryReference) {
+                    Text("移除參考").frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .font(.subheadline)
+                .accessibilityIdentifier("removeReplyMemoryReference")
+            }
+            if let memoryStatus {
+                Text(memoryStatus).font(.footnote).accessibilityIdentifier("replyMemoryStatus")
+            }
+        }
+        .privacySensitive()
+    }
+
+    private func openMemoryPicker() {
+        let now = Date()
+        guard scenePhase == .active, isCurrent, canUseStagedContext, let owner = UUID(uuidString: memoryOwner),
+              let snapshot = try? store?.read(at: now), let id = snapshot.revision else { return }
+        memoryStatus = nil
+        memoryRequest = .init(id: id, owner: owner, snapshot: snapshot)
+    }
+
+    private func selectMemory(for request: MemoryRequest, person: LocalPerson, name: String,
+                              review: PersonMemoryObservationReview) {
+        let now = Date()
+        guard let evidence = readMemory(for: request, person: person, review: review, at: now) else {
+            clearMemoryReference()
+            memoryStatus = "對話或記憶已變更，請重新確認。"
+            return
+        }
+        memoryRequest = nil
+        memoryStatus = nil
+        memoryReference = .init(request: request, person: person, name: name, review: review, evidence: evidence)
+    }
+
+    private func readMemory(for request: MemoryRequest, person: LocalPerson, review: PersonMemoryObservationReview,
+                            at now: Date) -> ConfirmedPersonObservation? {
+        guard scenePhase == .active, isCurrent, canUseStagedContext,
+              person.scope.ownerID == request.owner, request.owner == UUID(uuidString: memoryOwner),
+              (try? store?.read(at: now)) == request.snapshot else { return nil }
+        return try? LocalMemoryPersistence.open()?.confirmedPersonObservation(reviewing: review, for: person, at: now)
+    }
+
+    private func copyMemoryFollowUp(_ reference: MemoryReference) {
+        guard let evidence = readMemory(for: reference.request, person: reference.person,
+                                        review: reference.review, at: Date()) else {
+            clearMemoryReference()
+            memoryStatus = "對話或記憶已變更，請重新確認。"
+            return
+        }
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: evidence.followUp(in: reference.language)]],
+            options: [.localOnly: true, .expirationDate: reference.expiresAt]
+        )
+        memoryStatus = "已複製。請核對收件對象後再貼上。"
+    }
+
+    private func clearMemoryReference() {
+        memoryRequest = nil
+        memoryReference = nil
+        memoryStatus = nil
     }
 
     private func actionButton(_ action: AssistanceAction) -> some View {
@@ -979,12 +1105,20 @@ private struct ManualContextView: View {
         assistance = OfflineAssistance()
         selectedReply = nil
         suggestionCopied = false
+        clearMemoryReference()
     }
 
     private func updateAssistance(snapshot: ManualSnapshot?) {
         let now = Date()
         canRequestAssistance = OfflineAssistance.canRequest(snapshot: snapshot, at: now)
         assistance.recheck(snapshot: snapshot, at: now)
+        if let request = memoryReference?.request ?? memoryRequest,
+           snapshot != request.snapshot || !canRequestAssistance {
+            clearMemoryReference()
+        } else if let reference = memoryReference,
+                  readMemory(for: reference.request, person: reference.person, review: reference.review, at: now) == nil {
+            clearMemoryReference()
+        }
     }
 
     private func refresh() {

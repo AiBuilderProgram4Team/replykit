@@ -191,6 +191,49 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertTrue(try store.searchPersonMemory(browse, for: person, at: now).entries.isEmpty)
     }
 
+    func testReplyReferenceRevalidatesTheSelectedConfirmedObservation() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic Sam", ownerID: scope.ownerID),
+                                            organizesMemory: true, savesCopies: false, at: now)
+        let other = try store.createPerson(person.name, ownerID: scope.ownerID)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        let id = UUID()
+        let quotation = "Please meet at the east entrance."
+        let observation = MemoryObservation(category: .plan, summary: "Meet at the entrance", quotation: quotation)
+        try store.saveOrganizedMemory(id, source: .imageText, text: quotation, observations: [observation],
+                                      for: person, consent: consent, at: now)
+        let browse = try XCTUnwrap(PersonMemoryQuery(keyword: "", category: nil))
+        let pending = try XCTUnwrap(store.searchPersonMemory(browse, for: person, at: now)
+            .entries.first?.observations.first?.review)
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: pending, for: person, at: now))
+
+        let approvedAt = now.addingTimeInterval(1)
+        try store.setPersonObservationConfirmation(true, reviewing: pending, for: person, at: approvedAt)
+        let query = try XCTUnwrap(PersonMemoryQuery(keyword: "", category: nil, confirmedOnly: true))
+        let approved = try XCTUnwrap(store.searchPersonMemory(query, for: person, at: approvedAt)
+            .entries.first?.observations.first?.review)
+        let reference = try store.confirmedPersonObservation(reviewing: approved, for: person, at: approvedAt)
+        XCTAssertEqual(reference.observation, observation)
+        XCTAssertEqual(reference.source, .imageText)
+        XCTAssertEqual(reference.recordedAt, now)
+        XCTAssertEqual(reference.confirmedAt, approvedAt)
+        XCTAssertEqual(reference.expiresAt, consent.expiresAt)
+        XCTAssertEqual(reference.followUp(in: .english), "Is our earlier plan still good for you?")
+        XCTAssertFalse(reference.followUp(in: .traditionalChinese).contains(quotation))
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: approved, for: other, at: approvedAt))
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: approved, for: person, at: consent.expiresAt))
+        let retainedOnly = try store.updatePerson(person, organizesMemory: false, savesCopies: false, at: approvedAt)
+        XCTAssertNil(try store.personConsent(for: retainedOnly, at: approvedAt))
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: approved, for: person, at: approvedAt))
+        let current = try XCTUnwrap(store.searchPersonMemory(query, for: retainedOnly, at: approvedAt)
+            .entries.first?.observations.first?.review)
+        XCTAssertEqual(try store.confirmedPersonObservation(reviewing: current, for: retainedOnly, at: approvedAt).observation,
+                       observation)
+        try store.setPersonObservationConfirmation(false, reviewing: current, for: retainedOnly, at: approvedAt)
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: approved, for: person, at: approvedAt))
+        XCTAssertThrowsError(try store.confirmedPersonObservation(reviewing: current, for: retainedOnly, at: approvedAt))
+    }
+
     func testPersonMemorySearchCanReachAnOlderMatchAndReauthorizesEveryPage() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let person = try store.updatePerson(store.createPerson("Synthetic target", ownerID: scope.ownerID),

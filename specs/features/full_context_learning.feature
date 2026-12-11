@@ -169,6 +169,15 @@ Feature: Verified context, learning, decision routing, and skills
     And a stale selection cannot confirm a replacement record or another person's observation
 
   @FR-FULL-015
+  Scenario: A reply can reference an explicitly selected local observation
+    Given a confirmed conversation excerpt and two separately scoped people
+    When the user selects one person's confirmed observation in the reply workbench
+    Then the workbench shows the person, source, date and quotation alongside a local follow-up question
+    And copying the question leaves the source quotation on the device and does not send a message
+    And changing the excerpt or leaving the workbench clears the reference
+    And expiry, deletion or retraction blocks a later copy
+
+  @FR-FULL-015
   Scenario: Screenshot sharing offers recent authorized people
     Given ReplyKit has a recent person with authorized local memory
     When the user shares a screenshot and chooses that person before confirming

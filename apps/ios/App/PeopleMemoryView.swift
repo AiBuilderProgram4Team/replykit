@@ -86,6 +86,114 @@ struct PeopleMemoryView: View {
     }
 }
 
+struct ConfirmedMemoryPicker: View {
+    let owner: UUID
+    let select: (LocalPerson, String, PersonMemoryObservationReview) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var people: [LocalPerson] = []
+    @State private var loadFailed = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if people.isEmpty {
+                    Text(loadFailed ? "暫時無法開啟本機記憶。" : "目前沒有可選擇的對象。")
+                }
+                ForEach(people) { person in
+                    let name = person.label(in: people)
+                    NavigationLink {
+                        ConfirmedMemoryChoices(person: person, displayName: name, select: select)
+                    } label: {
+                        Text(name).privacySensitive()
+                    }
+                }
+            }
+            .navigationTitle("選擇目前對話的對象")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("取消") { dismiss() } }
+            .task {
+                do { people = try LocalMemoryPersistence.open()?.people(ownerID: owner) ?? [] }
+                catch { loadFailed = true }
+            }
+        }
+    }
+}
+
+private struct ConfirmedMemoryChoices: View {
+    let person: LocalPerson
+    let displayName: String
+    let select: (LocalPerson, String, PersonMemoryObservationReview) -> Void
+    @State private var entries: [PersonMemoryMatch] = []
+    @State private var next: PersonMemoryPage.Cursor?
+    @State private var expiry: Date?
+    @State private var unavailable = false
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(entries) { entry in
+                    ForEach(Array(entry.observations.enumerated()), id: \.offset) { _, match in
+                        if let review = match.review, let confirmedAt = match.confirmedAt {
+                            Button { select(person, displayName, review) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(match.observation.summary)
+                                    Text(match.observation.quotation)
+                                    Text(entry.source.referenceTitle)
+                                    Text(entry.recordedAt, format: .dateTime.year().month().day())
+                                    Text("已確認於 \(confirmedAt.formatted(date: .abbreviated, time: .shortened))")
+                                }
+                                .font(.subheadline)
+                                .privacySensitive()
+                            }
+                            .accessibilityIdentifier("useConfirmedMemory")
+                        }
+                    }
+                }
+                if let next {
+                    Button("載入更早的紀錄") { load(after: next) }
+                } else if entries.isEmpty {
+                    Text(unavailable ? "已無法讀取此對象的記憶。" : "此對象目前沒有已確認的記憶。")
+                }
+            } header: {
+                Text("選擇一筆你願意在這段對話中參考的記憶")
+            }
+        }
+        .navigationTitle(displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { load(after: nil) }
+        .task(id: expiry) {
+            guard let expiry else { return }
+            do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+            catch { return }
+            entries = []
+            next = nil
+        }
+    }
+
+    private func load(after cursor: PersonMemoryPage.Cursor?) {
+        do {
+            let now = Date()
+            guard let store = try LocalMemoryPersistence.open(),
+                  let consent = try store.activeConsent(for: person.scope, at: now),
+                  let query = PersonMemoryQuery(keyword: "", category: nil, confirmedOnly: true) else {
+                entries = []
+                next = nil
+                return
+            }
+            let page = try store.searchPersonMemory(query, for: person, at: now, after: cursor)
+            if cursor == nil { entries = [] }
+            entries.append(contentsOf: page.entries)
+            next = page.next
+            expiry = consent.expiresAt
+            unavailable = false
+        } catch {
+            entries = []
+            next = nil
+            unavailable = true
+        }
+    }
+}
+
 private struct PersonMemoryView: View {
     @AppStorage("localMemoryOwner") private var ownerID = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -556,8 +664,16 @@ private extension MemoryObservation.Category {
     }
 }
 
-private extension PersonMemory.Source {
-    var title: String {
+extension PersonMemory.Source {
+    var referenceTitle: String {
+        switch self {
+        case .text: "來源：對話文字"
+        case .imageText, .confirmedScreenshot: "來源：對話截圖"
+        case .copiedReply: "來源：已複製的回覆"
+        }
+    }
+
+    fileprivate var title: String {
         switch self {
         case .text: "文字 · 模型整理待確認"
         case .imageText: "截圖文字 · 模型整理待確認"
