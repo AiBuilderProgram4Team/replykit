@@ -48,7 +48,7 @@
   "U43": {"state": "NOT_STARTED"},
   "U44": {"state": "IN_PROGRESS", "reason": "Local v1 wrapper and authenticated synthetic loopback checkpoint cover understand, reply and review. Scoped preferences, observed outcomes and advanced comparison await U15, U17 and U19."},
   "U45": {"state": "IN_PROGRESS", "external_blockers": ["Remote verification requires an authorized OAuth issuer, HTTPS resource and pinned client."]},
-  "U46": {"state": "IN_PROGRESS", "reason": "Local grants enforce exact context, expiry, revocation and reissue with a bounded metadata audit and reject observed clock rollback. External identity, user-facing consent and persistent audit remain open."},
+  "U46": {"state": "IN_PROGRESS", "reason": "Exact local grants and revocation enforce current scope. An optional bounded SQLite audit preserves committed metadata across process restart. External identity, consent UI and durable grants remain open."},
   "U47": {"state": "IN_PROGRESS", "external_blockers": ["A Taiwan-eligible authorized Muse test account, the actual connector transport and retention terms, and separate submission approval are needed for real integration."]},
   "U48": {"state": "IN_PROGRESS", "external_blockers": ["Real client acceptance requires test accounts or pinned authorized client installations and a supported endpoint."]},
   "U49": {"state": "IN_PROGRESS", "external_blockers": ["Measured external-agent comparisons require authorized routes, a reviewed held-out dataset, blinded human ratings and opt-in longitudinal evidence."]}

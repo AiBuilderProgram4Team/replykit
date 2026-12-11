@@ -1,23 +1,17 @@
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 from hmac import compare_digest
 from threading import Lock
-from typing import Literal
 from uuid import uuid4
 
+from services.runtime.external_agent_consent_audit import ConsentAuditEvent, ConsentAuditUnavailable, SQLiteConsentAudit
 from services.runtime.external_agent_permissions import (
     LOCAL_EXTERNAL_TOOLS, ExternalAgentGrant, ExternalAgentIdentity, ExternalTool,
 )
 from services.runtime.harness import _utc_now
 from starter.guards import ContextBinding
-
-
-@dataclass(frozen=True)
-class ConsentAuditEvent:
-    action: Literal["issued", "revoked"]
-    at: datetime | None
 
 
 def _identifier(value: object) -> bool:
@@ -41,18 +35,30 @@ class LocalAgentConsent:
         max_grants: int = 32,
         max_audit_events: int = 64,
         clock: Callable[[], datetime] = _utc_now,
+        audit_store: SQLiteConsentAudit | None = None,
     ) -> None:
         if not _identifier(owner_id):
             raise ValueError("an owner identity is required")
         if any(type(limit) is not int or limit <= 0 for limit in (max_grants, max_audit_events)):
             raise ValueError("consent capacities must be positive integers")
+        if audit_store is not None and not audit_store.matches_owner(owner_id):
+            raise ValueError("audit owner does not match the consent owner")
         self._owner_id = owner_id
         self._max_grants = max_grants
         self._clock = clock
         self._latest_observed_at: datetime | None = None
         self._grants: dict[tuple[ExternalAgentIdentity, str], ExternalAgentGrant] = {}
         self._audit: deque[ConsentAuditEvent] = deque(maxlen=max_audit_events)
+        self._audit_store = audit_store
+        self._max_audit_events = max_audit_events
+        self._audit_incomplete = False
         self._lock = Lock()
+
+    def _record_audit(self, event: ConsentAuditEvent) -> None:
+        if self._audit_store is None:
+            self._audit.append(event)
+        else:
+            self._audit_store.append(event, self._max_audit_events)
 
     def _observe_clock(self) -> datetime | None:
         try:
@@ -100,7 +106,7 @@ class LocalAgentConsent:
             return None
         with self._lock:
             now = self._observe_clock()
-            if now is None or now >= expiry:
+            if now is None or now >= expiry or self._audit_incomplete:
                 return None
             expired = [scope for scope, current in self._grants.items() if now >= current.expires_at]
             for scope in expired:
@@ -108,8 +114,11 @@ class LocalAgentConsent:
             if key not in self._grants and len(self._grants) >= self._max_grants:
                 return None
             issued = replace(grant, expires_at=expiry, generation=uuid4())
+            try:
+                self._record_audit(ConsentAuditEvent("issued", now))
+            except ConsentAuditUnavailable:
+                return None
             self._grants[key] = issued
-            self._audit.append(ConsentAuditEvent("issued", now))
             return issued
 
     def grant_reader(
@@ -149,9 +158,16 @@ class LocalAgentConsent:
             if self._grants.get(key) != grant:
                 return False
             del self._grants[key]
-            self._audit.append(ConsentAuditEvent("revoked", self._observe_clock()))
+            try:
+                self._record_audit(ConsentAuditEvent("revoked", self._observe_clock()))
+            except ConsentAuditUnavailable:
+                self._audit_incomplete = True
             return True
 
     def audit_snapshot(self) -> tuple[ConsentAuditEvent, ...]:
         with self._lock:
+            if self._audit_incomplete:
+                raise ConsentAuditUnavailable("a revocation could not be recorded")
+            if self._audit_store is not None:
+                return self._audit_store.snapshot(self._max_audit_events)
             return tuple(self._audit)

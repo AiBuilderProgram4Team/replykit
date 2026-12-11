@@ -24,6 +24,15 @@ Feature: Scoped communication help for external agents
     Then discovery offers only authorized supported tools
     And the tool call rechecks authorization before execution
 
+  Scenario: Durable local audit retains minimized events and keeps revocation effective
+    Given the local owner configured a private audit database for consent events
+    When a grant is issued or revoked
+    Then only bounded action and timestamp records survive a restart
+    And reopening the audit cannot restore a live grant
+    When the database becomes unavailable
+    Then a new grant is denied
+    And revocation still removes active authority and marks the live audit incomplete
+
   Scenario: A connector cannot use a region or account without verified support
     Given synthetic connector replay works and real account eligibility remains unknown
     When the route is considered for release

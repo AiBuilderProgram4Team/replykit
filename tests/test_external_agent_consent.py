@@ -1,8 +1,14 @@
 import json
+import sqlite3
 import unittest
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import timedelta
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
 
 from services.runtime.communication_intelligence import API_VERSION, execute_external
 from services.runtime.external_agent_consent import LocalAgentConsent
@@ -114,6 +120,115 @@ class LocalAgentConsentTests(unittest.IsolatedAsyncioTestCase):
         self.now = NOW
         self.assertIsNone(self.reader(self.template)())
         self.assertEqual(asdict(self.registry.audit_snapshot()[-1]), {"action": "revoked", "at": None})
+
+    def durable_audit(self):
+        from services.runtime.external_agent_consent_audit import SQLiteConsentAudit
+
+        directory = self.enterContext(TemporaryDirectory())
+        path = Path(directory) / "consent.sqlite"
+        identity = uuid4()
+        store = SQLiteConsentAudit.initialize(path, owner_id=OWNER, store_id=identity)
+        self.registry = LocalAgentConsent(OWNER, audit_store=store, max_audit_events=2, clock=lambda: self.now)
+        return path, identity
+
+    def test_durable_audit_reopens_only_bounded_metadata(self):
+        from services.runtime.external_agent_consent_audit import SQLiteConsentAudit
+
+        path, identity = self.durable_audit()
+        issued = self.registry.issue(self.template)
+        self.assertIsNotNone(issued)
+        self.now = None
+        self.assertTrue(self.registry.revoke(issued))
+        self.now = NOW + timedelta(seconds=1)
+        self.assertIsNotNone(self.registry.issue(self.template))
+
+        reopened_store = SQLiteConsentAudit(path, owner_id=OWNER, store_id=identity)
+        self.registry = LocalAgentConsent(OWNER, audit_store=reopened_store, max_audit_events=2, clock=lambda: self.now)
+        self.assertIsNone(self.reader(self.template)())
+        self.assertEqual([asdict(event) for event in self.registry.audit_snapshot()], [
+            {"action": "revoked", "at": None}, {"action": "issued", "at": self.now},
+        ])
+        with closing(sqlite3.connect(path)) as database:
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM audit_event").fetchone(), (2,))
+        raw = path.read_bytes()
+        for identifier in (OWNER, self.template.identity.agent_id, self.template.contact_id, self.binding.conversation_id):
+            self.assertNotIn(identifier.encode(), raw)
+
+    def test_durable_audit_failure_cannot_issue_and_never_prevents_revocation(self):
+        from services.runtime.external_agent_consent_audit import ConsentAuditUnavailable
+
+        path, _ = self.durable_audit()
+        issued = self.registry.issue(self.template)
+        self.assertIsNotNone(issued)
+        saved = path.with_suffix(".unavailable")
+        path.rename(saved)
+        self.assertIsNone(self.registry.issue(self.template))
+        self.assertEqual(self.reader(issued)(), issued)
+        self.assertTrue(self.registry.revoke(issued))
+        self.assertIsNone(self.reader(issued)())
+        with self.assertRaises(ConsentAuditUnavailable):
+            self.registry.audit_snapshot()
+        saved.rename(path)
+        with self.assertRaises(ConsentAuditUnavailable):
+            self.registry.audit_snapshot()
+        self.assertIsNone(self.registry.issue(self.template))
+
+    def test_durable_audit_rejects_wrong_owner_replacement_and_malformed_data(self):
+        from services.runtime.external_agent_consent_audit import ConsentAuditUnavailable, SQLiteConsentAudit
+
+        path, identity = self.durable_audit()
+        store = SQLiteConsentAudit(path, owner_id=OWNER, store_id=identity)
+        with self.assertRaises(ValueError):
+            LocalAgentConsent("other-owner", audit_store=store)
+        with self.assertRaises(ConsentAuditUnavailable):
+            SQLiteConsentAudit(path, owner_id="other-owner", store_id=identity).snapshot(2)
+        with self.assertRaises(ConsentAuditUnavailable):
+            SQLiteConsentAudit(path, owner_id=OWNER, store_id=uuid4()).snapshot(2)
+        with closing(sqlite3.connect(path)) as database, database:
+            database.execute("INSERT INTO audit_event (action, at) VALUES (?, ?)", ("issued", "invalid-time"))
+        with self.assertRaises(ConsentAuditUnavailable):
+            self.registry.audit_snapshot()
+        self.assertIsNone(self.registry.issue(self.template))
+        with closing(sqlite3.connect(path)) as database, database:
+            database.execute("PRAGMA ignore_check_constraints = ON")
+            database.execute("UPDATE audit_event SET at = ?", (b"unexpected binary timestamp",))
+        self.assertIsNone(self.registry.issue(self.template))
+
+        path.rename(path.with_suffix(".archived"))
+        SQLiteConsentAudit.initialize(path, owner_id=OWNER, store_id=identity)
+        self.assertIsNone(self.registry.issue(self.template))
+
+    def test_durable_audit_initialization_can_retry_after_schema_failure(self):
+        from services.runtime.external_agent_consent_audit import ConsentAuditUnavailable, SQLiteConsentAudit
+
+        directory = self.enterContext(TemporaryDirectory())
+        path = Path(directory) / "consent.sqlite"
+        identity = uuid4()
+        with patch.dict("services.runtime.external_agent_consent_audit._SCHEMA",
+                        {"duplicate": "CREATE TABLE audit_event (duplicate INTEGER)"}):
+            with self.assertRaises(ConsentAuditUnavailable):
+                SQLiteConsentAudit.initialize(path, owner_id=OWNER, store_id=identity)
+        self.assertFalse(path.exists())
+        store = SQLiteConsentAudit.initialize(path, owner_id=OWNER, store_id=identity)
+        self.assertEqual(store.snapshot(2), ())
+
+    def test_failed_initialization_leaves_a_replacement_file_alone(self):
+        from services.runtime.external_agent_consent_audit import ConsentAuditUnavailable, SQLiteConsentAudit
+
+        directory = self.enterContext(TemporaryDirectory())
+        path = Path(directory) / "consent.sqlite"
+        replacement = b"replacement marker"
+
+        def replace_writable_file(**_):
+            path.rename(path.with_suffix(".original"))
+            path.write_bytes(replacement)
+            path.chmod(0o600)
+            raise ConsentAuditUnavailable("interrupted initialization")
+
+        with patch.object(SQLiteConsentAudit, "_transaction", side_effect=replace_writable_file):
+            with self.assertRaises(ConsentAuditUnavailable):
+                SQLiteConsentAudit.initialize(path, owner_id=OWNER, store_id=uuid4())
+        self.assertEqual(path.read_bytes(), replacement)
 
     async def test_revocation_and_reissue_in_flight_blocks_old_runtime_result(self):
         first = self.registry.issue(self.template)
