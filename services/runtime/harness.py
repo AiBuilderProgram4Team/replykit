@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import json
 import math
@@ -5,10 +7,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from starter.contracts import ContractViolation, validate_payload
 from starter.guards import ContextBinding, may_use_provider
+
+if TYPE_CHECKING:
+    from services.runtime.skill_exchange import ImportPermit, SkillQuarantine
+    from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 
 
 SUPPORTED_TASKS = frozenset({"reply", "understand", "review"})
@@ -60,6 +67,7 @@ class GenerationInput:
     task: str
     intent: str = field(repr=False)
     context: dict[str, Any] = field(repr=False)
+    skill_guidance: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,27 @@ class Provider:
     model_revision: str
     generate: Callable[[GenerationInput], Awaitable[bytes]]
     is_cloud: bool = False
+    accepts_skill_guidance: bool = False
+
+
+@dataclass(frozen=True)
+class InstalledSkillSelection:
+    owner_id: str
+    scope: UUID
+    pin: SkillPackagePin
+    generation: UUID
+    registry: SkillQuarantine = field(repr=False)
+    current_permits: Callable[[], tuple[ImportPermit, ...]] = field(repr=False)
+
+    def resolve(self) -> VerifiedSkillPackage | None:
+        if type(self.generation) is not UUID:
+            return None
+        try:
+            return self.registry.resolve_installed(
+                self.pin, self.current_permits(), scope=self.scope, expected_generation=self.generation,
+            )
+        except Exception:
+            return None
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -180,6 +209,7 @@ async def execute(
     budget: Budget = Budget(),
     clock: Callable[[], datetime] = _utc_now,
     reserve_dispatch: Callable[[], Awaitable[Failure | None]] | None = None,
+    installed_skill: InstalledSkillSelection | None = None,
 ) -> dict[str, Any] | Failure:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget.timeout_seconds
@@ -237,6 +267,26 @@ async def execute(
         return Failure.EXPIRED
     deadline = min(deadline, loop.time() + (expiry - now).total_seconds())
 
+    route = request["task"]
+    package = None
+    guidance = None
+    skill_versions = []
+    if installed_skill is not None:
+        if (type(installed_skill) is not InstalledSkillSelection or installed_skill.owner_id != owner_id
+                or provider.is_cloud or provider.accepts_skill_guidance is not True):
+            return Failure.POLICY_BLOCKED
+        package = installed_skill.resolve()
+        if package is None or route not in package.capabilities or package.permissions != frozenset({"selected_context"}):
+            return Failure.POLICY_BLOCKED
+        if (package.context_requirements and not context["draft"].strip()
+                and not any(message["text"].strip() for message in context["messages"])):
+            return Failure.POLICY_BLOCKED
+        guidance = package.guidance()
+        if len(raw) + len(guidance.encode("utf-8")) > budget.max_request_bytes:
+            return Failure.REQUEST_TOO_LARGE
+        pin = package.pin
+        skill_versions.append(f"{pin.name}@{pin.version}#{pin.digest}")
+
     envelope = {
         "request_id": request["request_id"],
         "conversation_id": scope.binding.conversation_id,
@@ -245,11 +295,13 @@ async def execute(
         "draft_version": scope.binding.draft_version,
         "expires_at": expiry.isoformat().removesuffix("+00:00") + "Z",
         "model_revision": provider.model_revision,
-        "skill_versions": [],
+        "skill_versions": skill_versions,
     }
 
     def gate() -> Failure | None:
         if _read_scope(authorized_scope) != scope:
+            return Failure.POLICY_BLOCKED
+        if installed_skill is not None and installed_skill.resolve() is not package:
             return Failure.POLICY_BLOCKED
         try:
             if _as_utc(clock()) >= expiry:
@@ -263,13 +315,12 @@ async def execute(
     if failure := gate():
         return failure
 
-    route = request["task"]
     if route not in SUPPORTED_TASKS:
         abstention = _bound_result(_abstain(envelope, "unsupported_task"), budget.max_response_bytes)
         return gate() or abstention
     evidence = frozenset(message["source_ref"] for message in context["messages"])
     prompt = GenerationInput(
-        route, request["intent"], {"messages": context["messages"], "draft": context["draft"]},
+        route, request["intent"], {"messages": context["messages"], "draft": context["draft"]}, guidance,
     )
 
     async def invoke() -> bytes | Failure:

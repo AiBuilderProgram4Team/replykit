@@ -37,7 +37,7 @@ Owner decisions still include the licensed distribution scope, pricing, public p
 
 ### Confirmed product direction · 2026-12-11
 
-- The iOS Skills page opens the built-in Reply, Understand and Draft Review workflows. These use the existing local actions. Personal imports and the marketplace are follow-up work.
+- The iOS Skills page opens the built-in Reply, Understand and Draft Review workflows. The local Python runtime can install a reviewed declarative package and run its approved guidance through an opted-in adapter. Phone import and activation, durable operator approvals and the marketplace are follow-up work. [U23 evidence](evidence/U23.md)
 - The private managed Demo uses a server-side OpenRouter key. Its iOS share panel can show usage, set an optional dispatch cap and accept up to three screenshots. Open-ended enrollment automatically renews short-lived access on opening the share panel while the pinned Gateway remains running. Hosted enrollment and monthly account usage remain open. [I03 evidence](evidence/I03.md)
 - The iOS Settings page can check and remember a self-hosted HTTPS gateway. The probe sends no conversation or credentials. Authenticated routing and QR pairing remain open.
 - The iOS screenshot share panel can create or select a person before analysis and explicitly archive the current excerpt from the results. The encrypted inbox imports into the containing app. The flow passed native Simulator replay. The dedicated People App Group still needs provisioning in the two iOS targets before installation. [U15 evidence](evidence/U15.md)

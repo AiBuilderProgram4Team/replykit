@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from services.runtime.gateway_quota import QuotaUnavailable, SQLiteDispatchQuota
-from services.runtime.harness import Authority, Budget, Failure, GenerationInput, Provider, execute
+from services.runtime.harness import Authority, Budget, Failure, GenerationInput, InstalledSkillSelection, Provider, execute
 
 
 _HTTP_FAILURES = {
@@ -58,6 +58,7 @@ class GatewayAccount:
     provider: Provider
     limits: AccountLimits | None
     quota_id: UUID | None = None
+    installed_skill: InstalledSkillSelection | None = None
 
 
 @dataclass
@@ -102,6 +103,7 @@ class _Route:
     capacity: asyncio.Lock
     transport_capacity: asyncio.Lock
     usage: _AccountUsage | None
+    installed_skill: InstalledSkillSelection | None
 
     @classmethod
     def for_account(cls, account: GatewayAccount, usage: _AccountUsage | None) -> "_Route":
@@ -114,7 +116,7 @@ class _Route:
 
         return cls(
             account.owner_id, account.authorized_scope, replace(provider, generate=generate),
-            asyncio.Lock(), transport_capacity, usage,
+            asyncio.Lock(), transport_capacity, usage, account.installed_skill,
         )
 
 
@@ -202,9 +204,10 @@ def create_app(
     budget: Budget = Budget(),
     clock: Callable[[], datetime] = _utc_now,
     synthetic_request: dict[str, Any] | None = None,
+    installed_skill: InstalledSkillSelection | None = None,
 ) -> FastAPI:
     return _build_app(
-        (GatewayAccount(bearer_token, owner_id, authorized_scope, provider, None),),
+        (GatewayAccount(bearer_token, owner_id, authorized_scope, provider, None, installed_skill=installed_skill),),
         budget=budget, clock=clock, monotonic=_monotonic, synthetic_request=synthetic_request,
     )
 
@@ -304,6 +307,7 @@ def _build_app(
                             raw, owner_id=route.owner_id, authorized_scope=route.authorized_scope,
                             provider=route.provider, budget=replace(budget, timeout_seconds=remaining), clock=clock,
                             reserve_dispatch=usage.reserve_dispatch if usage is not None else None,
+                            installed_skill=route.installed_skill,
                         ),
                     )
             except TimeoutError:

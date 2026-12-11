@@ -13,7 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from services.runtime import skill_checkpoint
+from services.runtime import skill_checkpoint, skill_exchange
 from services.runtime.skill_checkpoint import (
     ArchiveRevisionGrant, ForkRevisionGrant, LocalRevisionGrant, reopen_checkpoint, write_checkpoint,
 )
@@ -220,6 +220,157 @@ class SkillExchangeTests(unittest.TestCase):
                 with self.assertRaisesRegex(SkillExchangeRejected, "built-in"):
                     quarantine.review_installation((permit,), scope=self.scope)
                 self.assertEqual(quarantine.current(name, scope=self.scope), staged)
+
+    def test_installation_requires_explicit_current_approval_once(self):
+        source = self.make_package()
+        package, permit = self.stage(source)
+        permits = (permit,)
+        review = self.exchange.review_installation(permits, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.resolve_installed(permit.pin, permits, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.install(review, permits, scope=self.scope)
+
+        approval = skill_exchange.SkillInstallationApproval(self.scope, review.review_id)
+        approved = frozenset({approval})
+        altered = replace(review, entries=(replace(review.entries[0], license="Synthetic changed license"),))
+        for proposed, grants, scope, authority in (
+            (altered, permits, self.scope, approved),
+            (review, permits, self.other_scope, approved),
+            (review, permits, self.scope, frozenset({replace(approval, scope=self.other_scope)})),
+            (review, (replace(permit, permission_ceiling=frozenset()),), self.scope, approved),
+        ):
+            with self.assertRaises(SkillExchangeRejected):
+                self.exchange.install(proposed, grants, scope=scope, trusted_approvals=authority)
+
+        (source / "SKILL.md").write_text("Synthetic change after review.", encoding="utf-8")
+        installed = self.exchange.install(review, permits, scope=self.scope, trusted_approvals=approved)
+        self.assertEqual(installed.pins, (permit.pin,))
+        self.assertEqual(self.exchange.resolve_installed(permit.pin, permits, scope=self.scope), package.package)
+        for _ in range(2):
+            with self.assertRaises(SkillExchangeRejected):
+                self.exchange.install(review, permits, scope=self.scope, trusted_approvals=approved)
+        fresh = self.exchange.review_installation(permits, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.install(fresh, permits, scope=self.scope, trusted_approvals=approved)
+        self.assertEqual(self.exchange.installed(scope=self.scope), installed)
+
+    def test_resolving_a_skill_revalidates_the_installed_dependency_closure(self):
+        base, base_permit = self.stage(self.make_package("synthetic-foundation"))
+        _, independent = self.stage(self.make_package("synthetic-unrelated"))
+        reply, reply_permit = self.stage(
+            self.make_package(dependencies=[base.package.pin]),
+            known_dependencies={base.package.pin.name: base.package},
+        )
+        grants = (reply_permit, independent, base_permit)
+        review = self.exchange.review_installation(grants, scope=self.scope)
+        approved = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        installed = self.exchange.install(review, grants, scope=self.scope, trusted_approvals=approved)
+        self.assertEqual(self.exchange.resolve_installed(reply_permit.pin, (base_permit, reply_permit), scope=self.scope),
+                         reply.package)
+        for invalid in (
+            (reply_permit,),
+            (reply_permit, reply_permit),
+            (base_permit, independent),
+            (replace(base_permit, scope=self.other_scope), reply_permit),
+            (replace(base_permit, permission_ceiling=frozenset()), reply_permit),
+            (replace(base_permit, pin=replace(base_permit.pin, digest="b" * 64)), reply_permit),
+        ):
+            with self.assertRaises(SkillExchangeRejected):
+                self.exchange.resolve_installed(reply_permit.pin, invalid, scope=self.scope)
+
+        update, update_permit = self.stage(
+            self.make_package(version="2.0.0", dependencies=[base.package.pin]),
+            known_dependencies={base.package.pin.name: base.package},
+        )
+        replacement = self.exchange.review_installation((update_permit, independent, base_permit), scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.install(replacement, grants, scope=self.scope, trusted_approvals=approved)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.resolve_installed(update.package.pin, (base_permit, update_permit), scope=self.scope)
+        self.assertEqual(self.exchange.installed(scope=self.scope), installed)
+        self.assertEqual(self.exchange.resolve_installed(reply_permit.pin, (base_permit, reply_permit), scope=self.scope),
+                         reply.package)
+
+    def test_uninstall_and_checkpoint_reopen_require_fresh_approval(self):
+        source = self.make_package()
+        _, permit = self.stage(source)
+        permits = (permit,)
+        review = self.exchange.review_installation(permits, scope=self.scope)
+        approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        installed = self.exchange.install(review, permits, scope=self.scope, trusted_approvals=approval)
+        pending = self.exchange.review_installation(permits, scope=self.scope)
+        pending_approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, pending.review_id)})
+
+        path = self.root.resolve() / "installed-skill.json"
+        digest = write_checkpoint(path, self.exchange, scope=self.scope)
+        reopened = reopen_checkpoint(path, expected_digest=digest, scope=self.scope,
+                                     grants={permit.pin: LocalRevisionGrant(permit, source)})
+        self.assertEqual(reopened.installed(scope=self.scope).pins, ())
+        with self.assertRaises(SkillExchangeRejected):
+            reopened.install(pending, permits, scope=self.scope, trusted_approvals=pending_approval)
+
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.uninstall(installed.generation, scope=self.other_scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.uninstall(uuid4(), scope=self.scope)
+        self.exchange.uninstall(installed.generation, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.resolve_installed(permit.pin, permits, scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.install(pending, permits, scope=self.scope, trusted_approvals=pending_approval)
+        fresh = self.exchange.review_installation(permits, scope=self.scope)
+        authority = frozenset({skill_exchange.SkillInstallationApproval(self.scope, fresh.review_id)})
+        restored = self.exchange.install(fresh, permits, scope=self.scope, trusted_approvals=authority)
+        self.assertEqual(restored.pins, (permit.pin,))
+        self.assertNotEqual(restored.generation, installed.generation)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.resolve_installed(permit.pin, permits, scope=self.scope,
+                                            expected_generation=installed.generation)
+        self.assertEqual(self.exchange.resolve_installed(permit.pin, permits, scope=self.scope,
+                                                          expected_generation=restored.generation).pin, permit.pin)
+
+    def test_update_and_rollback_publish_only_newly_approved_revisions(self):
+        original, original_permit = self.stage(self.make_package())
+        original_review = self.exchange.review_installation((original_permit,), scope=self.scope)
+        original_approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, original_review.review_id)})
+        self.exchange.install(original_review, (original_permit,), scope=self.scope, trusted_approvals=original_approval)
+        _, update_permit = self.stage(self.make_package(version="2.0.0"))
+        update_review = self.exchange.review_installation((update_permit,), scope=self.scope)
+        update_approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, update_review.review_id)})
+        self.exchange.install(update_review, (update_permit,), scope=self.scope, trusted_approvals=update_approval)
+
+        self.exchange.restore(original_permit)
+        self.assertEqual(self.exchange.installed(scope=self.scope).pins, (update_permit.pin,))
+        restored_review = self.exchange.review_installation((original_permit,), scope=self.scope)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.install(original_review, (original_permit,), scope=self.scope,
+                                  trusted_approvals=original_approval)
+        restored_approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, restored_review.review_id)})
+        self.exchange.install(restored_review, (original_permit,), scope=self.scope, trusted_approvals=restored_approval)
+        self.assertEqual(self.exchange.resolve_installed(original_permit.pin, (original_permit,), scope=self.scope),
+                         original.package)
+        with self.assertRaises(SkillExchangeRejected):
+            self.exchange.resolve_installed(update_permit.pin, (update_permit,), scope=self.scope)
+
+    def test_two_concurrent_installs_can_consume_one_approval_only_once(self):
+        _, permit = self.stage(self.make_package())
+        permits = (permit,)
+        review = self.exchange.review_installation(permits, scope=self.scope)
+        approval = frozenset({skill_exchange.SkillInstallationApproval(self.scope, review.review_id)})
+        barrier = Barrier(2)
+
+        def attempt():
+            barrier.wait(timeout=5)
+            try:
+                return self.exchange.install(review, permits, scope=self.scope, trusted_approvals=approval)
+            except SkillExchangeRejected:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = tuple(pool.map(lambda _: attempt(), range(2)))
+        self.assertEqual([outcome for outcome in outcomes if outcome is not None],
+                         [self.exchange.installed(scope=self.scope)])
 
     def test_deselection_preserves_dependency_edges_and_reopens_unselected_history(self):
         original_path = self.make_package("synthetic-rules")

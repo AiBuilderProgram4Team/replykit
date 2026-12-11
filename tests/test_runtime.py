@@ -6,7 +6,10 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from services.runtime.harness import Authority, Budget, Failure, Provider, execute
 from starter.contracts import validate_payload
@@ -22,6 +25,36 @@ OUTPUT_FIELDS = ("status", "candidates", "facts", "hypotheses", "limitations")
 def wire(value):
     return json.dumps(value, ensure_ascii=False).encode("utf-8")
 
+
+def installed_skill_fixture():
+    from services.runtime.harness import InstalledSkillSelection
+    from services.runtime.skill_exchange import ImportPermit, SkillInstallationApproval, SkillQuarantine
+    from services.runtime.skill_package import verify_skill_package
+
+    scope = uuid4()
+    registry = SkillQuarantine(scope)
+    with TemporaryDirectory() as workspace:
+        directory = Path(workspace) / "synthetic-timing"
+        directory.mkdir()
+        skill = (b"---\nname: synthetic-timing\ndescription: SYNTHETIC_METADATA\n---\n"
+                 b"Ask a brief question about the missing day.\n")
+        (directory / "SKILL.md").write_bytes(skill)
+        (directory / "manifest.yaml").write_bytes(wire({
+            "format": "replykit-skill/v1", "runtime": "replykit-runtime/v1", "name": directory.name, "version": "1.0.0",
+            "capabilities": ["reply"], "permissions": ["selected_context"], "context_requirements": ["selected_context"],
+            "dependencies": [], "provenance": {"source": "fixture/source", "revision": "a" * 40, "license": "MIT"},
+            "integrity": {"SKILL.md": sha256(skill).hexdigest()},
+        }))
+        pin = verify_skill_package(directory).pin
+        permits = [ImportPermit(scope, pin, frozenset({"selected_context"}))]
+        registry.stage_local(directory, permits[0])
+        review = registry.review_installation(tuple(permits), scope=scope)
+        generation = registry.install(
+            review, tuple(permits), scope=scope,
+            trusted_approvals=frozenset({SkillInstallationApproval(scope, review.review_id)}),
+        ).generation
+    selection = InstalledSkillSelection(OWNER, scope, pin, generation, registry, lambda: tuple(permits))
+    return selection, permits
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -108,6 +141,92 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(field=field):
                 result = await self.run_request(raw=wire({**self.request, field: data}))
                 self.assertEqual(result, Failure.POLICY_BLOCKED)
+        self.assertEqual(self.calls, [])
+
+    async def test_local_runtime_uses_the_approved_artifact_with_an_exact_receipt(self):
+        selection, _ = installed_skill_fixture()
+        result = await execute(
+            wire(self.request), owner_id=OWNER, authorized_scope=lambda: self.scope,
+            provider=replace(self.provider, accepts_skill_guidance=True), clock=lambda: NOW,
+            installed_skill=selection,
+        )
+        validate_payload("result.schema.json", result)
+        self.assertEqual(result["skill_versions"], [f"synthetic-timing@1.0.0#{selection.pin.digest}"])
+        prompt, = self.calls
+        self.assertEqual(prompt.skill_guidance, "Ask a brief question about the missing day.")
+        self.assertNotIn(prompt.skill_guidance, repr(prompt))
+        self.assertEqual(prompt.context, {"messages": self.request["context"]["messages"], "draft": ""})
+
+    async def test_installed_skill_requires_current_owner_grants_and_an_opted_in_local_provider(self):
+        selection, permits = installed_skill_fixture()
+        provider = replace(self.provider, accepts_skill_guidance=True)
+        self.request["policy"]["allow_cloud"] = True
+        self.scope = replace(self.scope, allow_cloud=True)
+        for candidate, route in (
+            (selection, self.provider),
+            (selection, replace(provider, is_cloud=True)),
+            (replace(selection, owner_id="another-owner"), provider),
+            (replace(selection, generation=uuid4()), provider),
+            (replace(selection, generation=None), provider),
+        ):
+            with self.subTest(candidate=candidate, route=route):
+                self.assertEqual(await execute(
+                    wire(self.request), owner_id=OWNER, authorized_scope=lambda: self.scope,
+                    provider=route, clock=lambda: NOW, installed_skill=candidate,
+                ), Failure.POLICY_BLOCKED)
+        permits.clear()
+        self.assertEqual(await execute(
+            wire(self.request), owner_id=OWNER, authorized_scope=lambda: self.scope,
+            provider=provider, clock=lambda: NOW, installed_skill=selection,
+        ), Failure.POLICY_BLOCKED)
+        self.assertEqual(self.calls, [])
+
+    async def test_revocation_during_generation_discards_the_skill_result(self):
+        selection, permits = installed_skill_fixture()
+
+        async def generate(prompt):
+            permits.clear()
+            return await self.generate(prompt)
+
+        result = await execute(
+            wire(self.request), owner_id=OWNER, authorized_scope=lambda: self.scope,
+            provider=replace(self.provider, accepts_skill_guidance=True, generate=generate),
+            clock=lambda: NOW, installed_skill=selection,
+        )
+        self.assertEqual(result, Failure.POLICY_BLOCKED)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_reinstalling_same_pin_does_not_restore_an_in_flight_result(self):
+        from services.runtime.skill_exchange import SkillInstallationApproval
+
+        selection, permits = installed_skill_fixture()
+
+        async def generate(prompt):
+            registry, scope = selection.registry, selection.scope
+            registry.uninstall(selection.generation, scope=scope)
+            review = registry.review_installation(tuple(permits), scope=scope)
+            registry.install(review, tuple(permits), scope=scope,
+                             trusted_approvals=frozenset({SkillInstallationApproval(scope, review.review_id)}))
+            return await self.generate(prompt)
+
+        result = await execute(
+            wire(self.request), owner_id=OWNER, authorized_scope=lambda: self.scope,
+            provider=replace(self.provider, accepts_skill_guidance=True, generate=generate),
+            clock=lambda: NOW, installed_skill=selection,
+        )
+        self.assertEqual(result, Failure.POLICY_BLOCKED)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_installed_skill_requiring_context_denies_blank_messages_and_draft(self):
+        selection, _ = installed_skill_fixture()
+        self.request["context"]["messages"][0]["text"] = "   "
+        self.request["context"]["draft"] = "\t"
+        result = await execute(
+            wire(self.request), owner_id=OWNER, authorized_scope=lambda: self.scope,
+            provider=replace(self.provider, accepts_skill_guidance=True), clock=lambda: NOW,
+            installed_skill=selection,
+        )
+        self.assertEqual(result, Failure.POLICY_BLOCKED)
         self.assertEqual(self.calls, [])
 
     async def test_provider_permissions_intersect_wire_and_trusted_policy(self):

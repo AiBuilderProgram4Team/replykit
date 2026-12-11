@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+import test_runtime
 from services.runtime.gateway import create_app
 from services.runtime.harness import Authority, Budget, Provider
 from starter.contracts import validate_payload
@@ -105,6 +106,21 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((status, received, self.calls), (401, 0, 0))
         self.assertEqual(result, {"error": "unauthorized"})
+
+    async def test_authenticated_route_uses_its_local_installed_skill_and_denies_after_uninstall(self):
+        selection, _ = test_runtime.installed_skill_fixture()
+        app = create_app(
+            bearer_token=self.token, owner_id=self.authority.owner_id, authorized_scope=lambda: self.authority,
+            provider=replace(self.provider, accepts_skill_guidance=True), clock=lambda: CLOCK,
+            installed_skill=selection,
+        )
+        status, result, _ = await self.send(app)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["skill_versions"], [f"synthetic-timing@1.0.0#{selection.pin.digest}"])
+        self.assertEqual(self.calls, 1)
+        selection.registry.uninstall(selection.generation, scope=selection.scope)
+        status, result, _ = await self.send(app)
+        self.assertEqual((status, result, self.calls), (403, {"error": "policy_blocked"}, 1))
 
     async def test_unambiguous_auth_header_required(self):
         for headers in (

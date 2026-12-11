@@ -43,6 +43,10 @@ class VerifiedSkillPackage:
     license: str
     documents: tuple[tuple[str, bytes], ...] = field(repr=False)
 
+    def guidance(self) -> str:
+        _, body = _skill_sections(dict(self.documents)["SKILL.md"].decode("utf-8"))
+        return body
+
 
 class _DeclarativeLoader(yaml.SafeLoader):
     depth = 0
@@ -102,22 +106,24 @@ def _read_package(directory: Path) -> dict[str, bytes]:
         os.close(fd)
 
 
-def _frontmatter(document: str) -> object:
+def _skill_sections(document: str) -> tuple[str, str]:
     opening, *rest = document.splitlines()
     if opening != "---" or "---" not in rest:
         raise SkillPackageRejected("invalid Agent Skills frontmatter")
     closing = rest.index("---")
-    if not any(line.strip() for line in rest[closing + 1:]):
+    body = "\n".join(rest[closing + 1:]).strip()
+    if not body:
         raise SkillPackageRejected("empty skill instructions")
-    return yaml.load("\n".join(rest[:closing]), Loader=_DeclarativeLoader)
+    return "\n".join(rest[:closing]), body
 
 
 def _package_contract(files: dict[str, bytes]) -> dict:
     documents = {name: raw.decode("utf-8") for name, raw in files.items()}
     if any("\x00" in document for document in documents.values()):
         raise SkillPackageRejected("unsupported package encoding")
+    frontmatter, _ = _skill_sections(documents["SKILL.md"])
     record = {"manifest": yaml.load(documents["manifest.yaml"], Loader=_DeclarativeLoader),
-              "frontmatter": _frontmatter(documents["SKILL.md"])}
+              "frontmatter": yaml.load(frontmatter, Loader=_DeclarativeLoader)}
     for name, key in _DECLARATIONS.items():
         if name not in documents:
             continue

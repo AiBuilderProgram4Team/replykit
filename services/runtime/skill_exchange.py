@@ -93,6 +93,23 @@ class SkillInstallationReview:
     scope: UUID
     selection_revision: UUID
     entries: tuple[SkillRevisionEvidence, ...]
+    review_id: UUID
+
+
+@dataclass(frozen=True)
+class SkillInstallationApproval:
+    scope: UUID
+    review_id: UUID
+
+
+@dataclass(frozen=True)
+class InstalledSkillSet:
+    generation: UUID
+    _packages: tuple[VerifiedSkillPackage, ...] = field(repr=False)
+
+    @property
+    def pins(self) -> tuple[SkillPackagePin, ...]:
+        return tuple(package.pin for package in self._packages)
 
 
 @dataclass(frozen=True)
@@ -208,12 +225,20 @@ def _check_selected(revisions: Mapping[str, StagedSkill]) -> None:
 _VerifyPackage = Callable[[VerifiedSkillPackage | None, dict[str, VerifiedSkillPackage]], VerifiedSkillPackage]
 
 
+def _valid_pin(pin: object) -> bool:
+    return type(pin) is SkillPackagePin and all(
+        type(value) is str for value in (pin.name, pin.version, pin.digest)
+    )
+
+
 class SkillQuarantine:
     def __init__(self, scope: UUID):
         self._scope = scope
         self._history: dict[tuple[str, str], StagedSkill] = {}
         self._selected: dict[str, StagedSkill] = {}
         self._selection_revision = uuid4()
+        self._pending_installation: SkillInstallationReview | None = None
+        self._installed = InstalledSkillSet(uuid4(), ())
         self._pending_share: _PendingShare | None = None
         self._lock = RLock()
 
@@ -257,53 +282,131 @@ class SkillQuarantine:
     def _selected_packages(self) -> dict[str, VerifiedSkillPackage]:
         return {name: skill.package for name, skill in self._selected.items()}
 
+    def _permits_by_pin(self, permits: tuple[ImportPermit, ...]) -> dict[SkillPackagePin, ImportPermit]:
+        if type(permits) is not tuple:
+            raise SkillExchangeRejected("invalid installation permits")
+        approved: dict[SkillPackagePin, ImportPermit] = {}
+        for permit in permits:
+            if (type(permit) is not ImportPermit or not _valid_pin(permit.pin)
+                    or type(permit.permission_ceiling) is not frozenset
+                    or any(type(permission) is not str for permission in permit.permission_ceiling)):
+                raise SkillExchangeRejected("invalid installation permit")
+            self._require_scope(permit.scope)
+            if permit.pin in approved:
+                raise SkillExchangeRejected("installation requires one permit per skill pin")
+            approved[permit.pin] = permit
+        return approved
+
+    def _installation_selection(self, permits: tuple[ImportPermit, ...]) -> tuple[StagedSkill, ...]:
+        approved = self._permits_by_pin(permits)
+        if approved.keys() != {revision.package.pin for revision in self._selected.values()}:
+            raise SkillExchangeRejected("installation review requires exact selected pins")
+        for permit in approved.values():
+            revision = self._authorized_revision(permit)
+            if revision.package.pin.name in _RESERVED_SKILL_NAMES:
+                raise SkillExchangeRejected("installation review cannot shadow a built-in skill")
+        _check_selected(self._selected)
+        dependencies = {
+            name: tuple(sorted(pin.name for pin in self._selected[name].package.dependencies))
+            for name in sorted(self._selected)
+        }
+        try:
+            order = tuple(TopologicalSorter(dependencies).static_order())
+        except CycleError:
+            raise SkillExchangeRejected("selected skill dependency cycle") from None
+        return tuple(self._selected[name] for name in order)
+
     def review_installation(
         self, permits: tuple[ImportPermit, ...], *, scope: UUID
     ) -> SkillInstallationReview:
         self._require_scope(scope)
         with self._lock:
-            if type(permits) is not tuple or len(permits) != len(self._selected):
-                raise SkillExchangeRejected("installation review requires one permit per selected skill")
-            approved: set[str] = set()
-            for permit in permits:
-                if (type(permit) is not ImportPermit or type(permit.pin) is not SkillPackagePin
-                        or any(type(value) is not str for value in (
-                            permit.pin.name, permit.pin.version, permit.pin.digest,
-                        ))
-                        or type(permit.permission_ceiling) is not frozenset
-                        or any(type(permission) is not str for permission in permit.permission_ceiling)):
-                    raise SkillExchangeRejected("invalid installation review permit")
-                revision = self._authorized_revision(permit)
-                name = revision.package.pin.name
-                if name in approved or self._selected.get(name) != revision:
-                    raise SkillExchangeRejected("installation review requires exact selected pins")
-                if name in _RESERVED_SKILL_NAMES:
-                    raise SkillExchangeRejected("installation review cannot shadow a built-in skill")
-                approved.add(name)
-            _check_selected(self._selected)
-            dependencies = {
-                name: tuple(sorted(pin.name for pin in self._selected[name].package.dependencies))
-                for name in sorted(approved)
-            }
-            try:
-                order = tuple(TopologicalSorter(dependencies).static_order())
-            except CycleError:
-                raise SkillExchangeRejected("selected skill dependency cycle") from None
+            selected = self._installation_selection(permits)
+            if self._pending_installation is not None:
+                return self._pending_installation
             entries = tuple(
-                _revision_evidence(self._selected[name].package, self._selected[name].git_commit)
-                for name in order
+                _revision_evidence(revision.package, revision.git_commit) for revision in selected
             )
-            return SkillInstallationReview(scope, self._selection_revision, entries)
+            review = SkillInstallationReview(scope, self._selection_revision, entries, uuid4())
+            self._pending_installation = review
+            return review
+
+    def _reviewed_installation(
+        self, review: SkillInstallationReview, permits: tuple[ImportPermit, ...]
+    ) -> tuple[StagedSkill, ...]:
+        if (type(review) is not SkillInstallationReview or type(review.review_id) is not UUID
+                or review != self._pending_installation):
+            raise SkillExchangeRejected("installation review is no longer valid")
+        return self._installation_selection(permits)
 
     def validate_installation_review(
         self, review: SkillInstallationReview, permits: tuple[ImportPermit, ...], *, scope: UUID,
     ) -> None:
         self._require_scope(scope)
         with self._lock:
-            if (type(review) is not SkillInstallationReview or review.scope != scope
-                    or review.selection_revision != self._selection_revision
-                    or review != self.review_installation(permits, scope=scope)):
-                raise SkillExchangeRejected("installation review is no longer valid")
+            self._reviewed_installation(review, permits)
+
+    def install(
+        self, review: SkillInstallationReview, permits: tuple[ImportPermit, ...], *, scope: UUID,
+        trusted_approvals: frozenset[SkillInstallationApproval] = frozenset(),
+    ) -> InstalledSkillSet:
+        self._require_scope(scope)
+        with self._lock:
+            selected = self._reviewed_installation(review, permits)
+            if type(trusted_approvals) is not frozenset or not any(
+                type(approval) is SkillInstallationApproval
+                and type(approval.scope) is UUID and approval.scope == scope
+                and type(approval.review_id) is UUID and approval.review_id == review.review_id
+                for approval in trusted_approvals
+            ):
+                raise SkillExchangeRejected("installation requires exact trusted approval")
+            self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
+            self._pending_installation = None
+            return self._installed
+
+    def installed(self, *, scope: UUID) -> InstalledSkillSet:
+        self._require_scope(scope)
+        with self._lock:
+            return self._installed
+
+    def uninstall(self, expected_generation: UUID, *, scope: UUID) -> InstalledSkillSet:
+        self._require_scope(scope)
+        with self._lock:
+            if type(expected_generation) is not UUID or self._installed.generation != expected_generation:
+                raise SkillExchangeRejected("uninstallation requires the current installed generation")
+            self._installed = InstalledSkillSet(uuid4(), ())
+            self._pending_installation = None
+            return self._installed
+
+    def resolve_installed(
+        self, pin: SkillPackagePin, permits: tuple[ImportPermit, ...], *, scope: UUID,
+        expected_generation: UUID | None = None,
+    ) -> VerifiedSkillPackage:
+        self._require_scope(scope)
+        with self._lock:
+            if expected_generation is not None and (
+                type(expected_generation) is not UUID or self._installed.generation != expected_generation
+            ):
+                raise SkillExchangeRejected("installed skills changed")
+            packages = {package.pin: package for package in self._installed._packages}
+            if not _valid_pin(pin) or pin not in packages:
+                raise SkillExchangeRejected("skill pin is not installed")
+            grants = self._permits_by_pin(permits)
+            remaining = [pin]
+            required: set[SkillPackagePin] = set()
+            while remaining:
+                current_pin = remaining.pop()
+                if current_pin in required:
+                    continue
+                package = packages.get(current_pin)
+                permit = grants.get(current_pin)
+                if package is None or permit is None or not package.permissions <= permit.permission_ceiling:
+                    raise SkillExchangeRejected("installed skill or dependency lacks current permission")
+                required.add(current_pin)
+                remaining.extend(package.dependencies)
+            if grants.keys() != required:
+                raise SkillExchangeRejected("installed skill requires exact dependency permits")
+            return packages[pin]
 
     def _checkpoint(self, scope: UUID) -> tuple[tuple[StagedSkill, ...], tuple[SkillPackagePin, ...]]:
         self._require_scope(scope)
@@ -338,6 +441,7 @@ class SkillQuarantine:
     def _replace_selection(self, revisions: dict[str, StagedSkill]) -> None:
         self._selected = revisions
         self._selection_revision = uuid4()
+        self._pending_installation = None
         self._pending_share = None
 
     def stage_local(self, directory: Path, permit: ImportPermit) -> StagedSkill:

@@ -344,6 +344,20 @@ Feature: Verified context, learning, decision routing, and skills
     Then no private material is shared
     And the previously installed version stays active until required approval and validation succeed
 
+  @FR-FULL-023
+  Scenario: An exact installation approval enables local guidance for the authorized owner
+    Given a selected declarative skill and a current explicit approval for its exact installation review
+    When the host runs a compatible request with a local adapter configured to accept skill guidance
+    Then the adapter receives only the selected guidance body and the authorized context
+    And the result records the exact skill revision and digest
+    And a request body cannot select or install a skill
+
+  @FR-FULL-023
+  Scenario: A withdrawn permission invalidates a pending skill result
+    Given a request is pinned to the current installed generation and dependency grants
+    When a grant is revoked or that generation is removed during execution
+    Then the runtime discards the result without falling back to an unapproved path
+
   @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports
