@@ -3,8 +3,9 @@
     <string name="app_name">ReplyKit</string>
     <string name="keyboard_name">ReplyKit 鍵盤</string>
     <string name="workspace">對話助理</string>
-    <string name="workspace_hint">匯入聊天截圖，核對辨識文字，再選一個適合的回覆複製。</string>
+    <string name="workspace_hint">輸入對話文字或加入截圖。核對後，再選一個回覆複製。</string>
     <string name="import_image">選擇截圖</string>
+    <string name="import_text">輸入或貼上對話</string>
     <string name="capture_screen">擷取一張畫面</string>
     <string name="capture_disclosure">Android 會詢問要分享哪個畫面，請優先選擇聊天 App。ReplyKit 擷取一張後就停止，你可先預覽再辨識文字。</string>
     <string name="capturing">等待你選擇的畫面</string>
@@ -20,6 +21,7 @@
     <string name="recognizing">正在手機上辨識文字</string>
     <string name="no_text">沒有讀到清楚的文字，請換一張截圖。</string>
     <string name="excerpt">辨識出的對話</string>
+    <string name="manual_excerpt">對話文字</string>
     <string name="confirm">確認對話文字</string>
     <string name="text_too_long">請只留下這次想使用的訊息。</string>
     <string name="local_replies">本機回覆建議</string>

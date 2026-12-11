@@ -58,6 +58,15 @@ Feature: Product interfaces and runtime deployment
     And ordinary offline input still reaches the focused editor
 
   @FR-FULL-028
+  Scenario: Android hand-entered conversation stays scoped to its active workspace
+    Given the user opens the Android text import editor
+    When the user types or explicitly pastes a conversation excerpt
+    Then local reply choices appear only after the user confirms the excerpt
+    And editing removes the choices until the next confirmation
+    And clear or expiry discards the draft and its choices
+    And a system picker result from an earlier source request cannot replace the current workspace
+
+  @FR-FULL-028
   Scenario: Android protected content is unavailable to assistance
     Given a selected Android host flags the current content as protected
     When the user asks to inspect that content

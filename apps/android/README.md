@@ -2,6 +2,8 @@
 
 The native Android checkpoint includes an offline QWERTY keyboard and a screenshot workspace. Share one image to ReplyKit or choose one in the app, review the preview, and run on-device Chinese and English OCR. Correct the excerpt and confirm it to see two local reply templates. Use Copy and paste in the original app. The keyboard types directly into the selected field and exposes no send action.
 
+Choose **Type or paste conversation** to enter text or use the system Paste command. Confirm the excerpt to see the same offline reply choices. Editing requires a new confirmation. Clear the workspace when done.
+
 **Capture one frame** opens Android's own screen-sharing prompt. Choose a single app when Android offers the option, then return to ReplyKit to review the snapshot. Stopping the active capture discards the pending frame. Clear the workspace to remove the current preview and text immediately. The workspace also expires after two minutes.
 
 ## Build and test

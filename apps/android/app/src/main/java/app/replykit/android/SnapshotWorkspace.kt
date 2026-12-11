@@ -9,20 +9,34 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
 internal object SnapshotWorkspace {
+    enum class TranscriptSource { SCREENSHOT, MANUAL }
+
     sealed interface State {
         data object Idle : State
         data class Loading(val id: UUID, val capture: Boolean) : State
         data class Preview(val id: UUID, val image: Bitmap) : State
         data class Recognizing(val id: UUID) : State
-        data class Transcript(val id: UUID, val text: String) : State
+        data class Transcript(val id: UUID, val text: String, val source: TranscriptSource) : State
         data class Failure(val reason: Int) : State
     }
 
+    private const val LIFETIME_MILLIS = 120_000L
+    private val sourceRequests = SourceRequestGate(LIFETIME_MILLIS)
     private val handler = Handler(Looper.getMainLooper())
     private val pending = MutableStateFlow<State>(State.Idle)
     private var expiresAt: Long? = null
     val state = pending.asStateFlow()
-    private val expire = Runnable { clear() }
+    private val expire = Runnable { clearContent() }
+
+    fun prepareSourceRequest(): SourceRequestGate.Ticket {
+        expireIfNeeded()
+        return sourceRequests.prepare(SystemClock.elapsedRealtime())
+    }
+
+    fun claimSourceRequest(ticket: SourceRequestGate.Ticket): Boolean {
+        expireIfNeeded()
+        return sourceRequests.claim(ticket, SystemClock.elapsedRealtime())
+    }
 
     fun begin(capture: Boolean): UUID {
         clear()
@@ -33,9 +47,19 @@ internal object SnapshotWorkspace {
 
     fun preview(id: UUID, bitmap: Bitmap) {
         if (!isWaiting(id)) return
-        expiresAt = SystemClock.elapsedRealtime() + 120_000
+        startExpiry()
         pending.value = State.Preview(id, bitmap)
-        handler.postDelayed(expire, 120_000)
+    }
+
+    fun beginManualText() {
+        clear()
+        startExpiry()
+        pending.value = State.Transcript(UUID.randomUUID(), "", TranscriptSource.MANUAL)
+    }
+
+    private fun startExpiry() {
+        expiresAt = SystemClock.elapsedRealtime() + LIFETIME_MILLIS
+        handler.postDelayed(expire, LIFETIME_MILLIS)
     }
 
     fun failure(id: UUID, reason: Int) {
@@ -52,7 +76,8 @@ internal object SnapshotWorkspace {
     fun recognitionResult(id: UUID, text: String) {
         expireIfNeeded()
         if ((pending.value as? State.Recognizing)?.id != id) return
-        pending.value = if (text.isBlank()) State.Failure(R.string.no_text) else State.Transcript(id, text)
+        pending.value = if (text.isBlank()) State.Failure(R.string.no_text)
+            else State.Transcript(id, text, TranscriptSource.SCREENSHOT)
     }
 
     fun isCurrentTranscript(id: UUID): Boolean {
@@ -61,10 +86,15 @@ internal object SnapshotWorkspace {
     }
 
     fun expireIfNeeded() {
-        if (expiresAt?.let { SystemClock.elapsedRealtime() >= it } == true) clear()
+        if (expiresAt?.let { SystemClock.elapsedRealtime() >= it } == true) clearContent()
     }
 
     fun clear() {
+        sourceRequests.clear()
+        clearContent()
+    }
+
+    private fun clearContent() {
         handler.removeCallbacks(expire)
         expiresAt = null
         pending.value = State.Idle

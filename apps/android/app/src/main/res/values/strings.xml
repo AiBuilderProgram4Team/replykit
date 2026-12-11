@@ -3,8 +3,9 @@
     <string name="app_name">ReplyKit</string>
     <string name="keyboard_name">ReplyKit Keyboard</string>
     <string name="workspace">Conversation assistant</string>
-    <string name="workspace_hint">Import a screenshot, check the recognized text, and copy a suggested reply when ready.</string>
+    <string name="workspace_hint">Add conversation text or a screenshot. Review the text before copying a reply.</string>
     <string name="import_image">Choose screenshot</string>
+    <string name="import_text">Type or paste conversation</string>
     <string name="capture_screen">Capture one frame</string>
     <string name="capture_disclosure">Android will ask what to share. Choose the chat app when possible. ReplyKit captures one frame and stops. Preview it before recognizing any text.</string>
     <string name="capturing">Waiting for your chosen screen</string>
@@ -20,6 +21,7 @@
     <string name="recognizing">Recognizing text on this device</string>
     <string name="no_text">No readable text found. Try a clearer screenshot.</string>
     <string name="excerpt">Recognized conversation</string>
+    <string name="manual_excerpt">Conversation text</string>
     <string name="confirm">Confirm text</string>
     <string name="text_too_long">Keep only the messages you want to use.</string>
     <string name="local_replies">Offline reply suggestions</string>

@@ -59,12 +59,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
-    private val importImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) openImage(uri)
+    private val resultScope = UUID.randomUUID()
+    private var imageRequest by mutableStateOf<SourceRequestGate.Ticket?>(null)
+    private var screenRequest by mutableStateOf<SourceRequestGate.Ticket?>(null)
+    private val importImage = activityResultRegistry.register(
+        "image-$resultScope", this, ActivityResultContracts.GetContent(),
+    ) { uri ->
+        val request = imageRequest
+        imageRequest = null
+        if (request != null && SnapshotWorkspace.claimSourceRequest(request) && uri != null) openImage(uri)
     }
-    private val shareScreen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+    private val shareScreen = activityResultRegistry.register(
+        "screen-$resultScope", this, ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val request = screenRequest
+        screenRequest = null
+        if (request == null || !SnapshotWorkspace.claimSourceRequest(request)) return@register
         val grant = result.data
         val id = SnapshotWorkspace.begin(capture = true)
         if (result.resultCode != Activity.RESULT_OK || grant == null) {
@@ -169,14 +182,31 @@ class MainActivity : ComponentActivity() {
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Text(stringResource(R.string.workspace), style = MaterialTheme.typography.headlineMedium)
             Text(stringResource(R.string.workspace_hint))
-            Button({ importImage.launch("image/*") }) { Text(stringResource(R.string.import_image)) }
+            Button(
+                onClick = {
+                    if (imageRequest == null) {
+                        imageRequest = SnapshotWorkspace.prepareSourceRequest()
+                        importImage.launch("image/*")
+                    }
+                },
+                enabled = imageRequest == null,
+            ) { Text(stringResource(R.string.import_image)) }
+            if ((state as? SnapshotWorkspace.State.Transcript)?.source != SnapshotWorkspace.TranscriptSource.MANUAL) {
+                OutlinedButton({
+                    SnapshotCaptureService.stop(this@MainActivity)
+                    SnapshotWorkspace.beginManualText()
+                }) { Text(stringResource(R.string.import_text)) }
+            }
             val captureInProgress = (state as? SnapshotWorkspace.State.Loading)?.capture == true
             OutlinedButton(
                 onClick = {
-                    val manager = getSystemService(MediaProjectionManager::class.java)
-                    shareScreen.launch(manager.createScreenCaptureIntent())
+                    if (screenRequest == null) {
+                        val manager = getSystemService(MediaProjectionManager::class.java)
+                        screenRequest = SnapshotWorkspace.prepareSourceRequest()
+                        shareScreen.launch(manager.createScreenCaptureIntent())
+                    }
                 },
-                enabled = !captureInProgress,
+                enabled = !captureInProgress && screenRequest == null,
             ) { Text(stringResource(R.string.capture_screen)) }
             Text(stringResource(R.string.capture_disclosure), style = MaterialTheme.typography.bodySmall)
             when (val capture = state) {
@@ -225,16 +255,17 @@ class MainActivity : ComponentActivity() {
         var confirmed by remember(capture.id) { mutableStateOf<ConfirmedExcerpt?>(null) }
         var copied by remember(capture.id) { mutableStateOf(false) }
         val candidate = ConfirmedExcerpt.from(text)
+        val label = if (capture.source == SnapshotWorkspace.TranscriptSource.MANUAL) R.string.manual_excerpt else R.string.excerpt
         OutlinedTextField(
             text,
             { text = it.take(16_384); confirmed = null; copied = false },
-            label = { Text(stringResource(R.string.excerpt)) },
+            label = { Text(stringResource(label)) },
             modifier = Modifier.fillMaxWidth(),
             maxLines = 6,
         )
         if (candidate == null && text.isNotBlank()) Text(stringResource(R.string.text_too_long))
         Button(
-            { if (SnapshotWorkspace.isCurrentTranscript(capture.id)) confirmed = candidate },
+            { if (SnapshotWorkspace.isCurrentTranscript(capture.id)) confirmed = ConfirmedExcerpt.from(text) },
             enabled = candidate != null,
         ) { Text(stringResource(R.string.confirm)) }
         if (confirmed != null) {
@@ -243,7 +274,7 @@ class MainActivity : ComponentActivity() {
                 val reply = stringResource(resource)
                 Text(reply)
                 OutlinedButton({
-                    if (SnapshotWorkspace.isCurrentTranscript(capture.id)) {
+                    if (confirmed != null && SnapshotWorkspace.isCurrentTranscript(capture.id)) {
                         val clip = ClipData.newPlainText(getString(R.string.app_name), reply)
                         if (Build.VERSION.SDK_INT >= 33) {
                             clip.description.extras = PersistableBundle().apply {
