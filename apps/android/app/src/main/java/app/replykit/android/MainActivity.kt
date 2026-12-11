@@ -89,16 +89,16 @@ class MainActivity : ComponentActivity() {
         screenRequest = null
         if (request == null || !SnapshotWorkspace.claimSourceRequest(request)) return@register
         val grant = result.data
-        val id = SnapshotWorkspace.begin(capture = true)
         if (result.resultCode != Activity.RESULT_OK || grant == null) {
-            SnapshotWorkspace.failure(id, R.string.capture_denied)
-        } else {
-            try {
-                SnapshotCaptureService.start(this, id, grant)
-                moveTaskToBack(true)
-            } catch (_: RuntimeException) {
-                SnapshotWorkspace.failure(id, R.string.capture_unavailable)
-            }
+            SnapshotWorkspace.captureDenied()
+            return@register
+        }
+        val id = SnapshotWorkspace.begin(capture = true)
+        try {
+            SnapshotCaptureService.start(this, id, grant)
+            moveTaskToBack(true)
+        } catch (_: RuntimeException) {
+            SnapshotWorkspace.failure(id, R.string.capture_unavailable)
         }
     }
 

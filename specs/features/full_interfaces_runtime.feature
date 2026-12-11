@@ -67,6 +67,13 @@ Feature: Product interfaces and runtime deployment
     And a system picker result from an earlier source request cannot replace the current workspace
 
   @FR-FULL-028
+  Scenario: Denying Android screen capture preserves the current conversation
+    Given a conversation is open in the Android workspace
+    When the user cancels the system screen-capture consent prompt
+    Then the workspace keeps the exact current text and its confirmation state
+    And the adapter starts no MediaProjection session
+
+  @FR-FULL-028
   Scenario: Android sharing preserves edits until the user chooses to replace the draft
     Given an Android conversation draft has unconfirmed edits
     When the user shares one plain-text excerpt using the system share menu

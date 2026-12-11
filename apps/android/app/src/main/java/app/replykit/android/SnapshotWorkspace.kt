@@ -82,6 +82,13 @@ internal object SnapshotWorkspace {
         if (isWaiting(id)) pending.value = State.Failure(reason)
     }
 
+    fun captureDenied() {
+        when (pending.value) {
+            State.Idle, is State.Failure -> pending.value = State.Failure(R.string.capture_denied)
+            else -> Unit
+        }
+    }
+
     fun recognize(preview: State.Preview): Boolean {
         expireIfNeeded()
         if ((pending.value as? State.Preview)?.id != preview.id) return false

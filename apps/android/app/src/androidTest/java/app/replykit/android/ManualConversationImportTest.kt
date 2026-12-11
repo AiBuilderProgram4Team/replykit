@@ -67,6 +67,34 @@ class ManualConversationImportTest {
         assertNull(device.findObject(By.text(app.getString(R.string.local_replies))))
     }
 
+    @Test fun cancellingScreenConsentKeepsTheEditedConversation() {
+        launchWorkspace()
+        cancelScreenConsent()
+        visible(app.getString(R.string.capture_denied))
+
+        val edited = "SYNTHETIC: Keep the Friday plan."
+        openEmptyEditor().text = edited
+        cancelScreenConsent()
+
+        assertTrue("The edited draft should survive denied capture", device.wait(Until.hasObject(
+            By.clazz("android.widget.EditText").text(edited).pkg(app.packageName),
+        ), 5_000))
+        assertNoSuggestions()
+        visible(app.getString(R.string.confirm)).click()
+        visible(app.getString(R.string.reply_ack))
+        visible(app.getString(R.string.reply_clarify))
+        cancelScreenConsent()
+        visible(app.getString(R.string.reply_ack))
+        visible(app.getString(R.string.reply_clarify))
+    }
+
+    private fun cancelScreenConsent() {
+        visible(app.getString(R.string.capture_screen)).click()
+        val cancel = By.res("android:id/button2").pkg("com.android.systemui")
+        checkNotNull(device.wait(Until.findObject(cancel), 5_000)).click()
+        visible(app.getString(R.string.workspace))
+    }
+
     private fun launchWorkspace() {
         app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         visible(app.getString(R.string.workspace))
