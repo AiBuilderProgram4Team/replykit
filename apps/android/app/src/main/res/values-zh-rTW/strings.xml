@@ -24,6 +24,7 @@
     <string name="manual_excerpt">對話文字</string>
     <string name="replace_shared_title">要取代目前的對話嗎？</string>
     <string name="replace_shared_detail">分享的文字會取代目前的內容。請先核對，再使用回覆。</string>
+    <string name="replace_shared_image_detail">分享的截圖會取代目前的內容。請先核對畫面，再辨識文字。</string>
     <string name="replace_shared_confirm">取代</string>
     <string name="replace_shared_cancel">取消</string>
     <string name="confirm">確認對話文字</string>

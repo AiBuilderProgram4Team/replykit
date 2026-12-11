@@ -4,7 +4,7 @@ The native Android checkpoint includes an offline QWERTY keyboard and a screensh
 
 Choose **Type or paste conversation** to enter text or use the system Paste command. Confirm the excerpt to see the same offline reply choices. Editing requires a new confirmation. Clear the workspace when done.
 
-From a chat app that offers text sharing, choose **Share → ReplyKit**. The selected text opens in the review editor. If a conversation is already open, **Cancel** returns to your current draft and **Replace** opens the new text for review.
+From an app that offers sharing, choose **Share → ReplyKit** for selected text or a single screenshot. If a conversation is already open, **Cancel** keeps your current draft and **Replace** opens the new text or image for review.
 
 **Capture one frame** opens Android's own screen-sharing prompt. Choose a single app when Android offers the option, then return to ReplyKit to review the snapshot. Cancelling the prompt keeps the current conversation. Stopping the active capture discards the pending frame. Clear the workspace to remove the current preview and text immediately. The workspace also expires after two minutes.
 

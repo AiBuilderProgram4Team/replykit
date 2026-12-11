@@ -69,9 +69,14 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
-    private class SharedConversation(val text: String, val request: SourceRequestGate.Ticket)
+    private sealed interface SharedContent {
+        data class Text(val excerpt: String) : SharedContent
+        data class Image(val uri: Uri) : SharedContent
+    }
 
-    private var sharedReplacement by mutableStateOf<SharedConversation?>(null)
+    private class SharedReplacement(val content: SharedContent, val request: SourceRequestGate.Ticket)
+
+    private var sharedReplacement by mutableStateOf<SharedReplacement?>(null)
     private val resultScope = UUID.randomUUID()
     private var imageRequest by mutableStateOf<SourceRequestGate.Ticket?>(null)
     private var screenRequest by mutableStateOf<SourceRequestGate.Ticket?>(null)
@@ -140,15 +145,17 @@ class MainActivity : ComponentActivity() {
 
     private fun receiveShare(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND) return
-        if (intent.type == "text/plain") {
-            val text = readSharedConversation(intent) ?: return
-            SnapshotWorkspace.expireIfNeeded()
-            when (SnapshotWorkspace.state.value) {
-                SnapshotWorkspace.State.Idle, is SnapshotWorkspace.State.Failure -> openSharedConversation(text)
-                else -> sharedReplacement = SharedConversation(text, SnapshotWorkspace.prepareSourceRequest())
-            }
-        } else {
-            receiveImage(intent)
+        val content = if (intent.type == "text/plain") {
+            readSharedConversation(intent)?.let(SharedContent::Text)
+        } else if (intent.type?.startsWith("image/") == true) {
+            readSharedImage(intent)?.let(SharedContent::Image)
+        } else null
+        if (content == null) return
+
+        SnapshotWorkspace.expireIfNeeded()
+        when (SnapshotWorkspace.state.value) {
+            SnapshotWorkspace.State.Idle, is SnapshotWorkspace.State.Failure -> openSharedContent(content)
+            else -> sharedReplacement = SharedReplacement(content, SnapshotWorkspace.prepareSourceRequest())
         }
     }
 
@@ -174,17 +181,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openSharedConversation(text: String) {
-        sharedReplacement = null
-        SnapshotCaptureService.stop(this)
-        SnapshotWorkspace.beginManualText(text)
+    private fun openSharedContent(content: SharedContent) {
+        when (content) {
+            is SharedContent.Text -> {
+                sharedReplacement = null
+                SnapshotCaptureService.stop(this)
+                SnapshotWorkspace.beginManualText(content.excerpt)
+            }
+            is SharedContent.Image -> openImage(content.uri)
+        }
     }
 
-    private fun resolveSharedConversation(replacement: SharedConversation, accept: Boolean) {
+    private fun resolveSharedContent(replacement: SharedReplacement, accept: Boolean) {
         if (sharedReplacement !== replacement) return
         sharedReplacement = null
         if (SnapshotWorkspace.claimSourceRequest(replacement.request) && accept) {
-            openSharedConversation(replacement.text)
+            openSharedContent(replacement.content)
         }
     }
 
@@ -193,19 +205,23 @@ class MainActivity : ComponentActivity() {
         val replacement = sharedReplacement ?: return
         LaunchedEffect(replacement.request) {
             delay((replacement.request.expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
-            resolveSharedConversation(replacement, accept = false)
+            resolveSharedContent(replacement, accept = false)
+        }
+        val detail = when (replacement.content) {
+            is SharedContent.Text -> R.string.replace_shared_detail
+            is SharedContent.Image -> R.string.replace_shared_image_detail
         }
         AlertDialog(
-            onDismissRequest = { resolveSharedConversation(replacement, accept = false) },
+            onDismissRequest = { resolveSharedContent(replacement, accept = false) },
             title = { Text(stringResource(R.string.replace_shared_title)) },
-            text = { Text(stringResource(R.string.replace_shared_detail)) },
+            text = { Text(stringResource(detail)) },
             confirmButton = {
-                TextButton({ resolveSharedConversation(replacement, accept = true) }) {
+                TextButton({ resolveSharedContent(replacement, accept = true) }) {
                     Text(stringResource(R.string.replace_shared_confirm))
                 }
             },
             dismissButton = {
-                TextButton({ resolveSharedConversation(replacement, accept = false) }) {
+                TextButton({ resolveSharedContent(replacement, accept = false) }) {
                     Text(stringResource(R.string.replace_shared_cancel))
                 }
             },
@@ -213,11 +229,20 @@ class MainActivity : ComponentActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun receiveImage(intent: Intent) {
-        if (intent.action != Intent.ACTION_SEND || intent.type?.startsWith("image/") != true) return
-        val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-        if (uri?.scheme == "content" && (intent.clipData?.itemCount ?: 1) == 1) openImage(uri)
+    private fun readSharedImage(intent: Intent): Uri? {
+        try {
+            val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else intent.getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) as? Uri
+            if (uri?.scheme != "content" || intent.data?.let { it != uri } == true) return null
+            intent.clipData?.let { clip ->
+                if (clip.itemCount != 1) return null
+                val item = clip.getItemAt(0)
+                if (item.uri != uri || item.intent != null) return null
+            }
+            return uri
+        } catch (_: BadParcelableException) {
+            return null
+        }
     }
 
     private fun openImage(uri: Uri) {

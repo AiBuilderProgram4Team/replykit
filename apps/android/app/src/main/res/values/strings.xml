@@ -24,6 +24,7 @@
     <string name="manual_excerpt">Conversation text</string>
     <string name="replace_shared_title">Replace the current conversation?</string>
     <string name="replace_shared_detail">The shared text will replace what is open. Review it before using a reply.</string>
+    <string name="replace_shared_image_detail">The shared screenshot will replace what is open. Review it before recognizing text.</string>
     <string name="replace_shared_confirm">Replace</string>
     <string name="replace_shared_cancel">Cancel</string>
     <string name="confirm">Confirm text</string>

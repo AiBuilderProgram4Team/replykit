@@ -83,6 +83,13 @@ Feature: Product interfaces and runtime deployment
     And old draft revisions cannot be confirmed or copied
 
   @FR-FULL-028
+  Scenario: A shared Android screenshot asks before replacing the current conversation
+    Given an Android conversation is already confirmed
+    When the user shares one screenshot to ReplyKit
+    Then cancelling replacement preserves the current conversation and its reply choices
+    And replacing opens the screenshot preview before any text recognition starts
+
+  @FR-FULL-028
   Scenario: Android protected content is unavailable to assistance
     Given a selected Android host flags the current content as protected
     When the user asks to inspect that content

@@ -1,9 +1,13 @@
 package app.replykit.android
 
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.provider.MediaStore
 import android.text.SpannableString
 import android.text.style.StyleSpan
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -142,6 +146,47 @@ class SharedConversationImportTest {
         visible(app.getString(R.string.replace_shared_cancel)).click()
         assertText(edited)
         assertNoSuggestions()
+    }
+
+    @Test fun sharedScreenshotReplacesTheDraftOnlyAfterApproval() {
+        openEmptyWorkspace()
+        visible(app.getString(R.string.import_text)).click()
+        editor().text = original
+        visible(app.getString(R.string.confirm)).click()
+        visible(app.getString(R.string.reply_ack))
+
+        val resolver = app.contentResolver
+        val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "replykit-synthetic-share-${java.util.UUID.randomUUID()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        }))
+        try {
+            val image = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+            try {
+                checkNotNull(resolver.openOutputStream(uri)).use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                image.recycle()
+            }
+
+            val send = Intent(Intent.ACTION_SEND).setClass(app, MainActivity::class.java).setType("image/png")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .apply { clipData = ClipData.newUri(resolver, "Synthetic screenshot", uri) }
+            app.startActivity(send)
+            visible(replacePrompt)
+            visible(app.getString(R.string.replace_shared_cancel)).click()
+            assertText(original)
+            visible(app.getString(R.string.reply_ack))
+
+            app.startActivity(send)
+            visible(replacePrompt)
+            visible(app.getString(R.string.replace_shared_confirm)).click()
+            visible(app.getString(R.string.recognize))
+            assertTrue(device.wait(Until.gone(editorSelector()), 5_000))
+            assertNoSuggestions()
+        } finally {
+            resolver.delete(uri, null, null)
+        }
     }
 
     private fun openEmptyWorkspace() {
