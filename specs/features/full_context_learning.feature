@@ -93,6 +93,30 @@ Feature: Verified context, learning, decision routing, and skills
     And the user can reach the saved messages and review controls
 
   @FR-FULL-015
+  Scenario: Choose or add the local recipient from screenshot review
+    Given the user shared a screenshot and ReplyKit has initialized its local People store
+    When the user selects an authorized person or enters a new name and confirms the screenshot
+    Then the confirmed text is queued for that specific person using the same action
+    And the original chat remains in the foreground while the share panel is open
+    And selecting the destination does not add its name or local identifier to the model request
+    And the app imports the encrypted text to the chosen person on its next activation
+    And a revoked grant or a replay of a deleted person cannot restore the conversation
+
+  @FR-FULL-015
+  Scenario: Save a confirmed screenshot after viewing the replies
+    Given the user analyzed a screenshot without choosing a destination
+    When the user opens the results' People controls and explicitly saves to a person
+    Then the reviewed text is queued for that person without rerunning inference
+    And the same confirmed excerpt cannot silently attach to a second person
+
+  @FR-FULL-015
+  Scenario: A screenshot may be analyzed without saving it to a person
+    Given the screenshot panel offers an optional People destination
+    When the user confirms analysis without choosing a person or cancels before confirmation
+    Then no People memory or new person is queued
+    And a direct image analysis without a valid transcript cannot create a memory entry
+
+  @FR-FULL-015
   Scenario: Retrieval is scoped and cites stored evidence
     Given same-name contacts with different consent and evidence
     When the authorized contact requests personal memory for a context

@@ -30,7 +30,7 @@ struct LocalPerson: Identifiable, Equatable {
 }
 
 struct PersonMemory: Identifiable, Equatable {
-    enum Source: String, Codable, Sendable { case text, imageText, copiedReply }
+    enum Source: String, Codable, Sendable { case text, imageText, confirmedScreenshot, copiedReply }
 
     fileprivate struct Content: Codable, Equatable {
         let source: Source
@@ -240,13 +240,14 @@ final class LocalPreferenceStore {
     }
 
     func createPerson(_ name: String, ownerID: UUID) throws -> LocalPerson {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.utf8.count <= 240, !name.unicodeScalars.contains(where: {
-            $0.properties.generalCategory == .control
-        }) else { throw StoreError.invalidInput }
+        guard let name = ScreenshotPersonUpdate.normalizedPersonName(name) else { throw StoreError.invalidInput }
         let scope = PreferenceScope(ownerID: ownerID, conversationID: UUID())
         let revision = UUID()
         let profile = PersonProfile(name: name, organizesMemory: false, savesCopies: false, consentRevision: nil)
+        return try insertPerson(profile, scope: scope, revision: revision)
+    }
+
+    private func insertPerson(_ profile: PersonProfile, scope: PreferenceScope, revision: UUID) throws -> LocalPerson {
         try database.execute("INSERT INTO local_person VALUES (?, ?, ?, ?)",
                              scope.bindings + [.uuid(revision), .blob(try protect(profile, scope, revision))])
         return person(scope, revision, profile)
@@ -290,13 +291,68 @@ final class LocalPreferenceStore {
     }
 
     func importScreenshotMemory(_ update: ScreenshotPersonUpdate, for person: LocalPerson, at now: Date) throws {
-        guard let grant = try screenshotMemoryGrant(for: person, label: person.name, at: now),
-              update.matches(grant, at: now),
-              let consent = try personConsent(for: person, at: now), consent.grantedAt <= update.recordedAt
-        else { throw StoreError.inactiveConsent }
-        let evidence = update.observations.map(\.quotation).joined(separator: "\n")
-        try saveOrganizedMemory(update.id, source: .imageText, text: evidence, observations: update.observations,
-                                for: person, consent: consent, at: now)
+        guard update.hasValidContent else { throw StoreError.invalidInput }
+        try database.transaction {
+            guard let grant = try screenshotMemoryGrant(for: person, label: person.name, at: now),
+                  update.matches(grant, at: now),
+                  let consent = try personConsent(for: person, at: now), consent.grantedAt <= update.recordedAt
+            else { throw StoreError.inactiveConsent }
+            let receipt = screenshotReceipt(for: update, ownerID: person.scope.ownerID)
+            guard try !alreadyImported(receipt, at: now) else { return }
+            if let excerpt = update.confirmedExcerpt {
+                try writeConfirmedScreenshot(update.id, excerpt: excerpt, for: person, consent: consent, recordedAt: update.recordedAt)
+            } else {
+                let evidence = update.observations.map(\.quotation).joined(separator: "\n")
+                try requireOrganizedMemory(source: .imageText, text: evidence, observations: update.observations, for: person)
+                try writePersonMemory(update.id, .init(source: .imageText, observations: update.observations),
+                                      for: person, consent: consent, recordedAt: now)
+            }
+            try rememberScreenshotImport(receipt, expiresAt: update.expiresAt)
+        }
+    }
+
+    func importScreenshotPerson(_ update: ScreenshotPersonUpdate, ownerID: UUID, at now: Date) throws {
+        guard update.hasValidContent, update.isCurrent(at: now), let excerpt = update.confirmedExcerpt,
+              let suppliedName = update.newPersonName, let name = ScreenshotPersonUpdate.normalizedPersonName(suppliedName)
+        else { throw StoreError.invalidInput }
+        try database.transaction {
+            let receipt = screenshotReceipt(for: update, ownerID: ownerID)
+            guard try !alreadyImported(receipt, at: now) else { return }
+            let scope = PreferenceScope(ownerID: ownerID, conversationID: update.personID)
+            let occupied = try database.query("SELECT 1 FROM local_person WHERE owner = ? AND conversation = ?", scope.bindings) {
+                $0.integer(at: 0)
+            }
+            guard occupied.isEmpty, try storedConsent(for: scope) == nil else { throw StoreError.inactiveConsent }
+            let consent = try grantConsent(for: scope, until: update.recordedAt.addingTimeInterval(7 * 86_400), at: update.recordedAt)
+            let profile = PersonProfile(name: name, organizesMemory: true, savesCopies: false, consentRevision: consent.revision)
+            let person = try insertPerson(profile, scope: scope, revision: update.revision)
+            try writeConfirmedScreenshot(update.id, excerpt: excerpt, for: person, consent: consent, recordedAt: update.recordedAt)
+            try rememberScreenshotImport(receipt, expiresAt: update.expiresAt)
+        }
+    }
+
+    private func screenshotReceipt(for update: ScreenshotPersonUpdate, ownerID: UUID) -> Data {
+        let scope = "\(ownerID.uuidString)/\(update.personID.uuidString)"
+        let binding = update.newPersonName == nil ? "memory/\(scope)/\(update.id.uuidString)" : "person/\(scope)"
+        return Data(HMAC<SHA256>.authenticationCode(for: Data("screenshot-people-v1/\(binding)".utf8), using: key))
+    }
+
+    private func alreadyImported(_ receipt: Data, at now: Date) throws -> Bool {
+        try database.execute("DELETE FROM screenshot_import_receipt WHERE expires_at <= ?", [.date(now)])
+        return try !database.query("SELECT 1 FROM screenshot_import_receipt WHERE id = ?", [.blob(receipt)]) {
+            $0.integer(at: 0)
+        }.isEmpty
+    }
+
+    private func rememberScreenshotImport(_ receipt: Data, expiresAt: Date) throws {
+        try database.execute("INSERT INTO screenshot_import_receipt VALUES (?, ?)", [.blob(receipt), .date(expiresAt)])
+    }
+
+    private func writeConfirmedScreenshot(_ id: UUID, excerpt: String, for person: LocalPerson,
+                                          consent: PreferenceConsent, recordedAt: Date) throws {
+        let entry = MemoryObservation(category: .other, summary: excerpt, quotation: "")
+        try writePersonMemory(id, .init(source: .confirmedScreenshot, observations: [entry]),
+                              for: person, consent: consent, recordedAt: recordedAt)
     }
 
     func removePerson(_ current: LocalPerson) throws {
@@ -309,13 +365,18 @@ final class LocalPreferenceStore {
 
     func saveOrganizedMemory(_ id: UUID, source: PersonMemory.Source, text: String, observations: [MemoryObservation],
                              for person: LocalPerson, consent: PreferenceConsent, at now: Date) throws {
-        guard person.organizesMemory, source != .copiedReply, (1...4).contains(observations.count),
+        try requireOrganizedMemory(source: source, text: text, observations: observations, for: person)
+        try savePersonMemory(id, .init(source: source, observations: observations), for: person, consent: consent, at: now)
+    }
+
+    private func requireOrganizedMemory(source: PersonMemory.Source, text: String, observations: [MemoryObservation],
+                                        for person: LocalPerson) throws {
+        guard person.organizesMemory, source == .text || source == .imageText, (1...4).contains(observations.count),
               text.utf8.count <= 2_800, observations.allSatisfy({ observation in
                   observation.category != .copiedReply && Self.validMemoryText(observation.summary, limit: 420)
                       && Self.validMemoryText(observation.quotation, limit: 300)
                       && text.range(of: observation.quotation, options: .literal) != nil
               }) else { throw StoreError.invalidInput }
-        try savePersonMemory(id, .init(source: source, observations: observations), for: person, consent: consent, at: now)
     }
 
     func saveCopiedReply(_ id: UUID, text: String, for person: LocalPerson, at now: Date) throws {
@@ -359,20 +420,25 @@ final class LocalPreferenceStore {
                 throw StoreError.inactiveConsent
             }
             try requireActive(consent, at: now)
-            let bindings = person.scope.bindings + [.uuid(id)]
-            if let existing = try database.query(
-                "SELECT id, created_at, expires_at, payload FROM person_memory WHERE owner = ? AND conversation = ? AND id = ?",
-                bindings, row: { try PreferenceRecord(row: $0, firstColumn: 0) }
-            ).first {
-                guard try openPersonMemory(existing, consent: consent).content == content else { throw StoreError.invalidInput }
-                return
-            }
-            let record = PreferenceRecord(id: id, createdAt: now, expiresAt: consent.expiresAt, payload: Data())
-            let payload = try seal(JSONEncoder().encode(content),
-                                   using: recordBinding(record, for: consent, domain: "person-memory-v1"))
-            try database.execute("INSERT INTO person_memory VALUES (?, ?, ?, ?, ?, ?)",
-                                 bindings + [.date(now), .date(consent.expiresAt), .blob(payload)])
+            try writePersonMemory(id, content, for: person, consent: consent, recordedAt: now)
         }
+    }
+
+    private func writePersonMemory(_ id: UUID, _ content: PersonMemory.Content, for person: LocalPerson,
+                                   consent: PreferenceConsent, recordedAt: Date) throws {
+        let bindings = person.scope.bindings + [.uuid(id)]
+        if let existing = try database.query(
+            "SELECT id, created_at, expires_at, payload FROM person_memory WHERE owner = ? AND conversation = ? AND id = ?",
+            bindings, row: { try PreferenceRecord(row: $0, firstColumn: 0) }
+        ).first {
+            guard try openPersonMemory(existing, consent: consent).content == content else { throw StoreError.invalidInput }
+            return
+        }
+        let record = PreferenceRecord(id: id, createdAt: recordedAt, expiresAt: consent.expiresAt, payload: Data())
+        let payload = try seal(JSONEncoder().encode(content),
+                               using: recordBinding(record, for: consent, domain: "person-memory-v1"))
+        try database.execute("INSERT INTO person_memory VALUES (?, ?, ?, ?, ?, ?)",
+                             bindings + [.date(recordedAt), .date(consent.expiresAt), .blob(payload)])
     }
 
     private func openPersonMemory(_ record: PreferenceRecord, consent: PreferenceConsent) throws -> PersonMemory {
@@ -852,6 +918,7 @@ final class LocalPreferenceStore {
             try database.execute("DELETE FROM evidence WHERE expires_at <= ?", [.date(now)])
             try database.execute("DELETE FROM preference WHERE expires_at <= ?", [.date(now)])
             try database.execute("DELETE FROM communication_goal WHERE expires_at <= ?", [.date(now)])
+            try database.execute("DELETE FROM screenshot_import_receipt WHERE expires_at <= ?", [.date(now)])
         }
     }
 
@@ -1118,7 +1185,7 @@ final class LocalPreferenceStore {
             guard tables.isEmpty else { throw StoreError.unsupportedSchema }
             try database.exec(Self.schema)
             try database.execute("INSERT INTO store_key VALUES (1, ?)", [.blob(try seal(Data(), using: keyProof))])
-        case 1, 2, 3, 4:
+        case 1, 2, 3, 4, 5:
             guard let payload = try database.query("SELECT payload FROM store_key WHERE id = 1", row: {
                 try $0.blob(at: 0)
             }).first,
@@ -1132,9 +1199,12 @@ final class LocalPreferenceStore {
         if version == 0 || version == 1 || version == 2 {
             try database.exec(Self.conflictSchema)
         }
-        if version != 4 {
+        if version != 4 && version != 5 {
             try database.exec(Self.personSchema)
-            try database.exec("PRAGMA user_version = 4")
+        }
+        if version != 5 {
+            try database.exec(Self.screenshotImportReceiptSchema)
+            try database.exec("PRAGMA user_version = 5")
         }
     }
 
@@ -1194,6 +1264,13 @@ final class LocalPreferenceStore {
             FOREIGN KEY (owner, conversation) REFERENCES local_person ON DELETE CASCADE,
             FOREIGN KEY (owner, conversation) REFERENCES memory_consent ON DELETE CASCADE
         ) WITHOUT ROWID;
+        """
+
+    private static let screenshotImportReceiptSchema = """
+        CREATE TABLE screenshot_import_receipt (
+            id BLOB PRIMARY KEY, expires_at REAL NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX screenshot_import_receipt_expiry ON screenshot_import_receipt (expires_at);
         """
 }
 

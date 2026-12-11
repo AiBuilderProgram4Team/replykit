@@ -55,17 +55,38 @@ enum LocalMemoryPersistence {
     static func refreshScreenshotPeople() {
         guard let inbox = ScreenshotPeopleInbox() else { return }
         do {
-            guard let rawOwner = UserDefaults.standard.string(forKey: "localMemoryOwner"),
-                  let owner = UUID(uuidString: rawOwner), let store = try open() else {
-                try inbox.clear()
-                return
-            }
+            var store = try open()
             let material = HKDF<SHA256>.deriveKey(
-                inputKeyMaterial: try key(creating: false),
+                inputKeyMaterial: try key(creating: store == nil),
                 info: Data("replykit-screenshot-people-key-v1".utf8), outputByteCount: 32
             )
             let receiver = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: material.withUnsafeBytes { Data($0) })
+            let defaults = UserDefaults.standard
+            let owner: UUID
+            if let existing = defaults.string(forKey: "localMemoryOwner").flatMap(UUID.init(uuidString:)) {
+                owner = existing
+            } else {
+                owner = UUID()
+                defaults.set(owner.uuidString, forKey: "localMemoryOwner")
+            }
             let now = Date()
+            try inbox.consume(with: receiver, at: now) { update in
+                do {
+                    if update.newPersonName != nil {
+                        if store == nil { store = try open(creating: true) }
+                        guard let store else { throw Failure.keyUnavailable }
+                        try store.importScreenshotPerson(update, ownerID: owner, at: Date())
+                    } else if let store, let person = try store.people(ownerID: owner).first(where: { $0.id == update.personID }) {
+                        try store.importScreenshotMemory(update, for: person, at: Date())
+                    }
+                } catch LocalPreferenceStore.StoreError.inactiveConsent {
+                } catch LocalPreferenceStore.StoreError.invalidInput {
+                }
+            }
+            guard let store else {
+                try inbox.publish(.init(receiverKey: receiver.publicKey.rawRepresentation, people: []))
+                return
+            }
             let people = try store.people(ownerID: owner)
             let grants = try people.compactMap { person in
                 try store.screenshotMemoryGrant(for: person, label: person.label(in: people), at: now)
@@ -80,14 +101,6 @@ enum LocalMemoryPersistence {
                 return $0.1 > $1.1
             }
             try inbox.publish(.init(receiverKey: receiver.publicKey.rawRepresentation, people: recent.prefix(20).map(\.0)))
-            try inbox.consume(with: receiver, at: now) { update in
-                guard let person = people.first(where: { $0.id == update.personID }) else { return }
-                do {
-                    try store.importScreenshotMemory(update, for: person, at: Date())
-                } catch LocalPreferenceStore.StoreError.inactiveConsent {
-                } catch LocalPreferenceStore.StoreError.invalidInput {
-                }
-            }
         } catch {
             try? inbox.clearDirectory()
         }

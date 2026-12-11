@@ -14,18 +14,60 @@ struct ScreenshotPeopleDirectory: Codable, Sendable {
 }
 
 struct ScreenshotPersonUpdate: Codable, Equatable, Sendable {
+    static let lifetime: TimeInterval = 86_400
+    static let maxExcerptBytes = 2_800
+
     let id: UUID
     let personID: UUID
     let revision: UUID
     let recordedAt: Date
     let observations: [MemoryObservation]
+    let confirmedExcerpt: String?
+    let newPersonName: String?
+
+    init(id: UUID, personID: UUID, revision: UUID, recordedAt: Date, observations: [MemoryObservation],
+         confirmedExcerpt: String? = nil, newPersonName: String? = nil) {
+        self.id = id
+        self.personID = personID
+        self.revision = revision
+        self.recordedAt = recordedAt
+        self.observations = observations
+        self.confirmedExcerpt = confirmedExcerpt
+        self.newPersonName = newPersonName
+    }
+
+    var expiresAt: Date { recordedAt.addingTimeInterval(Self.lifetime) }
+
+    func isCurrent(at now: Date) -> Bool { recordedAt <= now && now < expiresAt }
 
     func matches(_ grant: ScreenshotPersonGrant, at now: Date) -> Bool {
-        personID == grant.id && revision == grant.revision && recordedAt <= now && now < grant.expiresAt
+        newPersonName == nil && personID == grant.id && revision == grant.revision && isCurrent(at: now) && now < grant.expiresAt
+    }
+
+    var hasValidContent: Bool {
+        guard let confirmedExcerpt else { return newPersonName == nil && (1...4).contains(observations.count) }
+        guard observations.isEmpty, confirmedExcerpt.utf8.count <= Self.maxExcerptBytes,
+              !confirmedExcerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              confirmedExcerpt.unicodeScalars.allSatisfy({
+                  $0.properties.generalCategory != .control || [9, 10, 13].contains($0.value)
+              }) else { return false }
+        guard let newPersonName else { return true }
+        return Self.normalizedPersonName(newPersonName) != nil && personID != id && personID != revision && revision != id
+    }
+
+    static func normalizedPersonName(_ name: String) -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 240,
+              !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
+        return name
     }
 }
 
 struct ScreenshotPeopleEnvelope: Codable, Sendable {
+    static let wireLimit = 9_000
+    private static let payloadLimit = 6_500
+    private static let observationPayloadLimit = 5_000
+
     let senderKey: Data
     let expiresAt: Date
     let sealed: Data
@@ -35,17 +77,20 @@ struct ScreenshotPeopleEnvelope: Codable, Sendable {
     }
 
     static func seal(
-        _ entry: ScreenshotPersonUpdate, grant: ScreenshotPersonGrant, to receiver: Curve25519.KeyAgreement.PublicKey
+        _ entry: ScreenshotPersonUpdate, grant: ScreenshotPersonGrant?, to receiver: Curve25519.KeyAgreement.PublicKey
     ) throws -> Self {
-        guard entry.matches(grant, at: entry.recordedAt), (1...4).contains(entry.observations.count) else {
+        guard entry.hasValidContent, entry.isCurrent(at: entry.recordedAt),
+              grant.map({ entry.matches($0, at: entry.recordedAt) }) ?? (entry.newPersonName != nil) else {
             throw Failure.invalid
         }
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         let senderKey = ephemeral.publicKey.rawRepresentation
-        let expiry = min(grant.expiresAt, entry.recordedAt.addingTimeInterval(86_400))
+        let expiry = min(grant?.expiresAt ?? entry.expiresAt, entry.expiresAt)
         let secret = key(try ephemeral.sharedSecretFromKeyAgreement(with: receiver))
-        let payload = try JSONEncoder().encode(entry)
-        guard payload.count <= 5_000,
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let payload = try encoder.encode(entry)
+        guard payload.count <= payloadLimit(for: entry),
               let sealed = try AES.GCM.seal(payload, using: secret, authenticating: binding(senderKey, expiry)).combined
         else { throw Failure.invalid }
         return Self(senderKey: senderKey, expiresAt: expiry, sealed: sealed)
@@ -53,16 +98,20 @@ struct ScreenshotPeopleEnvelope: Codable, Sendable {
 
     func open(with receiver: Curve25519.KeyAgreement.PrivateKey, at now: Date) throws -> ScreenshotPersonUpdate {
         guard expiresAt.timeIntervalSinceReferenceDate.isFinite, now < expiresAt,
-              (1...5_032).contains(sealed.count) else { throw Failure.invalid }
+              (1...(Self.payloadLimit + 32)).contains(sealed.count) else { throw Failure.invalid }
         let sender = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: senderKey)
         let secret = Self.key(try receiver.sharedSecretFromKeyAgreement(with: sender))
         let data = try AES.GCM.open(.init(combined: sealed), using: secret,
                                     authenticating: Self.binding(senderKey, expiresAt))
         let entry = try JSONDecoder().decode(ScreenshotPersonUpdate.self, from: data)
-        guard entry.recordedAt <= now, expiresAt <= entry.recordedAt.addingTimeInterval(86_400),
-              (1...4).contains(entry.observations.count)
+        guard entry.isCurrent(at: now), entry.recordedAt < expiresAt, expiresAt <= entry.expiresAt,
+              entry.hasValidContent, data.count <= Self.payloadLimit(for: entry)
         else { throw Failure.invalid }
         return entry
+    }
+
+    private static func payloadLimit(for entry: ScreenshotPersonUpdate) -> Int {
+        entry.confirmedExcerpt == nil ? observationPayloadLimit : payloadLimit
     }
 
     private static func key(_ shared: SharedSecret) -> SymmetricKey {
@@ -98,9 +147,8 @@ struct ScreenshotPeopleInbox {
     }
 
     func publish(_ directory: ScreenshotPeopleDirectory) throws {
-        if directory.people.isEmpty {
-            try clearDirectory()
-            return
+        guard directory.people.count <= 20, directory.receiverKey.count == 32 else {
+            throw ScreenshotPeopleEnvelope.Failure.invalid
         }
         try createFolder(folder)
         try JSONEncoder().encode(directory).write(to: directoryFile, options: [.atomic, .completeFileProtection])
@@ -119,13 +167,25 @@ struct ScreenshotPeopleInbox {
         }
     }
 
-    func enqueue(_ entry: ScreenshotPersonUpdate, for grant: ScreenshotPersonGrant, at now: Date) throws {
+    func enqueue(_ entry: ScreenshotPersonUpdate, for grant: ScreenshotPersonGrant?, at now: Date,
+                 expectedReceiverKey: Data? = nil) throws {
         guard now.timeIntervalSince(entry.recordedAt) >= 0, now.timeIntervalSince(entry.recordedAt) <= 300,
-              entry.matches(grant, at: now) else { throw ScreenshotPeopleEnvelope.Failure.invalid }
+              entry.hasValidContent else { throw ScreenshotPeopleEnvelope.Failure.invalid }
         try createFolder(pending)
         try coordinate {
-            let directory = try readDirectory(at: Date())
-            guard directory.people.contains(grant) else { throw ScreenshotPeopleEnvelope.Failure.invalid }
+            let current = Date()
+            let directory = try readDirectory(at: current)
+            if let grant {
+                guard entry.matches(grant, at: current), directory.people.contains(grant),
+                      expectedReceiverKey.map({ $0 == directory.receiverKey }) ?? true else {
+                    throw ScreenshotPeopleEnvelope.Failure.invalid
+                }
+            } else {
+                guard entry.newPersonName != nil, expectedReceiverKey == directory.receiverKey,
+                      !directory.people.contains(where: { $0.id == entry.personID }) else {
+                    throw ScreenshotPeopleEnvelope.Failure.invalid
+                }
+            }
             try prune(at: now)
             let file = pending.appending(path: "\(entry.id.uuidString).json", directoryHint: .notDirectory)
             guard !FileManager.default.fileExists(atPath: file.path) else { return }
@@ -145,7 +205,7 @@ struct ScreenshotPeopleInbox {
             for file in try pendingFiles() {
                 let entry: ScreenshotPersonUpdate
                 do {
-                    entry = try Self.read(ScreenshotPeopleEnvelope.self, file, limit: 8_192).open(with: key, at: now)
+                    entry = try Self.read(ScreenshotPeopleEnvelope.self, file, limit: ScreenshotPeopleEnvelope.wireLimit).open(with: key, at: now)
                 } catch let failure as CocoaError where failure.code == .fileReadNoPermission {
                     throw failure
                 } catch {
@@ -171,7 +231,7 @@ struct ScreenshotPeopleInbox {
 
     private func prune(at now: Date) throws {
         for file in try pendingFiles() {
-            let expiry = try? Self.read(ScreenshotPeopleEnvelope.self, file, limit: 8_192).expiresAt
+            let expiry = try? Self.read(ScreenshotPeopleEnvelope.self, file, limit: ScreenshotPeopleEnvelope.wireLimit).expiresAt
             if expiry.map({ now >= $0 }) ?? true { try remove(file) }
         }
     }

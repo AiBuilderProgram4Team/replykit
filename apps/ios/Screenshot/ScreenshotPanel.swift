@@ -10,6 +10,8 @@ struct ScreenshotPanel: View {
     @FocusState private var isEditing: Bool
     @StateObject private var sharePeople = ScreenshotPeopleMemory()
     @State private var memoryTask: Task<Void, Never>?
+    @State private var savedMemoryRevision: UUID?
+    @State private var showsPeopleSave = false
     #if DEBUG
     @State private var showsCloudSettings = false
     @State private var showsManagedUsage = false
@@ -21,6 +23,7 @@ struct ScreenshotPanel: View {
     var body: some View {
         workspace
             .onChange(of: model.excerpt) { clearMemorySelection() }
+            .onChange(of: sharePeople.selected) { isEditing = false }
             .onDisappear { clearMemorySelection() }
     }
 
@@ -75,15 +78,15 @@ struct ScreenshotPanel: View {
                                 .accessibilityIdentifier("screenshotManagedUnavailable")
                         }
                         #endif
-                        content
-                        if let notice = model.notice {
-                            Text(notice).font(.footnote).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("screenshotNotice")
-                        }
                         if let memoryNotice = sharePeople.notice {
                             Text(memoryNotice).font(.footnote).foregroundStyle(.secondary)
                                 .privacySensitive()
                                 .accessibilityIdentifier("screenshotPeopleMemoryStatus")
+                        }
+                        content
+                        if let notice = model.notice {
+                            Text(notice).font(.footnote).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("screenshotNotice")
                         }
                     }
                     .padding(.horizontal, 20)
@@ -238,8 +241,15 @@ struct ScreenshotPanel: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 confirmExcerptButton("確認並使用這段對話") {
-                    managedMemorySelection = sharePeople.captureSelection()
+                    let selection = sharePeople.captureSelection()
                     model.confirmManagedWorkspace(authorized: authorization, replyLanguage: replyLanguage)
+                    let now = Date()
+                    if let selection, case .ready = model.phase,
+                       let excerpt = model.discussion.confirmedText(at: now),
+                       let id = model.discussion.confirmedRevision(at: now),
+                       archiveMemory(selection, excerpt: excerpt, revision: id) {
+                        managedMemorySelection = selection
+                    }
                 }
                     .disabled(!canSend)
             } else {
@@ -255,22 +265,30 @@ struct ScreenshotPanel: View {
         let selection = sharePeople.captureSelection()
         model.confirm()
         let now = Date()
-        guard case .ready = model.phase, let excerpt = model.discussion.confirmedText(at: now),
-              let id = model.discussion.confirmedRevision(at: now) else { return }
-        saveMemory(selection, excerpt: excerpt, id: id)
+        guard let selection, case .ready = model.phase, let excerpt = model.discussion.confirmedText(at: now),
+              let id = model.discussion.confirmedRevision(at: now),
+              archiveMemory(selection, excerpt: excerpt, revision: id) else { return }
+        organizeMemory(selection, excerpt: excerpt)
     }
 
-    private func saveMemory(_ selection: ScreenshotPeopleMemory.Selection?, excerpt: String,
-                            id: UUID, summary: String? = nil) {
-        guard let selection else { return }
+    private func archiveMemory(_ selection: ScreenshotPeopleMemory.Selection, excerpt: String, revision: UUID) -> Bool {
+        guard savedMemoryRevision != revision, sharePeople.saveConfirmed(selection, excerpt: excerpt, sourceID: revision)
+        else { return false }
+        savedMemoryRevision = revision
+        showsPeopleSave = false
+        return true
+    }
+
+    private func organizeMemory(_ selection: ScreenshotPeopleMemory.Selection, excerpt: String, summary: String? = nil) {
         memoryTask?.cancel()
-        memoryTask = Task { await sharePeople.organize(for: selection, excerpt: excerpt, sourceID: id, managedSummary: summary) }
+        memoryTask = Task { await sharePeople.organize(for: selection, excerpt: excerpt, managedSummary: summary) }
     }
 
     private func clearMemorySelection() {
         memoryTask?.cancel()
         memoryTask = nil
         sharePeople.clear()
+        showsPeopleSave = false
         #if DEBUG
         managedMemorySelection = nil
         #endif
@@ -312,6 +330,8 @@ struct ScreenshotPanel: View {
             .padding(12)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
 
+            peopleSaveAfterAnalysis
+
             if typeSize.isAccessibilitySize {
                 VStack(spacing: 6) {
                     modeRow([.reply, .understand])
@@ -323,6 +343,38 @@ struct ScreenshotPanel: View {
 
             selectedMode
         }
+    }
+
+    @ViewBuilder
+    private var peopleSaveAfterAnalysis: some View {
+        if sharePeople.canAdd, let revision = model.discussion.confirmedRevision(at: Date()), savedMemoryRevision != revision {
+            DisclosureGroup(isExpanded: $showsPeopleSave) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ScreenshotPeoplePicker(memory: sharePeople)
+                    Button("儲存這次對話", action: saveCurrentConversation)
+                        .buttonStyle(.bordered)
+                        .disabled(sharePeople.selected == nil)
+                        .accessibilityIdentifier("screenshotArchiveConversation")
+                }
+                .padding(.vertical, 8)
+            } label: {
+                Label("儲存到對象", systemImage: "person.crop.circle")
+                    .accessibilityIdentifier("screenshotPeopleSaveOptions")
+            }
+        }
+    }
+
+    private func saveCurrentConversation() {
+        let now = Date()
+        guard let selection = sharePeople.captureSelection(), let excerpt = model.discussion.confirmedText(at: now),
+              let revision = model.discussion.confirmedRevision(at: now),
+              archiveMemory(selection, excerpt: excerpt, revision: revision) else { return }
+        #if DEBUG
+        let summary = model.activeManagedMode == .live ? model.managedConversation?.workspace.understanding.summary : nil
+        #else
+        let summary: String? = nil
+        #endif
+        organizeMemory(selection, excerpt: excerpt, summary: summary)
     }
 
     private var usesManagedWorkspace: Bool {
@@ -345,21 +397,25 @@ struct ScreenshotPanel: View {
     private func saveManagedMemory() {
         guard let selection = managedMemorySelection, let conversation = model.managedConversation else { return }
         managedMemorySelection = nil
+        if model.isManagedImageResult {
+            guard let revision = model.discussion.confirmedRevision(at: Date()),
+                  archiveMemory(selection, excerpt: conversation.excerpt, revision: revision) else { return }
+        }
         let summary = model.activeManagedMode == .live ? conversation.workspace.understanding.summary : nil
-        saveMemory(selection, excerpt: conversation.excerpt, id: conversation.id, summary: summary)
+        organizeMemory(selection, excerpt: conversation.excerpt, summary: summary)
     }
 
     private func managedImageReview(_ data: Data) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("確認要分析的截圖")
             if let image = UIImage(data: data) {
+                ScreenshotPeoplePicker(memory: sharePeople)
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: 380)
                     .accessibilityLabel("將分享的聊天截圖")
                     .accessibilityIdentifier("screenshotImagePreview")
-                ScreenshotPeoplePicker(memory: sharePeople)
                 replyLanguagePicker
                 Text(model.managedImageCount > 1
                      ? "確認後，ReplyKit 會將上方合併預覽中的 \(model.managedImageCount) 張截圖透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini。"

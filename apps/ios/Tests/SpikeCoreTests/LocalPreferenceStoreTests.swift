@@ -861,7 +861,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
     func testMigrationInitializesOnceAndRejectsFutureSchema() throws {
         try execute("PRAGMA user_version = 0")
         let store = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 4)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 5)
         _ = try store.optIn(for: scope, until: end, at: now)
         _ = try LocalPreferenceStore(url: url, key: key)
         XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
@@ -869,6 +869,45 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: key))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 77)
         XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
+    }
+
+    func testScreenshotImportMigrationPreservesPeopleAndRollsBackInterruptedCreation() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let current = try store.updatePerson(
+            store.createPerson("Existing synthetic person", ownerID: scope.ownerID),
+            organizesMemory: true, savesCopies: false, at: now
+        )
+        let consent = try XCTUnwrap(store.personConsent(for: current, at: now))
+        let legacyMemory = UUID()
+        try store.saveOrganizedMemory(legacyMemory, source: .imageText, text: "At three?",
+                                      observations: [.init(category: .plan, summary: "Meet at three", quotation: "At three?")],
+                                      for: current, consent: consent, at: now)
+        try execute("DROP TABLE screenshot_import_receipt; PRAGMA user_version = 4")
+        XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 4)
+
+        let upgraded = try LocalPreferenceStore(url: url, key: key)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 5)
+        XCTAssertEqual(try upgraded.personMemory(for: current, at: now).map(\.id), [legacyMemory])
+        let update = ScreenshotPersonUpdate(id: UUID(), personID: UUID(), revision: UUID(), recordedAt: now,
+                                            observations: [], confirmedExcerpt: "A newly confirmed excerpt",
+                                            newPersonName: "New synthetic person")
+        try execute("CREATE TRIGGER fail_screenshot_import BEFORE INSERT ON person_memory BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
+        XCTAssertThrowsError(try upgraded.importScreenshotPerson(update, ownerID: scope.ownerID, at: now))
+        XCTAssertEqual(try upgraded.people(ownerID: scope.ownerID).map(\.id), [current.id])
+        XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
+        XCTAssertEqual(try scalar("SELECT count(*) FROM screenshot_import_receipt"), 0)
+        try execute("DROP TRIGGER fail_screenshot_import")
+
+        try upgraded.importScreenshotPerson(update, ownerID: scope.ownerID, at: now)
+        let newPerson = try XCTUnwrap(upgraded.people(ownerID: scope.ownerID).first(where: { $0.id == update.personID }))
+        try upgraded.removePerson(newPerson)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        try reopened.importScreenshotPerson(update, ownerID: scope.ownerID, at: now)
+        XCTAssertEqual(try reopened.people(ownerID: scope.ownerID).map(\.id), [current.id])
+        try reopened.purgeExpired(at: update.expiresAt)
+        XCTAssertEqual(try scalar("SELECT count(*) FROM screenshot_import_receipt"), 0)
+        XCTAssertThrowsError(try reopened.importScreenshotPerson(update, ownerID: scope.ownerID, at: update.expiresAt))
     }
 
     func testConflictMigrationFromVersionTwoPreservesPreferencesAndGoals() throws {
@@ -880,13 +919,13 @@ final class LocalPreferenceStoreTests: XCTestCase {
                                                    for: consent, until: end, at: now)
         let previousPreferences = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
         let previousGoals = try store.withCommunicationGoalExport(for: consent, clock: { now }) { $0 }
-        try execute("DROP TABLE person_memory; DROP TABLE local_person; DROP TABLE preference_conflict; PRAGMA user_version = 2")
+        try execute("DROP TABLE screenshot_import_receipt; DROP TABLE person_memory; DROP TABLE local_person; DROP TABLE preference_conflict; PRAGMA user_version = 2")
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 2)
         XCTAssertEqual(try scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name = 'preference_conflict'"), 0)
 
         let migrated = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 4)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 5)
         XCTAssertEqual(try migrated.withPreferenceExport(for: consent, clock: { now }) { $0 }, previousPreferences)
         XCTAssertEqual(try migrated.withCommunicationGoalExport(for: consent, clock: { now }) { $0 }, previousGoals)
         XCTAssertEqual(try migrated.communicationGoals(for: consent, at: now).map(\.id), [goal])
@@ -901,7 +940,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         let before = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
         let evidence = try textValue("SELECT hex(payload) FROM evidence")
         let preference = try textValue("SELECT hex(payload) FROM preference")
-        try execute("DROP TABLE person_memory; DROP TABLE local_person; DROP TABLE preference_conflict; DROP TABLE communication_goal; PRAGMA user_version = 1")
+        try execute("DROP TABLE screenshot_import_receipt; DROP TABLE person_memory; DROP TABLE local_person; DROP TABLE preference_conflict; DROP TABLE communication_goal; PRAGMA user_version = 1")
 
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 1)
@@ -913,7 +952,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         try execute("DROP TABLE communication_goal")
 
         let migrated = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 4)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 5)
         XCTAssertEqual(try textValue("SELECT hex(payload) FROM evidence"), evidence)
         XCTAssertEqual(try textValue("SELECT hex(payload) FROM preference"), preference)
         XCTAssertEqual(try migrated.withPreferenceExport(for: consent, clock: { now }) { $0 }, before)

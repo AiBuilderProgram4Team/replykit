@@ -52,6 +52,7 @@ struct PeopleMemoryView: View {
             Text("使用你能辨識的稱呼。資料只保存在這台裝置。")
         }
         .onAppear(perform: reload)
+        .onChange(of: ownerID) { reload() }
         .onChange(of: scenePhase) {
             if scenePhase == .active { reload() } else { people = [] }
         }
@@ -71,8 +72,10 @@ struct PeopleMemoryView: View {
     }
 
     private func reload() {
+        LocalMemoryPersistence.refreshScreenshotPeople()
         do {
-            people = try UUID(uuidString: ownerID).flatMap { owner in
+            let owner = UserDefaults.standard.string(forKey: "localMemoryOwner").flatMap(UUID.init(uuidString:))
+            people = try owner.flatMap { owner in
                 try LocalMemoryPersistence.open()?.people(ownerID: owner)
             } ?? []
             unavailable = false
@@ -426,6 +429,7 @@ private extension PersonMemory.Source {
         switch self {
         case .text: "文字 · 模型整理待確認"
         case .imageText: "截圖文字 · 模型整理待確認"
+        case .confirmedScreenshot: "已儲存截圖文字"
         case .copiedReply: "已複製"
         }
     }

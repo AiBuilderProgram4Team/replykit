@@ -425,6 +425,83 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(contact.exists)
     }
 
+    func testScreenshotShareCreatesPersonAndSavesConfirmedExcerpt() {
+        let app = XCUIApplication()
+        app.launch()
+        let personName = "Synthetic New " + UUID().uuidString.prefix(6)
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-share-reply-fixture"]
+        host.launch()
+        openScreenshotAction(in: host)
+
+        let add = host.buttons["screenshotAddPerson"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8), "The share panel must offer creation with an empty People roster.")
+        scrollTo(add, in: host, upwards: true)
+        add.tap()
+        let name = host.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(personName)
+        host.alerts.buttons["新增並選取"].tap()
+
+        let confirm = host.buttons["screenshotConfirm"]
+        scrollTo(confirm, in: host, upwards: true)
+        tapVisible(confirm, in: host)
+        let status = host.staticTexts["screenshotPeopleMemoryStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 8))
+        XCTAssertTrue(status.label.contains("已加密暫存") && status.label.contains(personName), status.label)
+        XCTAssertNotEqual(app.state, .runningForeground)
+        host.buttons["screenshotCancel"].tap()
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["對象"].tap()
+        let person = app.staticTexts[personName]
+        XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
+        person.tap()
+        let saved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已儲存截圖文字")).firstMatch
+        scrollTo(saved, in: app, upwards: true)
+        XCTAssertTrue(saved.exists)
+        let excerpt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "MEET AT THREE")).firstMatch
+        XCTAssertTrue(excerpt.exists)
+    }
+
+    func testScreenshotShareCanSaveAfterViewingReplies() {
+        let app = XCUIApplication()
+        app.launch()
+        let personName = "Synthetic Later " + UUID().uuidString.prefix(6)
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-share-reply-fixture"]
+        host.launch()
+        openScreenshotAction(in: host)
+
+        let confirm = host.buttons["screenshotConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        scrollTo(confirm, in: host, upwards: true)
+        confirm.tap()
+        let options = host.buttons.matching(NSPredicate(format: "label CONTAINS %@", "儲存到對象")).firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 8), host.debugDescription)
+        XCTAssertFalse(host.staticTexts["screenshotPeopleMemoryStatus"].exists)
+        options.tap()
+        let add = host.buttons["screenshotAddPerson"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let name = host.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(personName)
+        host.alerts.buttons["新增並選取"].tap()
+
+        let save = host.buttons["screenshotArchiveConversation"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        let status = host.staticTexts["screenshotPeopleMemoryStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.label.contains("已加密暫存") && status.label.contains(personName))
+        XCTAssertFalse(save.exists)
+        XCTAssertNotEqual(app.state, .runningForeground)
+    }
+
     func testScreenshotShareCanSelectAnAuthorizedPersonWithoutOpeningReplyKit() {
         let app = XCUIApplication()
         app.launch()
@@ -456,31 +533,27 @@ final class OfflineFlowUITests: XCTestCase {
         let option = host.buttons[personName].firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 5))
         option.tap()
-        XCTAssertTrue(host.staticTexts["確認分析後會將有引用的整理結果加密保存在這台裝置。"].exists)
+        XCTAssertTrue(host.staticTexts["確認後，會將這次取得的文字加密保存在這台裝置。"].exists)
         XCTAssertNotEqual(app.state, .runningForeground)
         let confirm = host.buttons["screenshotConfirm"]
         scrollTo(confirm, in: host, upwards: true)
-        tapVisible(confirm, in: host)
+        confirm.tap()
         let status = host.staticTexts["screenshotPeopleMemoryStatus"]
         let complete = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard status.exists else { return false }
-            return status.label.contains("已加密暫存") || status.label.contains("目前無法整理")
+            return status.label.contains("已加密暫存") && status.label.contains(personName)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 35), .completed, status.label)
+        XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 8), .completed, host.debugDescription)
         XCTAssertNotEqual(app.state, .runningForeground)
-        if status.label.contains("已加密暫存") {
-            host.buttons["screenshotCancel"].tap()
-            app.terminate()
-            app.launch()
-            app.tabBars.buttons["對象"].tap()
-            app.staticTexts[personName].tap()
-            let memory = app.descendants(matching: .any)["personMemoryEntry"].firstMatch
-            scrollTo(memory, in: app, upwards: true)
-            XCTAssertTrue(memory.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(memory.label.contains("模型整理待確認") || memory.staticTexts.containing(
-                NSPredicate(format: "label CONTAINS %@", "模型整理待確認")
-            ).firstMatch.exists, memory.debugDescription)
-        }
+        host.buttons["screenshotCancel"].tap()
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["對象"].tap()
+        app.staticTexts[personName].tap()
+        let saved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已儲存截圖文字")).firstMatch
+        scrollTo(saved, in: app, upwards: true)
+        XCTAssertTrue(saved.exists, app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "I prefer short messages.")).firstMatch.exists)
     }
 
     func testReplyKitHomeExplainsTheFirstReply() {
