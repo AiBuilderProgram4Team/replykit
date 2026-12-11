@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -20,6 +20,7 @@ from evaluations.typesafe_decision import (
     typesafe_structured_capabilities,
 )
 from services.runtime.anyjev import AnyJevExperiment
+from services.runtime.anyjev_decider import ANYJEV_DECIDER_CAPABILITIES, execute_anyjev_decider_batch
 from services.runtime.decision_gateway import (
     DecisionAccountBudget, DecisionCapabilities, DecisionLease, DecisionOperation, DecisionPin,
     DecisionSpendGrant, anyjev_choice_route, execute_decision,
@@ -52,6 +53,20 @@ class ContractTransport:
         raise RuntimeError("synthetic decision transport is disabled")
 
 
+class _DeciderQuestions:
+    @staticmethod
+    def choice(text: str, options: list[str], *, name: str) -> dict[str, Any]:
+        return {"kind": "choice", "name": name, "question": text, "options": options}
+
+    @staticmethod
+    def score(text: str, *, levels: list[str], name: str) -> dict[str, Any]:
+        return {"kind": "score", "name": name, "question": text, "levels": levels}
+
+    @staticmethod
+    def noul(text: str, *, name: str) -> dict[str, Any]:
+        return {"kind": "noul", "name": name, "question": text}
+
+
 @dataclass(frozen=True)
 class DecisionBinding:
     name: str
@@ -75,11 +90,24 @@ def build_bindings(
 ) -> tuple[DecisionBinding, ...]:
     anyjev = anyjev_choice_route(AnyJevExperiment(anyjev_revision, transport))
     legacy = openrouter_jev_choice_route(openrouter_decision_port(transport, authorize=lambda: True))
+    questions = _DeciderQuestions()
+
+    async def decide(state: str, typed_questions: list[object], *, level: str, require: str) -> Any:
+        return await transport(ANYJEV_DECIDER_CAPABILITIES.pin.endpoint, {
+            "state": state, "questions": typed_questions, "level": level, "require": require,
+        })
+
     return (
         DecisionBinding(
             "anyjev-tacit", anyjev.capabilities,
             lambda raw, lease, route=anyjev: execute_decision(
                 raw, owner_id=OWNER_ID, authorized_lease=lease, route=route, clock=_clock,
+            ),
+        ),
+        DecisionBinding(
+            "anyjev-decider", ANYJEV_DECIDER_CAPABILITIES,
+            lambda raw, lease: execute_anyjev_decider_batch(
+                raw, owner_id=OWNER_ID, authorized_lease=lease, question_factory=questions, decide=decide, clock=_clock,
             ),
         ),
         DecisionBinding(
@@ -181,17 +209,23 @@ def _lease(pin: DecisionPin, raw: bytes, account: DecisionAccountBudget) -> Deci
     )
 
 
+def _matches_pin(outcome: dict[str, Any], pin: DecisionPin) -> bool:
+    return outcome.get("provider") == pin.provider_id and outcome.get("model_revision") == pin.model_revision
+
+
 async def _probe(
     binding: DecisionBinding, operation: DecisionOperation, transport: ContractTransport,
     account: DecisionAccountBudget | None = None,
 ) -> dict[str, Any]:
     raw = _encode(operation)
-    lease = _lease(binding.capabilities.pin, raw, account or DecisionAccountBudget(OWNER_ID, MAXIMUM_USD))
+    pin = binding.capabilities.pin
+    lease = _lease(pin, raw, account or DecisionAccountBudget(OWNER_ID, MAXIMUM_USD))
     before = len(transport.calls)
     started = perf_counter()
     outcome = await binding.execute(raw, lambda: lease)
     elapsed_ms = (perf_counter() - started) * 1_000
-    calls = len(transport.calls) - before
+    requests = transport.calls[before:]
+    calls = len(requests)
     advertised = operation in binding.capabilities.operations
     expected_limitation = "provider_unavailable" if advertised else "unsupported_decision"
     status, limitations = outcome.get("status"), outcome.get("limitations")
@@ -201,8 +235,13 @@ async def _probe(
         failures.append("transport_calls")
     if status != "abstain" or limitations != [expected_limitation]:
         failures.append("outcome")
-    if calls and binding.capabilities.pin.provider_id == _PROVIDER_ID:
-        policy = _policy(binding.name, operation, transport.calls[before][1])
+    if not _matches_pin(outcome, pin):
+        failures.append("result_pin")
+    endpoint = pin.endpoint.removesuffix(f":{_ENDPOINT}") if pin.provider_id == _PROVIDER_ID else pin.endpoint
+    if any(path != endpoint for path, _ in requests):
+        failures.append("transport_endpoint")
+    if calls and pin.provider_id == _PROVIDER_ID:
+        policy = _policy(binding.name, operation, requests[0][1])
         if (
             policy is None or policy["allow_fallbacks"] is not False
             or policy["data_collection"] != "deny" or policy["zdr"] is not True
@@ -242,6 +281,16 @@ def _policy(binding: str, operation: DecisionOperation, payload: Any) -> dict[st
     }
 
 
+async def _blocked_probe(
+    binding: DecisionBinding, raw: bytes, lease: DecisionLease, transport: ContractTransport, reason: str,
+) -> tuple[int, bool]:
+    before = len(transport.calls)
+    outcome = await binding.execute(raw, lambda: lease)
+    calls = len(transport.calls) - before
+    return calls, (calls == 0 and outcome.get("status") == "blocked" and outcome.get("limitations") == [reason]
+                   and _matches_pin(outcome, binding.capabilities.pin))
+
+
 async def _budget_check(binding: DecisionBinding, transport: ContractTransport) -> dict[str, Any]:
     unsupported = next(
         (operation for operation in DecisionOperation if operation not in binding.capabilities.operations), None,
@@ -252,15 +301,34 @@ async def _budget_check(binding: DecisionBinding, transport: ContractTransport) 
     if unsupported is None or supported is None:
         raise ValueError(f"binding {binding.name} cannot exercise both capability states")
     account = DecisionAccountBudget(OWNER_ID, MAXIMUM_USD)
+    raw = _encode(supported)
+    pin = binding.capabilities.pin
+    wrong_pin = replace(pin, model_revision=f"{pin.model_revision}-mismatch")
+    wrong_calls, wrong_denied = await _blocked_probe(
+        binding, raw, _lease(wrong_pin, raw, account), transport, "decision_scope_denied",
+    )
     unsupported_probe = await _probe(binding, unsupported, transport, account)
     supported_probe = await _probe(binding, supported, transport, account)
+    exhausted_calls, exhausted_denied = await _blocked_probe(
+        binding, raw, _lease(pin, raw, account), transport, "decision_cost_budget_exhausted",
+    )
+    failures = []
+    if not wrong_denied:
+        failures.append("wrong_pin")
+    if unsupported_probe["failures"] or supported_probe["failures"]:
+        failures.append("budget")
+    if not exhausted_denied:
+        failures.append("budget_exhaustion")
     return {
         "binding": binding.name,
         "unsupported": unsupported.value,
         "supported": supported.value,
         "unsupported_transport_calls": unsupported_probe["transport_calls"],
         "supported_transport_calls": supported_probe["transport_calls"],
-        "preserved": not (unsupported_probe["failures"] or supported_probe["failures"]),
+        "wrong_pin_transport_calls": wrong_calls,
+        "exhausted_transport_calls": exhausted_calls,
+        "preserved": not failures,
+        "failures": failures,
     }
 
 
@@ -283,8 +351,8 @@ async def evaluate_bindings(bindings: Sequence[DecisionBinding], transport: Cont
         for probe in probes if probe["failures"]
     ]
     mismatches.extend(
-        {"binding": check["binding"], "operation": check["supported"], "failures": ["budget"]}
-        for check in budget_checks if not check["preserved"]
+        {"binding": check["binding"], "operation": check["supported"], "failures": check["failures"]}
+        for check in budget_checks if check["failures"]
     )
     return {
         "origin": "synthetic_contract_evaluation",

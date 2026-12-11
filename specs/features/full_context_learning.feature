@@ -234,6 +234,13 @@ Feature: Verified context, learning, decision routing, and skills
     And the capability report confers no authority to execute a request
 
   @FR-FULL-018
+  Scenario: The synthetic Decider Batch route uses the common contract and spend gate
+    Given the pinned Decider binding advertises Batch and has one dispatch reservation
+    When a caller tries an unsupported operation, an incorrect revision, and an authorized Batch
+    Then only the authorized Batch reaches its synthetic executor
+    And a second authorized Batch cannot dispatch after the reservation is spent
+
+  @FR-FULL-018
   Scenario: Malformed, late or ambiguous decisions fail closed
     Given a decision request with pinned option identities, a deadline and a budget
     When a provider returns mismatched options, misses the deadline or cannot be verified

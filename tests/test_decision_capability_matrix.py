@@ -14,6 +14,7 @@ from services.runtime.decision_gateway import DecisionOperation
 
 BINDINGS = (
     "anyjev-tacit",
+    "anyjev-decider",
     "openrouter-choice",
     "openrouter-jev",
     "typesafe-choice",
@@ -44,7 +45,13 @@ class DecisionCapabilityMatrixTests(unittest.IsolatedAsyncioTestCase):
     def test_cloud_and_local_bindings_keep_their_declared_pins(self):
         rows = {row["binding"]: row for row in capability_matrix(self.bindings)}
         self.assertFalse(rows["anyjev-tacit"]["cloud"])
-        for name in BINDINGS[1:]:
+        decider = rows["anyjev-decider"]
+        self.assertFalse(decider["cloud"])
+        self.assertTrue(decider["circuit"])
+        self.assertEqual(decider["model_revision"], "synthetic-decider-v1")
+        self.assertEqual(decider["endpoint"], "anyjev.Decider.decide@1ffa57b5287572cd173e1dc83d8a8f2e8dedca00")
+        self.assertEqual({name for name, supported in decider["operations"].items() if supported}, {"batch"})
+        for name in BINDINGS[2:]:
             self.assertTrue(rows[name]["cloud"])
             self.assertTrue(rows[name]["endpoint"])
 
@@ -87,8 +94,76 @@ class DecisionCapabilityMatrixTests(unittest.IsolatedAsyncioTestCase):
         for check in report["budget_checks"]:
             with self.subTest(binding=check["binding"]):
                 self.assertTrue(check["preserved"])
+                self.assertEqual(check["wrong_pin_transport_calls"], 0)
                 self.assertEqual(check["unsupported_transport_calls"], 0)
                 self.assertEqual(check["supported_transport_calls"], 1)
+                self.assertEqual(check["exhausted_transport_calls"], 0)
+
+    async def test_decider_batch_uses_one_local_invocation_per_available_reservation(self):
+        report = await evaluate_bindings(self.bindings, self.transport)
+        decider_calls = [payload for endpoint, payload in self.transport.calls if endpoint.startswith("anyjev.Decider")]
+        self.assertEqual(len(decider_calls), 2)
+        for call in decider_calls:
+            self.assertEqual(call["level"], "L0")
+            self.assertEqual(call["require"], "L0")
+            self.assertEqual([(question["kind"], question["name"]) for question in call["questions"]],
+                             [("choice", "choice"), ("score", "score"), ("noul", "noul")])
+        self.assertEqual(report["summary"]["dispatched"], 9)
+
+    def test_cli_rejects_wrong_result_pin(self):
+        def defective_bindings(transport):
+            first, *rest = build_bindings(transport)
+
+            async def execute(raw, get_lease):
+                outcome = await first.execute(raw, get_lease)
+                if json.loads(raw)["kind"] == "choice" and outcome["status"] == "abstain":
+                    return {**outcome, "model_revision": "synthetic-wrong-revision"}
+                return outcome
+
+            return (replace(first, execute=execute), *rest)
+
+        output = io.StringIO()
+        with patch("evaluations.decision_capabilities.build_bindings", defective_bindings), redirect_stdout(output):
+            self.assertEqual(main([]), 1)
+        self.assertIn({"binding": "anyjev-tacit", "operation": "choice", "failures": ["result_pin"]},
+                      json.loads(output.getvalue())["summary"]["mismatches"])
+
+    def test_cli_rejects_an_adapter_call_to_a_different_endpoint(self):
+        class MismatchedEndpointTransport(ContractTransport):
+            async def __call__(self, path, payload):
+                if path.startswith("https://api.typesafe.ai/"):
+                    path = "https://wrong-endpoint.invalid/synthetic"
+                return await super().__call__(path, payload)
+
+        output = io.StringIO()
+        with patch("evaluations.decision_capabilities.ContractTransport", MismatchedEndpointTransport), redirect_stdout(output):
+            self.assertEqual(main([]), 1)
+        failures = json.loads(output.getvalue())["summary"]["mismatches"]
+        self.assertIn({"binding": "typesafe-choice", "operation": "choice", "failures": ["transport_endpoint"]}, failures)
+
+    def test_cli_identifies_the_failed_lease_gate(self):
+        for reason, expected in (
+            ("decision_scope_denied", "wrong_pin"),
+            ("decision_cost_budget_exhausted", "budget_exhaustion"),
+        ):
+            with self.subTest(reason=reason):
+                def defective_bindings(transport):
+                    first, *rest = build_bindings(transport)
+
+                    async def execute(raw, get_lease):
+                        outcome = await first.execute(raw, get_lease)
+                        if outcome["limitations"] == [reason]:
+                            return {**outcome, "status": "abstain"}
+                        return outcome
+
+                    return (replace(first, execute=execute), *rest)
+
+                output = io.StringIO()
+                with patch("evaluations.decision_capabilities.build_bindings", defective_bindings), redirect_stdout(output):
+                    self.assertEqual(main([]), 1)
+                self.assertEqual(json.loads(output.getvalue())["summary"]["mismatches"], [
+                    {"binding": "anyjev-tacit", "operation": "choice", "failures": [expected]},
+                ])
 
     async def test_duplicate_binding_names_are_rejected_before_dispatch(self):
         with self.assertRaisesRegex(ValueError, "duplicate binding"):
