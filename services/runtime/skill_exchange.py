@@ -157,16 +157,20 @@ def _archive_bytes(name: str, documents: tuple[tuple[str, bytes], ...]) -> bytes
     return stream.getvalue()
 
 
-def _read_archive(data: bytes, name: str) -> dict[str, bytes]:
+def _read_archive(data: bytes, name: str | None = None) -> tuple[str, dict[str, bytes]]:
     if type(data) is not bytes or not 1 <= len(data) <= _ARCHIVE_LIMIT:
         raise SkillExchangeRejected("invalid skill archive size")
-    prefix = f"{name}/"
     files: dict[str, bytes] = {}
     try:
         with ZipFile(BytesIO(data)) as archive:
             entries = archive.infolist()
             if not len(_REQUIRED) <= len(entries) <= len(_KNOWN_FILES):
                 raise SkillExchangeRejected("invalid skill archive document count")
+            if name is None:
+                name = entries[0].filename.partition("/")[0]
+            if len(name) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+                raise SkillExchangeRejected("invalid skill archive name")
+            prefix = f"{name}/"
             for entry in entries:
                 filename = entry.filename.removeprefix(prefix)
                 mode = entry.external_attr >> 16
@@ -188,15 +192,16 @@ def _read_archive(data: bytes, name: str) -> dict[str, bytes]:
         raise SkillExchangeRejected("invalid skill archive") from None
     if not _REQUIRED <= files.keys() or _archive_bytes(name, tuple(sorted(files.items()))) != data:
         raise SkillExchangeRejected("skill archive differs from the canonical exchange format")
-    return files
+    return name, files
 
 
 def _verify_archive(
     data: bytes, permit: ImportPermit, previous: VerifiedSkillPackage | None,
     dependencies: Mapping[str, VerifiedSkillPackage],
 ) -> VerifiedSkillPackage:
+    name, files = _read_archive(data, permit.pin.name)
     return verify_skill_package_bytes(
-        permit.pin.name, _read_archive(data, permit.pin.name),
+        name, files,
         allowed_permissions=permit.permission_ceiling, previous=previous, known_dependencies=dependencies,
     )
 
@@ -454,6 +459,24 @@ class SkillQuarantine:
     def stage_archive(self, data: bytes, permit: ImportPermit) -> StagedSkill:
         return self._stage(permit, partial(_verify_archive, data, permit), acquisition=SkillAcquisition.ARCHIVE)
 
+    def preview_archive(self, data: bytes, *, scope: UUID, permission_ceiling: frozenset[str]) -> VerifiedSkillPackage:
+        self._require_scope(scope)
+        name, files = _read_archive(data)
+        with self._lock:
+            current = self._selected.get(name)
+            if name in _RESERVED_SKILL_NAMES or (current is None and self._has_history(name)):
+                raise SkillExchangeRejected("skill is unavailable for local installation review")
+            try:
+                candidate = verify_skill_package_bytes(
+                    name, files, allowed_permissions=permission_ceiling, previous=current.package if current else None,
+                    known_dependencies=self._selected_packages(),
+                )
+            except SkillPackageRejected as error:
+                raise SkillExchangeRejected("skill package rejected by verification") from error
+            parent = self._check_staged_transition(candidate, current)
+            _check_selected({**self._selected, name: StagedSkill(candidate, parent, acquisition=SkillAcquisition.ARCHIVE)})
+            return candidate
+
     def review_local_update(self, directory: Path, permit: ImportPermit) -> SkillUpdateReview:
         return self._review_update(permit, partial(_verify_directory, directory, permit))
 
@@ -509,16 +532,23 @@ class SkillQuarantine:
             if current is None and self._has_history(permit.pin.name):
                 raise SkillExchangeRejected("restore a deselected skill before updating")
             candidate = self._read_candidate(permit, verify, current.package if current else None)
-            if current and _version_number(candidate.pin.version) < _version_number(current.package.pin.version):
-                raise SkillExchangeRejected("use explicit restore for an older skill revision")
-            parent = current.parent if current else None
-            if parent is not None and (
-                candidate.source != _parent_reference(parent)
-                or candidate.source_revision != parent.digest
-                or candidate.license != current.package.license
-            ):
-                raise SkillExchangeRejected("fork update changes the parent or license")
+            parent = self._check_staged_transition(candidate, current)
             return self._select(StagedSkill(candidate, parent, git_commit, acquisition))
+
+    @staticmethod
+    def _check_staged_transition(candidate: VerifiedSkillPackage, current: StagedSkill | None) -> SkillPackagePin | None:
+        if current is None:
+            return None
+        if _version_number(candidate.pin.version) < _version_number(current.package.pin.version):
+            raise SkillExchangeRejected("use explicit restore for an older skill revision")
+        parent = current.parent
+        if parent is not None and (
+            candidate.source != _parent_reference(parent)
+            or candidate.source_revision != parent.digest
+            or candidate.license != current.package.license
+        ):
+            raise SkillExchangeRejected("fork update changes the parent or license")
+        return parent
 
     def restore(self, permit: ImportPermit) -> StagedSkill:
         with self._lock:

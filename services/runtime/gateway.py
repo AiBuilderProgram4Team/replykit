@@ -142,10 +142,10 @@ def _authorized(request: Request, expected: bytes) -> bool:
     return digest is not None and compare_digest(digest, sha256(expected).digest())
 
 
-async def _read_json_wire(request: Request, limit: int) -> bytes | Failure:
+async def _read_wire(request: Request, limit: int, *, media_type: str) -> bytes | Failure:
     content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     encoding = request.headers.get("content-encoding", "identity").strip().lower()
-    if content_type != "application/json" or encoding != "identity":
+    if content_type != media_type or encoding != "identity":
         return Failure.INVALID_REQUEST
 
     sizes = request.headers.getlist("content-length")
@@ -169,6 +169,10 @@ async def _read_json_wire(request: Request, limit: int) -> bytes | Failure:
     if sizes and len(body) != declared:
         return Failure.INVALID_REQUEST
     return bytes(body)
+
+
+async def _read_json_wire(request: Request, limit: int) -> bytes | Failure:
+    return await _read_wire(request, limit, media_type="application/json")
 
 
 async def _run_until_disconnect(

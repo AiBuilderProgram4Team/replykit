@@ -373,6 +373,14 @@ Feature: Verified context, learning, decision routing, and skills
     When a grant is revoked or that generation is removed during execution
     Then the runtime discards the result without falling back to an unapproved path
 
+  @FR-FULL-023
+  Scenario: A locally selected archive needs an exact installation confirmation
+    Given an opted-in local operator and a user-selected canonical skill ZIP
+    When the user requests its archive review
+    Then the review returns its verified permissions, provenance, guidance and digest
+    And the installed set remains unchanged until a separate confirmation
+    And an expired, superseded or already consumed review cannot install the package
+
   @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports

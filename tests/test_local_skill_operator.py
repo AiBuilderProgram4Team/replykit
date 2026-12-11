@@ -1,0 +1,116 @@
+import asyncio
+import json
+import secrets
+from hashlib import sha256
+import unittest
+
+from services.runtime.local_skill_operator import LocalSkillOperator, create_app
+from services.runtime.skill_exchange import _archive_bytes
+
+
+def archive(name="synthetic-skill", version="1.0.0", permissions=("selected_context",)):
+    guidance = f"---\nname: {name}\ndescription: Synthetic guidance.\n---\nAsk about the missing date.\n".encode()
+    manifest = json.dumps({
+        "name": name, "version": version, "format": "replykit-skill/v1", "runtime": "replykit-runtime/v1",
+        "capabilities": ["reply"], "permissions": permissions, "context_requirements": [], "dependencies": [],
+        "provenance": {"source": "synthetic/source", "revision": "a" * 40, "license": "MIT"},
+        "integrity": {"SKILL.md": sha256(guidance).hexdigest()},
+    }).encode()
+    return _archive_bytes(name, (("SKILL.md", guidance), ("manifest.yaml", manifest)))
+
+
+class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.token = secrets.token_urlsafe()
+        self.now = 120.0
+        self.operator = LocalSkillOperator(clock=lambda: self.now)
+        self.app = create_app(self.token, self.operator)
+
+    async def post(self, path, body, *, token=None, media_type=b"application/json", peer="127.0.0.1",
+                   host=b"127.0.0.1:8767"):
+        emitted = []
+        reads = 0
+
+        async def receive():
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.Future()
+
+        async def send(message):
+            emitted.append(message)
+
+        await self.app({
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+            "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+            "client": (peer, 12345), "server": ("127.0.0.1", 8767),
+            "headers": [(b"host", host), (b"content-type", media_type),
+                        (b"authorization", b"Bearer " + (self.token if token is None else token).encode())],
+        }, receive, send)
+        headers, response = emitted
+        self.assertIn((b"cache-control", b"no-store"), headers["headers"])
+        return headers["status"], json.loads(response["body"]), reads
+
+    async def review(self, data):
+        return await self.post("/v1/local-skills/review", data, media_type=b"application/zip")
+
+    async def confirm(self, review, **changed):
+        exact = {key: review[key] for key in ("review_id", "archive_digest")}
+        return await self.post("/v1/local-skills/install", json.dumps(exact | changed).encode())
+
+    async def test_review_then_explicit_install_preserves_exact_file_and_generation(self):
+        payload = archive()
+        status, review, _ = await self.review(payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(review["archive_digest"], sha256(payload).hexdigest())
+        self.assertEqual(review["guidance"], "Ask about the missing date.")
+        self.assertEqual(review["package"]["permissions"], ["selected_context"])
+        self.assertIsNone(review["previous_version"])
+        self.assertEqual(self.operator.installed.pins, ())
+        status, receipt, _ = await self.confirm(review)
+        self.assertEqual(status, 200)
+        self.assertEqual(receipt["pins"], [review["package"]["pin"]])
+        self.assertEqual(receipt["generation"], str(self.operator.installed.generation))
+        self.assertEqual((await self.confirm(review))[0], 409)
+
+    async def test_denied_or_remote_upload_is_not_read(self):
+        for kwargs in ({"token": secrets.token_urlsafe()}, {"peer": "192.0.2.20"},
+                       {"host": b"operator.example.invalid"}):
+            status, _, reads = await self.post("/v1/local-skills/review", b"not a zip", **kwargs)
+            self.assertIn(status, (401, 403))
+            self.assertEqual(reads, 0)
+
+    async def test_new_review_expiry_and_wrong_digest_cannot_install(self):
+        _, first, _ = await self.review(archive())
+        _, second, _ = await self.review(archive("synthetic-other"))
+        self.assertEqual((await self.confirm(first))[0], 409)
+        self.assertEqual((await self.confirm(second, archive_digest="f" * 64))[0], 409)
+        self.now += 121
+        self.assertEqual((await self.confirm(second))[0], 409)
+        self.now -= 120
+        self.assertEqual((await self.confirm(second))[0], 409)
+        self.assertEqual(self.operator.installed.pins, ())
+
+    async def test_only_one_confirmation_can_consume_a_review(self):
+        _, review, _ = await self.review(archive())
+        replies = await asyncio.gather(self.confirm(review), self.confirm(review))
+        self.assertEqual(sorted(reply[0] for reply in replies), [200, 409])
+
+    async def test_oversized_and_non_archive_requests_are_rejected(self):
+        self.assertEqual((await self.review(b"x" * 135_169))[0], 429)
+        self.assertEqual((await self.post("/v1/local-skills/review", archive()))[0], 400)
+        self.assertEqual(self.operator.installed.pins, ())
+
+    async def test_review_rejects_unsafe_permissions_without_changing_installed_version(self):
+        _, first, _ = await self.review(archive())
+        self.assertEqual((await self.confirm(first))[0], 200)
+        original = self.operator.installed
+        self.assertEqual((await self.review(archive(version="2.0.0", permissions=("personal_preferences",))))[0], 400)
+        self.assertEqual((await self.review(b"not a zip"))[0], 400)
+        self.assertEqual(self.operator.installed, original)
+        _, update, _ = await self.review(archive(version="2.0.0"))
+        self.assertEqual(update["previous_version"], "1.0.0")
+        self.assertEqual(self.operator.installed, original)
+        self.assertEqual((await self.confirm(update))[0], 200)
+        self.assertEqual(self.operator.installed.pins[0].version, "2.0.0")
