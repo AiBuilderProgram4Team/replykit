@@ -219,6 +219,7 @@ private struct PersonMemoryView: View {
     @State private var fileExport = MemoryFileExportState()
     @State private var filter: MemoryObservation.Category?
     @State private var confirmedMemoryOnly = false
+    @State private var reviewRequest: PersonMemoryReviewRequest?
     @FocusState private var editing: Bool
     @FocusState private var searching: Bool
 
@@ -291,6 +292,9 @@ private struct PersonMemoryView: View {
             }
         }
         .modifier(MemoryFileExport(state: $fileExport, canConfirm: canConfirmExport, inScope: isExportInScope))
+        .sheet(item: $reviewRequest) { request in
+            PersonMemoryReviewView(person: person, request: request)
+        }
         .onAppear(perform: reload)
         .onDisappear {
             fileExport.clear()
@@ -385,6 +389,12 @@ private struct PersonMemoryView: View {
                 }
                 Toggle("只看已確認的整理項目", isOn: $confirmedMemoryOnly)
                     .accessibilityIdentifier("personMemoryConfirmedOnly")
+                if filter != .copiedReply {
+                    Button(filter == nil ? "回顧全部已保存的對話" : "回顧這個分類", systemImage: "text.magnifyingglass") {
+                        reviewRequest = .init(selection: filter.map(PersonMemoryReviewSnapshot.Selection.category) ?? .all)
+                    }
+                    .accessibilityIdentifier("personMemoryReview")
+                }
             }
             if let searchError {
                 Text(searchError).foregroundStyle(.secondary)
@@ -425,6 +435,12 @@ private struct PersonMemoryView: View {
                                 }
                             }
                             .privacySensitive()
+                        }
+                        if entry.source == .confirmedScreenshot || entry.observations.contains(where: { $0.confirmedAt != nil }) {
+                            Button("回顧這筆紀錄", systemImage: "text.magnifyingglass") {
+                                reviewRequest = .init(selection: .record(entry.id))
+                            }
+                            .accessibilityIdentifier("personMemoryReviewRecord")
                         }
                         Button("刪除此筆紀錄", role: .destructive) { forget(entry.id) }
                     } label: {
@@ -667,8 +683,202 @@ private struct PersonMemoryView: View {
     }
 
     private func clearPrivateViewState() {
+        reviewRequest = nil
         clearTransient()
         clearSearch()
+    }
+}
+
+private struct PersonMemoryReviewRequest: Identifiable {
+    let id = UUID()
+    let selection: PersonMemoryReviewSnapshot.Selection
+}
+
+private struct PersonMemoryReviewView: View {
+    private struct Review {
+        let snapshot: PersonMemoryReviewSnapshot
+        let output: PersonMemoryReviewOutput
+    }
+
+    private struct OpenedSource: Equatable {
+        let finding: Int
+        let number: Int
+    }
+
+    let person: LocalPerson
+    let request: PersonMemoryReviewRequest
+    @AppStorage("localMemoryOwner") private var ownerID = ""
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var worker: Task<Void, Never>?
+    @State private var review: Review?
+    @State private var status: String?
+    @State private var openedSource: OpenedSource?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(scopeTitle) {
+                    Text("從已保存的片段和已確認的引文，整理對話中的安排、溝通偏好和界線。")
+                    Text("由 Apple 裝置端模型分析，結果只暫時顯示。")
+                        .foregroundStyle(.secondary)
+                    Button(review == nil ? "分析已保存的內容" : "重新分析", systemImage: "text.magnifyingglass", action: analyze)
+                        .disabled(worker != nil)
+                        .accessibilityIdentifier("personMemoryAnalyzeReview")
+                    if worker != nil {
+                        ProgressView("正在回顧互動")
+                        Button("取消分析") { worker?.cancel() }
+                    }
+                    if let status { Text(status).accessibilityIdentifier("personMemoryReviewStatus") }
+                }
+                if let review {
+                    coverageSection(review.snapshot)
+                    Section("AI 回顧") {
+                        if review.output.findings.isEmpty {
+                            Text("這些資料還不足以整理出有來源的觀察。")
+                                .accessibilityIdentifier("personMemoryReviewInsufficientEvidence")
+                        }
+                        ForEach(Array(review.output.findings.enumerated()), id: \.offset) { index, finding in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(finding.topic.title)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(finding.statement)
+                                    .accessibilityLabel("來源原文：\(finding.statement)")
+                                ForEach(finding.evidenceNumbers, id: \.self) { number in
+                                    let selection = OpenedSource(finding: index, number: number)
+                                    Button {
+                                        showSource(selection, from: review.snapshot)
+                                    } label: {
+                                        Text(openedSource == selection ? "收起來源 \(number)" : "查看來源 \(number)")
+                                            .frame(minHeight: 44, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("personMemoryReviewSource\(number)")
+                                    if openedSource == selection {
+                                        let source = review.snapshot.evidence[number - 1]
+                                        Text(source.source.referenceTitle).font(.caption)
+                                        Text("保存於 \(source.recordedAt.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        Text(source.text)
+                                            .accessibilityIdentifier("personMemoryReviewSourceText")
+                                    }
+                                }
+                            }
+                            .privacySensitive()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("互動回顧")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("關閉") { dismiss() } }
+        }
+        .onDisappear(perform: clear)
+        .onChange(of: scenePhase) { if scenePhase != .active { closeReview() } }
+        .onChange(of: ownerID) { closeReview() }
+        .task(id: review?.snapshot.expiresAt) {
+            guard let expiresAt = review?.snapshot.expiresAt else { return }
+            do { try await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow))) }
+            catch { return }
+            closeReview()
+        }
+    }
+
+    private var scopeTitle: String {
+        switch request.selection {
+        case .all: "這個對象的全部記憶"
+        case .category(let category): category.title
+        case .record: "這筆已保存的紀錄"
+        }
+    }
+
+    private func coverageSection(_ snapshot: PersonMemoryReviewSnapshot) -> some View {
+        Section("涵蓋範圍") {
+            let excerpts = snapshot.evidence.filter { $0.observationPosition == nil }.count
+            Text("\(excerpts) 筆已保存的片段・\(snapshot.evidence.count - excerpts) 條已確認的引文")
+            if let first = snapshot.evidence.first, let last = snapshot.evidence.last {
+                Text("保存日期 \(first.recordedAt.formatted(date: .abbreviated, time: .omitted)) 至 \(last.recordedAt.formatted(date: .abbreviated, time: .omitted))")
+            }
+            Text("範圍限於這台裝置已保存的內容，可能只涵蓋部分對話。")
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityIdentifier("personMemoryReviewCoverage")
+    }
+
+    private func currentStore() throws -> LocalPreferenceStore {
+        guard scenePhase == .active, person.scope.ownerID == UUID(uuidString: ownerID),
+              let store = try LocalMemoryPersistence.open() else { throw LocalPreferenceStore.StoreError.inactiveConsent }
+        return store
+    }
+
+    private func analyze() {
+        guard worker == nil else { return }
+        review = nil
+        openedSource = nil
+        status = nil
+        worker = Task {
+            defer { worker = nil }
+            do {
+                let snapshot = try currentStore().preparePersonMemoryReview(request.selection, for: person, at: Date())
+                let output = try await PersonMemoryReviewModel.review(snapshot.evidence)
+                try Task.checkCancellation()
+                try currentStore().validatePersonMemoryReview(snapshot, for: person, at: Date())
+                review = .init(snapshot: snapshot, output: output)
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { status = reviewErrorMessage(error) }
+            }
+        }
+    }
+
+    private func showSource(_ selection: OpenedSource, from snapshot: PersonMemoryReviewSnapshot) {
+        do {
+            try currentStore().validatePersonMemoryReview(snapshot, for: person, at: Date())
+            openedSource = openedSource == selection ? nil : selection
+        } catch {
+            review = nil
+            openedSource = nil
+            status = reviewErrorMessage(error)
+        }
+    }
+
+    private func clear() {
+        worker?.cancel()
+        review = nil
+        openedSource = nil
+    }
+
+    private func closeReview() {
+        clear()
+        dismiss()
+    }
+
+    private func reviewErrorMessage(_ error: Error) -> String {
+        switch error {
+        case PersonMemoryReviewModel.Failure.emptyEvidence:
+            "這個範圍沒有可用的已保存片段或已確認引文。"
+        case PersonMemoryReviewModel.Failure.unavailable:
+            "這台裝置目前無法使用 Apple Intelligence 進行本機回顧。"
+        case PersonMemoryReviewModel.Failure.inputTooLarge, LocalPreferenceStore.StoreError.personMemoryReviewTooLarge:
+            "這個範圍超過本機模型可完整處理的長度。可選擇單一分類或紀錄。"
+        case PersonMemoryReviewModel.Failure.generationFailed:
+            "本機模型目前無法完成回顧。"
+        case LocalPreferenceStore.StoreError.stalePersonMemory, LocalPreferenceStore.StoreError.inactiveConsent:
+            "記憶內容或授權已變更，請重新開啟回顧。"
+        default:
+            "這次回顧沒有得到可引用的結果。"
+        }
+    }
+}
+
+private extension PersonMemoryReviewOutput.Topic {
+    var title: String {
+        switch self {
+        case .timing: "安排與時間"
+        case .preference: "溝通偏好"
+        case .boundary: "界線"
+        }
     }
 }
 

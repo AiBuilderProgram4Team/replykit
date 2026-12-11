@@ -470,6 +470,47 @@ final class OfflineFlowUITests: XCTestCase {
     }
 
     func testScreenshotShareCreatesPersonAndSavesConfirmedExcerpt() {
+        let app = openNewPersonWithSavedScreenshot()
+        let saved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已儲存截圖文字")).firstMatch
+        scrollTo(saved, in: app, upwards: true)
+        XCTAssertTrue(saved.exists)
+        let excerpt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "MEET AT THREE")).firstMatch
+        XCTAssertTrue(excerpt.exists)
+    }
+
+    func testPersonMemoryReviewUsesSavedExcerptAndOpensEvidence() {
+        let app = openNewPersonWithSavedScreenshot()
+        let review = app.buttons["personMemoryReview"]
+        scrollTo(review, in: app, upwards: true)
+        XCTAssertEqual(review.label, "回顧全部已保存的對話")
+        tapVisible(review, in: app)
+        XCTAssertTrue(app.navigationBars["互動回顧"].waitForExistence(timeout: 5), app.debugDescription)
+        let analyze = app.buttons["personMemoryAnalyzeReview"]
+        XCTAssertTrue(analyze.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["personMemoryReviewSource1"].exists)
+        analyze.tap()
+
+        let source = app.buttons.matching(identifier: "personMemoryReviewSource1").firstMatch
+        let status = app.staticTexts["personMemoryReviewStatus"]
+        let finished = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            source.exists || status.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 45), .completed, app.debugDescription)
+        if status.exists {
+            XCTAssertEqual(status.label, "這台裝置目前無法使用 Apple Intelligence 進行本機回顧。")
+            print("Person memory review: native unavailable state.")
+        } else {
+            XCTAssertTrue(app.staticTexts["1 筆已保存的片段・0 條已確認的引文"].exists)
+            scrollTo(source, in: app, upwards: true)
+            source.tap()
+            let excerpt = app.staticTexts["personMemoryReviewSourceText"]
+            scrollTo(excerpt, in: app, upwards: true)
+            XCTAssertTrue(excerpt.label.localizedCaseInsensitiveContains("MEET AT THREE"), excerpt.label)
+            print("Person memory review: native result and saved evidence opened.")
+        }
+    }
+
+    private func openNewPersonWithSavedScreenshot() -> XCUIApplication {
         let app = XCUIApplication()
         app.launch()
         let personName = "Synthetic New " + UUID().uuidString.prefix(6)
@@ -503,11 +544,7 @@ final class OfflineFlowUITests: XCTestCase {
         let person = app.staticTexts[personName]
         XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
         person.tap()
-        let saved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已儲存截圖文字")).firstMatch
-        scrollTo(saved, in: app, upwards: true)
-        XCTAssertTrue(saved.exists)
-        let excerpt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "MEET AT THREE")).firstMatch
-        XCTAssertTrue(excerpt.exists)
+        return app
     }
 
     func testPeopleExportRequiresTheNamedPersonAndAnExplicitDestination() {
