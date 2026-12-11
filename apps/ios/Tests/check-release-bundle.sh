@@ -112,6 +112,8 @@ for bundle, info in ((app, app_info), (keyboard, keyboard_info), (screenshot, sc
     for marker in (b"v1/local-skills", b"REPLYKIT_SKILL_OPERATOR_TOKEN", b"replykit-skill-pairing.json",
                    b"skillArchiveChoose", b"skillActivationConfirm", b"installedSkillRun"):
         require(marker not in binary, f"Debug skill import found in {bundle.name}")
+    for marker in (b"personMemoryManagedReview", b"personMemoryManagedConfirm", b"replykit-managed-test.json", b"memory-review"):
+        require(marker not in binary, f"Debug managed memory review found in {bundle.name}")
     require(b"127.0.0.1:8765/healthz" not in binary, f"Debug gateway probe found in {bundle.name}")
     require(b"--synthetic-openrouter-reply-flow" not in binary, f"Synthetic OpenRouter reply found in {bundle.name}")
     if bundle != app:

@@ -38,6 +38,7 @@ from services.runtime.managed_screenshot_openrouter import (
     MAX_COST_NANO_USD,
     MAX_FOLLOW_UP_QUESTION_BYTES,
     MAX_IMAGE_REQUEST_BYTES,
+    MAX_MEMORY_REVIEW_BYTES,
     MAX_PRIOR_ANSWER_BYTES,
     MAX_PRIOR_QUESTION_BYTES,
     MODEL,
@@ -45,10 +46,12 @@ from services.runtime.managed_screenshot_openrouter import (
     ManagedGeneration,
     ReplyLanguage,
     Transport,
+    complete_memory_review,
     create_live_generator,
     prepare_confirmed_excerpt,
     prepare_follow_up,
     prepare_image_workspace,
+    prepare_memory_review,
 )
 from services.runtime.model_demo import load_demo_exchange
 from services.runtime.openrouter_demo import _local_key, _request
@@ -66,6 +69,7 @@ _CONFIRMED_REQUEST_WIRE_BYTES = 6 * MAX_CONFIRMED_EXCERPT_BYTES + 128
 _FOLLOW_UP_REQUEST_WIRE_BYTES = _CONFIRMED_REQUEST_WIRE_BYTES + 6 * (
     MAX_FOLLOW_UP_QUESTION_BYTES + MAX_PRIOR_QUESTION_BYTES + MAX_PRIOR_ANSWER_BYTES
 ) + 192
+_MEMORY_REVIEW_REQUEST_WIRE_BYTES = 6 * MAX_MEMORY_REVIEW_BYTES + 128
 _LAN_SUBNETS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _FIXTURE_SECTIONS = {
     "understanding": {
@@ -145,6 +149,7 @@ def create_managed_screenshot_app(
     confirm_retention: bool = False,
     allow_confirmed_excerpts: bool = False,
     allow_confirmed_images: bool = False,
+    allow_memory_review: bool = False,
     live_dispatches: int = 1,
     demo_unlimited: bool = False,
     renewal_token: str | None = None,
@@ -164,6 +169,8 @@ def create_managed_screenshot_app(
     confirmed_pilot = allow_confirmed_excerpts or allow_confirmed_images
     if (confirmed_pilot and not live) or (allow_confirmed_excerpts and allow_confirmed_images):
         raise ValueError("confirmed input requires one explicitly enabled live scope")
+    if type(allow_memory_review) is not bool or (allow_memory_review and not confirmed_pilot):
+        raise ValueError("saved interaction review requires a private confirmed input scope")
     if type(demo_unlimited) is not bool or (demo_unlimited and (not confirmed_pilot or live_dispatches != 1)):
         raise ValueError("unlimited demo requires a private live scope without a custom dispatch cap")
     if renewal_token is not None and (
@@ -247,6 +254,19 @@ def create_managed_screenshot_app(
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
     app.state.initial_session_expiry = expires_at
     app.state.enrollment_expiry = None if renewal_without_expiry else enrollment_expiry
+
+    async def reserve(identifier: UUID, confirmed_scope: bool) -> Failure | None:
+        nonlocal demo_dispatches
+        if demo_unlimited and confirmed_scope:
+            if demo_limit is not None and demo_dispatches >= demo_limit:
+                return Failure.QUOTA_EXCEEDED
+            demo_dispatches += 1
+            failure = None
+        else:
+            failure = await usage.reserve_dispatch()
+        if failure is None:
+            dispatched_ids.add(identifier)
+        return failure
 
     async def managed(request: Request, *, workspace: bool, follow_up: bool = False, image: bool = False) -> JSONResponse:
         if not _authorized(request, token):
@@ -337,17 +357,7 @@ def create_managed_screenshot_app(
                     }
 
                     async def reserve_dispatch() -> Failure | None:
-                        nonlocal demo_dispatches
-                        if demo_unlimited and confirmed_scope:
-                            if demo_limit is not None and demo_dispatches >= demo_limit:
-                                return Failure.QUOTA_EXCEEDED
-                            demo_dispatches += 1
-                            failure = None
-                        else:
-                            failure = await usage.reserve_dispatch()
-                        if failure is None:
-                            dispatched_ids.add(identifier)
-                        return failure
+                        return await reserve(identifier, confirmed_scope)
 
                     remaining = deadline.when() - asyncio.get_running_loop().time()
                     if remaining <= 0:
@@ -421,6 +431,57 @@ def create_managed_screenshot_app(
     @app.post("/v1/managed/follow-up")
     async def follow_up(request: Request) -> JSONResponse:
         return await managed(request, workspace=False, follow_up=True)
+
+    @app.post("/v1/managed/memory-review")
+    async def memory_review(request: Request) -> JSONResponse:
+        if not _authorized(request, token):
+            return _error(401, "unauthorized")
+        if not session_active():
+            return _error(403, "expired")
+        if not allow_memory_review or openrouter_key is None or request.scope["scheme"] != "https":
+            return _error(403, "policy_blocked")
+        if request.url.query:
+            return _error(400, "invalid_request")
+        if capacity.locked():
+            return _error(429, "busy")
+        if not usage.admit_attempt(monotonic()):
+            return _error(429, "rate_limited")
+
+        try:
+            async with capacity, asyncio.timeout(budget.timeout_seconds):
+                body = await _read_demo_settings(request, fields={"request_id", "lines"}, limit=_MEMORY_REVIEW_REQUEST_WIRE_BYTES)
+                if isinstance(body, JSONResponse):
+                    return body
+                try:
+                    identifier = _request_uuid(body["request_id"])
+                    if str(identifier) != body["request_id"]:
+                        raise ValueError
+                    review = prepare_memory_review(body["lines"])
+                except ValueError:
+                    return _error(400, "invalid_request")
+                if not session_active():
+                    return _error(403, "expired")
+                if identifier in dispatched_ids:
+                    return _error(409, "replayed_request")
+                failure = await reserve(identifier, True)
+                if failure is not None:
+                    return _error(_HTTP_FAILURES[failure], failure.value)
+                findings = await _run_until_disconnect(request, complete_memory_review(
+                    openrouter_key, review, transport=transport,
+                    may_dispatch=session_active, report_usage=report_usage,
+                ))
+                if findings is None:
+                    return _error(400, "disconnected")
+                if not session_active():
+                    return _error(403, "expired")
+                return JSONResponse(
+                    {"request_id": str(identifier), "mode": "live", "findings": findings},
+                    headers={"Cache-Control": "no-store"},
+                )
+        except TimeoutError:
+            return _error(429, "timeout")
+        except Exception:
+            return _error(503, "provider_unavailable") if session_active() else _error(403, "expired")
 
     @app.api_route("/v1/managed/usage", methods=["GET", "POST"])
     async def demo_usage(request: Request) -> JSONResponse:
@@ -548,12 +609,15 @@ def _write_session(
     authority: str | None = None, input_scope: str = "practice",
     renewal_token: str | None = None, renewal_expiry: datetime | None = None,
     renewal_without_expiry: bool = False,
+    memory_review: bool = False,
 ) -> None:
     payload = {
         "origin": origin, "token": token, "mode": mode, "certificate": certificate, "certificateAuthority": authority,
         "revision": str(uuid4()), "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
         "inputScope": input_scope,
     }
+    if memory_review:
+        payload["memoryReview"] = True
     if renewal_token is not None and renewal_without_expiry:
         payload["renewalToken"] = renewal_token
         payload["renewalWithoutExpiry"] = True
@@ -575,6 +639,8 @@ def main() -> None:
                         help="enable confirmed excerpts for this private live HTTPS session")
     parser.add_argument("--allow-confirmed-images", action="store_true",
                         help="enable confirmed JPEG images for this private live HTTPS session")
+    parser.add_argument("--allow-memory-review", action="store_true",
+                        help="enable explicitly approved saved interaction review for this private live HTTPS session")
     dispatch = parser.add_mutually_exclusive_group()
     dispatch.add_argument("--live-dispatches", type=int, default=1)
     dispatch.add_argument("--demo-unlimited", action="store_true",
@@ -602,6 +668,8 @@ def main() -> None:
         parser.error("HTTPS is required for a LAN listener or live verification")
     if args.allow_confirmed_excerpts and args.allow_confirmed_images:
         parser.error("choose one confirmed input scope")
+    if args.allow_memory_review and not (args.allow_confirmed_excerpts or args.allow_confirmed_images):
+        parser.error("--allow-memory-review requires a confirmed live input scope")
     if args.demo_unlimited and not (args.allow_confirmed_excerpts or args.allow_confirmed_images):
         parser.error("--demo-unlimited requires a confirmed live input scope")
     if args.demo_phone_renewal and (not args.demo_unlimited or args.session_file is None):
@@ -632,6 +700,7 @@ def main() -> None:
             confirm_retention=args.confirm_retention, report_usage=args.live,
             allow_confirmed_excerpts=args.allow_confirmed_excerpts,
             allow_confirmed_images=args.allow_confirmed_images,
+            allow_memory_review=args.allow_memory_review,
         )
         if args.session_file is not None:
             scheme = "https" if tls else "http"
@@ -641,6 +710,7 @@ def main() -> None:
                 input_scope=input_scope,
                 renewal_token=renewal_token, renewal_expiry=app.state.enrollment_expiry,
                 renewal_without_expiry=args.demo_no_enrollment_expiry,
+                memory_review=args.allow_memory_review,
             )
     except (OSError, ValueError):
         raise SystemExit("check the token, port, TLS files, live provider and unused session path") from None

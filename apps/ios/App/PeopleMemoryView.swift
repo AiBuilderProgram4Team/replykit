@@ -696,14 +696,43 @@ private struct PersonMemoryReviewRequest: Identifiable {
 
 private struct PersonMemoryReviewView: View {
     private struct Review {
+        enum Engine {
+            case onDevice
+            #if DEBUG
+            case managed
+            #endif
+
+            var title: String {
+                switch self {
+                case .onDevice: "本機 AI 回顧"
+                #if DEBUG
+                case .managed: "代管 AI 回顧"
+                #endif
+                }
+            }
+        }
+
         let snapshot: PersonMemoryReviewSnapshot
         let output: PersonMemoryReviewOutput
+        let engine: Engine
     }
 
     private struct OpenedSource: Equatable {
         let finding: Int
         let number: Int
     }
+
+    #if DEBUG
+    private struct ManagedPreview: Identifiable {
+        let id = UUID()
+        let snapshot: PersonMemoryReviewSnapshot
+        let session: ManagedScreenshotSession
+        let sources: [PersonMemoryReviewInput.Source]
+    }
+
+    @State private var managedPreview: ManagedPreview?
+    @State private var managedAvailable = false
+    #endif
 
     let person: LocalPerson
     let request: PersonMemoryReviewRequest
@@ -720,11 +749,18 @@ private struct PersonMemoryReviewView: View {
             List {
                 Section(scopeTitle) {
                     Text("從已保存的片段和已確認的引文，整理對話中的安排、溝通偏好和界線。")
-                    Text("由 Apple 裝置端模型分析，結果只暫時顯示。")
+                    Text("結果只暫時顯示。")
                         .foregroundStyle(.secondary)
-                    Button(review == nil ? "分析已保存的內容" : "重新分析", systemImage: "text.magnifyingglass", action: analyze)
+                    Button("用 Apple 裝置端模型回顧", systemImage: "text.magnifyingglass", action: analyze)
                         .disabled(worker != nil)
                         .accessibilityIdentifier("personMemoryAnalyzeReview")
+                    #if DEBUG
+                    if managedAvailable {
+                        Button("用代管 AI 回顧", systemImage: "cloud", action: prepareManagedReview)
+                            .disabled(worker != nil)
+                            .accessibilityIdentifier("personMemoryManagedReview")
+                    }
+                    #endif
                     if worker != nil {
                         ProgressView("正在回顧互動")
                         Button("取消分析") { worker?.cancel() }
@@ -733,7 +769,7 @@ private struct PersonMemoryReviewView: View {
                 }
                 if let review {
                     coverageSection(review.snapshot)
-                    Section("AI 回顧") {
+                    Section(review.engine.title) {
                         if review.output.findings.isEmpty {
                             Text("這些資料還不足以整理出有來源的觀察。")
                                 .accessibilityIdentifier("personMemoryReviewInsufficientEvidence")
@@ -774,6 +810,10 @@ private struct PersonMemoryReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("關閉") { dismiss() } }
         }
+        #if DEBUG
+        .onAppear(perform: checkManagedAvailability)
+        .sheet(item: $managedPreview, content: managedConfirmation)
+        #endif
         .onDisappear(perform: clear)
         .onChange(of: scenePhase) { if scenePhase != .active { closeReview() } }
         .onChange(of: ownerID) { closeReview() }
@@ -824,13 +864,124 @@ private struct PersonMemoryReviewView: View {
                 let output = try await PersonMemoryReviewModel.review(snapshot.evidence)
                 try Task.checkCancellation()
                 try currentStore().validatePersonMemoryReview(snapshot, for: person, at: Date())
-                review = .init(snapshot: snapshot, output: output)
+                review = .init(snapshot: snapshot, output: output, engine: .onDevice)
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { status = reviewErrorMessage(error) }
             }
         }
     }
+
+    #if DEBUG
+    private func checkManagedAvailability() {
+        let now = Date()
+        managedAvailable = ManagedScreenshotSession.provisioned(at: now)?.authorization.memoryReview == true
+            || ManagedScreenshotSession.supportsMemoryReviewRenewal(at: now)
+    }
+
+    private func prepareManagedReview() {
+        guard worker == nil else { return }
+        status = nil
+        worker = Task {
+            defer { worker = nil }
+            do {
+                let snapshot = try currentStore().preparePersonMemoryReview(request.selection, for: person, at: Date())
+                let sources = try PersonMemoryReviewModel.sources(from: snapshot.evidence)
+                try ManagedScreenshotSession.validateMemoryReviewSources(sources)
+                let now = Date()
+                if ManagedScreenshotSession.provisioned(at: now)?.authorization.memoryReview != true,
+                   ManagedScreenshotSession.supportsMemoryReviewRenewal(at: now) {
+                    try await ManagedScreenshotSession.renew()
+                }
+                try Task.checkCancellation()
+                guard let session = ManagedScreenshotSession.provisioned(at: Date()), session.authorization.memoryReview else {
+                    throw ManagedScreenshotSession.Failure.invalidScope
+                }
+                try currentStore().validatePersonMemoryReview(snapshot, for: person, at: Date())
+                managedPreview = .init(snapshot: snapshot, session: session, sources: sources)
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { status = managedReviewErrorMessage(error) }
+            }
+        }
+    }
+
+    private func managedConfirmation(_ preview: ManagedPreview) -> some View {
+        NavigationStack {
+            List {
+                Section(scopeTitle) {
+                    Text("這次會把下列原文交給 ReplyKit 代管服務，再由 OpenRouter 分析。原文內的稱呼也會一起傳送。結果只暫時顯示。")
+                        .accessibilityIdentifier("personMemoryManagedDisclosure")
+                }
+                Section("將送出的文字") {
+                    ForEach(Array(preview.sources.enumerated()), id: \.offset) { _, source in
+                        Text(source.text)
+                            .textSelection(.enabled)
+                            .privacySensitive()
+                            .accessibilityIdentifier("personMemoryManagedPreviewText")
+                    }
+                }
+            }
+            .navigationTitle("確認代管分析")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", role: .cancel) { managedPreview = nil }
+                        .accessibilityIdentifier("personMemoryManagedCancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("確認送出") { confirmManagedReview(preview) }
+                        .accessibilityIdentifier("personMemoryManagedConfirm")
+                }
+            }
+        }
+    }
+
+    private func confirmManagedReview(_ preview: ManagedPreview) {
+        guard worker == nil, managedPreview?.id == preview.id else { return }
+        managedPreview = nil
+        review = nil
+        openedSource = nil
+        status = nil
+        worker = Task {
+            defer { worker = nil }
+            do {
+                let session = try currentManagedSession(for: preview)
+                let output = try await session.memoryReview(id: preview.id, sources: preview.sources) { @MainActor in
+                    (try? currentManagedSession(for: preview)) != nil
+                }
+                try Task.checkCancellation()
+                _ = try currentManagedSession(for: preview)
+                review = .init(snapshot: preview.snapshot, output: output, engine: .managed)
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { status = managedReviewErrorMessage(error) }
+            }
+        }
+    }
+
+    private func currentManagedSession(for preview: ManagedPreview) throws -> ManagedScreenshotSession {
+        let now = Date()
+        try currentStore().validatePersonMemoryReview(preview.snapshot, for: person, at: now)
+        guard let session = ManagedScreenshotSession.provisioned(at: now), session.matchesMemoryReviewAuthority(preview.session) else {
+            throw ManagedScreenshotSession.Failure.invalidScope
+        }
+        return preview.session
+    }
+
+    private func managedReviewErrorMessage(_ error: Error) -> String {
+        switch error {
+        case ManagedScreenshotSession.Failure.invalidScope:
+            "代管授權已失效，或記憶內容已變更。請重新核對後再送出。"
+        case ManagedScreenshotSession.Failure.unavailable, ManagedScreenshotSession.Failure.httpStatus:
+            "代管 AI 目前無法完成回顧。請稍後重試。"
+        case PersonMemoryReviewInput.Failure.inputTooLarge, LocalPreferenceStore.StoreError.personMemoryReviewTooLarge:
+            "這個範圍超過代管模型可完整處理的長度。可選擇單一分類或紀錄。"
+        default:
+            reviewErrorMessage(error)
+        }
+    }
+    #endif
 
     private func showSource(_ selection: OpenedSource, from snapshot: PersonMemoryReviewSnapshot) {
         do {
@@ -847,6 +998,9 @@ private struct PersonMemoryReviewView: View {
         worker?.cancel()
         review = nil
         openedSource = nil
+        #if DEBUG
+        managedPreview = nil
+        #endif
     }
 
     private func closeReview() {
@@ -856,7 +1010,7 @@ private struct PersonMemoryReviewView: View {
 
     private func reviewErrorMessage(_ error: Error) -> String {
         switch error {
-        case PersonMemoryReviewModel.Failure.emptyEvidence:
+        case PersonMemoryReviewModel.Failure.emptyEvidence, PersonMemoryReviewInput.Failure.emptyEvidence:
             "這個範圍沒有可用的已保存片段或已確認引文。"
         case PersonMemoryReviewModel.Failure.unavailable:
             "這台裝置目前無法使用 Apple Intelligence 進行本機回顧。"

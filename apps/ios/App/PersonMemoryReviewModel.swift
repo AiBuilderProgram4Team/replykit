@@ -36,17 +36,7 @@ enum PersonMemoryReviewModel {
 
     static func review(_ evidence: [PersonMemoryReviewSnapshot.Evidence]) async throws -> PersonMemoryReviewOutput {
         try Task.checkCancellation()
-        let sources = try evidence.map { item in
-            let coverage: PersonMemoryReviewInput.Coverage
-            switch item.source {
-            case .confirmedScreenshot: coverage = .savedExcerpt
-            case .text: coverage = .confirmedTextQuotation
-            case .imageText: coverage = .confirmedImageQuotation
-            case .copiedReply: throw Failure.invalidOutput
-            }
-            return PersonMemoryReviewInput.Source(recordID: item.recordID, recordedAt: item.recordedAt,
-                                                  coverage: coverage, text: item.text)
-        }
+        let sources = try sources(from: evidence)
         let input: PersonMemoryReviewInput
         do { input = try PersonMemoryReviewInput(sources: sources) }
         catch PersonMemoryReviewInput.Failure.emptyEvidence { throw Failure.emptyEvidence }
@@ -141,6 +131,19 @@ enum PersonMemoryReviewModel {
             case .assetsUnavailable, .unsupportedLanguageOrLocale: throw Failure.unavailable
             default: throw Failure.generationFailed
             }
+        }
+    }
+
+    static func sources(from evidence: [PersonMemoryReviewSnapshot.Evidence]) throws -> [PersonMemoryReviewInput.Source] {
+        try evidence.map { item in
+            let coverage: PersonMemoryReviewInput.Coverage
+            switch item.source {
+            case .confirmedScreenshot: coverage = .savedExcerpt
+            case .text: coverage = .confirmedTextQuotation
+            case .imageText: coverage = .confirmedImageQuotation
+            case .copiedReply: throw Failure.invalidOutput
+            }
+            return .init(recordID: item.recordID, recordedAt: item.recordedAt, coverage: coverage, text: item.text)
         }
     }
 

@@ -1,11 +1,11 @@
 import Foundation
 
 struct PersonMemoryReviewInput {
-    enum Coverage: String, Encodable {
+    enum Coverage: String, Encodable, Sendable {
         case savedExcerpt, confirmedTextQuotation, confirmedImageQuotation
     }
 
-    struct Source {
+    struct Source: Sendable {
         let recordID: UUID
         let recordedAt: Date
         let coverage: Coverage
@@ -68,7 +68,7 @@ struct PersonMemoryReviewInput {
 }
 
 struct PersonMemoryReviewOutput: Sendable {
-    enum Topic: Equatable, Sendable {
+    enum Topic: String, Sendable {
         case timing, preference, boundary
     }
 

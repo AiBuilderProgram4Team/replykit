@@ -252,6 +252,19 @@ Feature: Verified context, learning, decision routing, and skills
     And oversized selections fail before presenting a partial review
     And expired, revoked or changed evidence cannot be published
 
+  @FR-FULL-015
+  Scenario: A private managed People review requires one-time consent for the exact saved lines
+    Given the containing development app has a current pinned managed enrollment with the review capability
+    And an authorized person has an eligible saved excerpt in the selected scope
+    When the user opens the managed review preview
+    Then the provider and the exact outgoing lines are visible before any analysis request
+    And cancelling sends no saved lines
+    When the user confirms the unchanged preview
+    Then only those lines and a new request identifier go to the authorized managed endpoint
+    And a response may cite only eligible lines in that request
+    And the result is temporary and opens the corresponding local original
+    And opening a local review, changing or revoking evidence, or using an enrollment without this capability never dispatches the preview
+
   @FR-FULL-016
   Scenario: One observation cannot classify a new contact
     Given a new contact with one authorized response
