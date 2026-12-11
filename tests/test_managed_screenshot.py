@@ -6,7 +6,7 @@ import secrets
 import ssl
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
@@ -171,6 +171,25 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             data if data is not None else {"request_id": str(uuid4()), "lines": ["Let's meet at three.", "", "Please text first."]},
             path="/v1/managed/memory-review", **({"scheme": "https"} | options),
         )
+
+    async def test_failed_saved_review_diagnostic_records_status_without_saved_text(self):
+        from services.runtime.openrouter_demo import OpenRouterRequestError
+
+        output = StringIO()
+        responses = self.memory_responses([])
+        transport = self.configure_live(
+            responses, allow_confirmed_excerpts=True, allow_memory_review=True, report_usage=True,
+        )
+        transport.side_effect = [json.dumps(item).encode() for item in responses[:2]] + [
+            OpenRouterRequestError(503, timed_out=False),
+        ]
+        line = "Synthetic text to keep out of diagnostics"
+        with redirect_stdout(output):
+            result = await self.memory_review({"request_id": str(uuid4()), "lines": [line]})
+        self.assertEqual(result[:2], (503, {"error": "provider_unavailable"}))
+        self.assertIn("HTTP 503", output.getvalue())
+        self.assertNotIn(line, output.getvalue())
+        self.assertEqual(transport.await_count, 3)
 
     def add_nano_endpoint(self, responses, **changes):
         mini, = responses[1]["data"]

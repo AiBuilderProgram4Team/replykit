@@ -28,6 +28,20 @@ TEST_KEY = "sk-or-synthetic-key"
 
 
 class OpenRouterDemoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transport_failure_preserves_only_safe_status_and_timeout(self):
+        from services.runtime.openrouter_demo import OpenRouterRequestError
+
+        marker = b"synthetic provider error with private-looking payload"
+        for exit_code, status, expected in ((22, b"503", (503, False)), (28, b"000", (None, True))):
+            with self.subTest(status=status):
+                process = SimpleNamespace(returncode=exit_code,
+                                          communicate=AsyncMock(return_value=(marker + b"\n" + status, None)))
+                with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)):
+                    with self.assertRaises(OpenRouterRequestError) as raised:
+                        await get_decision_billing(TEST_KEY, "gen-dec-fixture")
+                self.assertEqual((raised.exception.status, raised.exception.timed_out), expected)
+                self.assertNotIn(marker.decode(), str(raised.exception))
+
     async def test_billing_lookup_uses_the_fixed_get_and_no_request_payload(self):
         process = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b'{"data": {}}\n200', None)))
         generation_id = "gen-dec-" + "x" * 120

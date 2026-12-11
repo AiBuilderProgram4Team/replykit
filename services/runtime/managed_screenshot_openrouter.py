@@ -7,7 +7,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from services.runtime.harness import GenerationInput, _unique_keys
-from services.runtime.openrouter_demo import _reject_constant, _request
+from services.runtime.openrouter_demo import OpenRouterRequestError, _reject_constant, _request
 
 
 FIXTURE_EXCERPT = "MEET AT THREE?"
@@ -561,8 +561,24 @@ async def _complete(
     if report_usage:
         print("Managed screenshot OpenRouter completion attempt started.", flush=True)
     timeout = {"timeout_seconds": 24} if request.image else {}
-    raw = await transport(key, "/api/v1/chat/completions", wire=request.wire, max_bytes=MAX_REPLY_BYTES, **timeout)
-    return _completion_content(raw, request, report_usage=report_usage)
+    try:
+        raw = await transport(key, "/api/v1/chat/completions", wire=request.wire, max_bytes=MAX_REPLY_BYTES, **timeout)
+    except OpenRouterRequestError as error:
+        if report_usage:
+            if error.timed_out:
+                reason = "upstream timed out"
+            elif error.status is not None:
+                reason = f"HTTP {error.status}"
+            else:
+                reason = "transport failed"
+            print(f"Managed screenshot OpenRouter completion failed ({reason}).", flush=True)
+        raise
+    try:
+        return _completion_content(raw, request, report_usage=report_usage)
+    except (KeyError, TypeError, ValueError):
+        if report_usage:
+            print("Managed screenshot OpenRouter completion failed validation.", flush=True)
+        raise
 
 
 async def list_memory_models(key: str, *, transport: Transport) -> list[dict[str, str]]:

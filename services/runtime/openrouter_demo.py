@@ -40,6 +40,13 @@ class Completion:
     cost: Decimal
 
 
+class OpenRouterRequestError(ValueError):
+    def __init__(self, status: int | None, *, timed_out: bool):
+        super().__init__("OpenRouter request failed")
+        self.status = status
+        self.timed_out = timed_out
+
+
 def _provider_schema() -> dict:
     contract = json.loads((_ROOT / "specs/contracts/result.schema.json").read_text())
     properties = {key: contract["properties"][key] for key in sorted(GENERATION_FIELDS)}
@@ -117,7 +124,8 @@ async def _request(
         raise
     body, _, status = raw.rpartition(b"\n")
     if process.returncode != 0 or status != b"200" or len(body) > max_bytes:
-        raise ValueError("OpenRouter request failed")
+        http_status = int(status) if re.fullmatch(rb"[1-5][0-9]{2}", status) else None
+        raise OpenRouterRequestError(http_status, timed_out=process.returncode == 28)
     return body
 
 
