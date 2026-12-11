@@ -284,6 +284,44 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 create_managed_screenshot_app(self.token, **options, **settings)
 
+    def test_unlimited_demo_requires_an_explicit_live_confirmed_scope(self):
+        key = "sk-or-synthetic-" + "x" * 32
+        for settings in (
+            {},
+            {"openrouter_key": key, "confirm_retention": True},
+            {"openrouter_key": key, "allow_confirmed_images": True},
+            {"openrouter_key": key, "confirm_retention": True, "allow_confirmed_images": True,
+             "live_dispatches": 2},
+        ):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                create_managed_screenshot_app(self.token, demo_unlimited=True, **settings)
+
+    async def test_unlimited_demo_preserves_private_route_guards(self):
+        transport = self.configure_live(self.image_responses() * 5, allow_confirmed_images=True, demo_unlimited=True)
+        route = {"path": "/v1/managed/image-workspace", "scheme": "https"}
+        image = {"request_id": str(uuid4()), "image_jpeg": _FIXTURE_JPEG}
+        self.assertEqual((await self.request(image, token=secrets.token_urlsafe(), **route))[0], 401)
+        self.assertEqual((await self.request(image, **(route | {"scheme": "http"})))[0], 403)
+        self.assertEqual((await self.request(image, **route))[0], 200)
+        self.assertEqual((await self.request(image, **route))[0], 409)
+        for _ in range(4):
+            self.assertEqual((await self.request(image | {"request_id": str(uuid4())}, **route))[0], 200)
+        for _ in range(2):
+            self.assertEqual((await self.request(image, **route))[0], 409)
+        status, body, _ = await self.request(image | {"request_id": str(uuid4())}, **route)
+        self.assertEqual((status, body["error"]), (429, "rate_limited"))
+        self.elapsed += 15 * 60
+        status, body, delivered = await self.request(image | {"request_id": str(uuid4())}, **route)
+        self.assertEqual((status, body["error"], delivered), (403, "expired", False))
+        self.assertEqual(transport.await_count, 20)
+
+    async def test_unlimited_demo_keeps_the_practice_route_bounded(self):
+        transport = self.configure_live(self.live_responses(), allow_confirmed_images=True, demo_unlimited=True)
+        self.assertEqual((await self.request(scheme="https"))[0], 200)
+        status, body, _ = await self.request(scheme="https")
+        self.assertEqual((status, body["error"]), (429, "quota_exceeded"))
+        self.assertEqual(transport.await_count, 3)
+
     def workspace_responses(self, *, candidate_count=3, interpretation_count=2):
         responses = self.live_responses()
         message = responses[2]["choices"][0]["message"]
@@ -646,6 +684,10 @@ class ManagedScreenshotCLITests(unittest.TestCase):
 
     def test_cli_requires_tls_for_live_and_rejects_non_rfc1918_lan_hosts(self):
         for arguments in (
+            ("--demo-unlimited",),
+            ("--live", "--confirm-retention", "--demo-unlimited", "--tls-cert", "cert.pem", "--tls-key", "key.pem"),
+            ("--live", "--confirm-retention", "--allow-confirmed-images", "--demo-unlimited", "--live-dispatches", "2",
+             "--tls-cert", "cert.pem", "--tls-key", "key.pem"),
             ("--allow-confirmed-excerpts",),
             ("--allow-confirmed-images",),
             ("--live", "--confirm-retention", "--allow-confirmed-excerpts"),
@@ -660,6 +702,19 @@ class ManagedScreenshotCLITests(unittest.TestCase):
         ):
             with self.subTest(arguments=arguments), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 self.invoke(*arguments)
+
+    def test_cli_enables_unlimited_private_demo_only_when_requested(self):
+        with (
+            patch("services.runtime.managed_screenshot.ssl.SSLContext"),
+            patch("services.runtime.managed_screenshot._certificate_pin", return_value="fixture"),
+            patch("services.runtime.managed_screenshot._local_key", return_value="sk-or-synthetic-" + "x" * 32),
+            patch("services.runtime.managed_screenshot.create_managed_screenshot_app") as app,
+        ):
+            self.invoke(
+                "--live", "--confirm-retention", "--allow-confirmed-excerpts", "--demo-unlimited",
+                "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+            )
+        self.assertIs(app.call_args.kwargs["demo_unlimited"], True)
 
     def test_lan_session_uses_the_first_certificate_in_the_chain(self):
         with tempfile.TemporaryDirectory() as directory:

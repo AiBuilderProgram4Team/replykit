@@ -108,6 +108,7 @@ def create_managed_screenshot_app(
     allow_confirmed_excerpts: bool = False,
     allow_confirmed_images: bool = False,
     live_dispatches: int = 1,
+    demo_unlimited: bool = False,
     transport: Transport = _request,
     report_usage: bool = False,
     clock: Callable[[], datetime] = _utc_now,
@@ -123,6 +124,8 @@ def create_managed_screenshot_app(
     confirmed_pilot = allow_confirmed_excerpts or allow_confirmed_images
     if (confirmed_pilot and not live) or (allow_confirmed_excerpts and allow_confirmed_images):
         raise ValueError("confirmed input requires one explicitly enabled live scope")
+    if type(demo_unlimited) is not bool or (demo_unlimited and (not confirmed_pilot or live_dispatches != 1)):
+        raise ValueError("unlimited demo requires a private live scope without a custom dispatch cap")
     token = bearer_token.encode("ascii")
     exchange = load_demo_exchange()
     fixture = exchange["request"]
@@ -267,7 +270,9 @@ def create_managed_screenshot_app(
                     }
 
                     async def reserve_dispatch() -> Failure | None:
-                        failure = await usage.reserve_dispatch()
+                        failure = None
+                        if not (demo_unlimited and confirmed_scope):
+                            failure = await usage.reserve_dispatch()
                         if failure is None:
                             dispatched_ids.add(identifier)
                         return failure
@@ -382,7 +387,10 @@ def main() -> None:
                         help="enable confirmed excerpts for this private live HTTPS session")
     parser.add_argument("--allow-confirmed-images", action="store_true",
                         help="enable confirmed JPEG images for this private live HTTPS session")
-    parser.add_argument("--live-dispatches", type=int, default=1)
+    dispatch = parser.add_mutually_exclusive_group()
+    dispatch.add_argument("--live-dispatches", type=int, default=1)
+    dispatch.add_argument("--demo-unlimited", action="store_true",
+                          help="omit the dispatch cap for confirmed input during this private demo session")
     parser.add_argument("--lan-host", type=ipaddress.IPv4Address, help="bind to the specified RFC1918 IPv4 address")
     parser.add_argument("--tls-cert", type=Path, help="PEM certificate or chain with the server leaf first")
     parser.add_argument("--tls-key", type=Path, help="path to the corresponding PEM private key")
@@ -402,6 +410,8 @@ def main() -> None:
         parser.error("HTTPS is required for a LAN listener or live verification")
     if args.allow_confirmed_excerpts and args.allow_confirmed_images:
         parser.error("choose one confirmed input scope")
+    if args.demo_unlimited and not (args.allow_confirmed_excerpts or args.allow_confirmed_images):
+        parser.error("--demo-unlimited requires a confirmed live input scope")
     input_scope = "practice"
     if args.allow_confirmed_excerpts or args.allow_confirmed_images:
         if not (args.live and args.confirm_retention and tls):
@@ -421,6 +431,7 @@ def main() -> None:
         expires_at = _utc_now().replace(microsecond=0) + _SESSION_LIFETIME
         app = create_managed_screenshot_app(
             token, openrouter_key=_local_key() if args.live else None, live_dispatches=args.live_dispatches,
+            demo_unlimited=args.demo_unlimited,
             confirm_retention=args.confirm_retention, report_usage=args.live,
             allow_confirmed_excerpts=args.allow_confirmed_excerpts,
             allow_confirmed_images=args.allow_confirmed_images,
