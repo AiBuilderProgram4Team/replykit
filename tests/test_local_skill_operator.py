@@ -3,16 +3,17 @@ import json
 import secrets
 from hashlib import sha256
 import unittest
+from unittest.mock import patch
 
 from services.runtime.local_skill_operator import LocalSkillOperator, create_app
-from services.runtime.skill_exchange import _archive_bytes
+from services.runtime.skill_exchange import SkillExchangeRejected, _archive_bytes
 
 
-def archive(name="synthetic-skill", version="1.0.0", permissions=("selected_context",)):
+def archive(name="synthetic-skill", version="1.0.0", permissions=("selected_context",), capabilities=("reply",)):
     guidance = f"---\nname: {name}\ndescription: Synthetic guidance.\n---\nAsk about the missing date.\n".encode()
     manifest = json.dumps({
         "name": name, "version": version, "format": "replykit-skill/v1", "runtime": "replykit-runtime/v1",
-        "capabilities": ["reply"], "permissions": permissions, "context_requirements": [], "dependencies": [],
+        "capabilities": capabilities, "permissions": permissions, "context_requirements": [], "dependencies": [],
         "provenance": {"source": "synthetic/source", "revision": "a" * 40, "license": "MIT"},
         "integrity": {"SKILL.md": sha256(guidance).hexdigest()},
     }).encode()
@@ -67,6 +68,7 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(review["guidance"], "Ask about the missing date.")
         self.assertEqual(review["package"]["permissions"], ["selected_context"])
         self.assertIsNone(review["previous_version"])
+        self.assertIsNone(review["previous_package"])
         self.assertEqual(self.operator.installed.pins, ())
         status, receipt, _ = await self.confirm(review)
         self.assertEqual(status, 200)
@@ -114,3 +116,46 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.operator.installed, original)
         self.assertEqual((await self.confirm(update))[0], 200)
         self.assertEqual(self.operator.installed.pins[0].version, "2.0.0")
+
+    async def test_update_preview_identifies_the_exact_installed_permissions_and_capabilities(self):
+        _, first, _ = await self.review(archive())
+        self.assertEqual((await self.confirm(first))[0], 200)
+        installed = self.operator.installed
+        status, update, _ = await self.review(archive(version="2.0.0", permissions=(), capabilities=("understand",)))
+        self.assertEqual(status, 200)
+        self.assertEqual(update["previous_version"], "1.0.0")
+        self.assertEqual(update["previous_package"], {
+            "pin": first["package"]["pin"], "permissions": ["selected_context"], "capabilities": ["reply"],
+        })
+        self.assertEqual(update["package"]["permissions"], [])
+        self.assertEqual(update["package"]["capabilities"], ["understand"])
+        self.assertEqual(self.operator.installed, installed)
+        self.assertEqual((await self.confirm(update))[0], 200)
+        self.assertNotEqual(self.operator.installed.generation, installed.generation)
+        self.assertEqual((await self.review(archive(version="3.0.0")))[0], 400)
+
+    async def test_install_rejects_an_update_if_the_installed_generation_changes_after_preview(self):
+        _, first, _ = await self.review(archive())
+        self.assertEqual((await self.confirm(first))[0], 200)
+        _, update, _ = await self.review(archive(version="2.0.0"))
+        original = self.operator.installed
+        self.operator._registry.uninstall(original.generation, scope=self.operator._scope)
+        self.assertEqual((await self.confirm(update))[:2], (409, {"error": "review_stale"}))
+        self.assertEqual(self.operator.installed.pins, ())
+
+    async def test_review_compares_installed_metadata_after_a_staged_install_failure(self):
+        _, first, _ = await self.review(archive())
+        self.assertEqual((await self.confirm(first))[0], 200)
+        installed = self.operator.installed
+        _, second, _ = await self.review(archive(version="2.0.0", permissions=(), capabilities=("review",)))
+        with patch.object(self.operator._registry, "review_installation",
+                          side_effect=SkillExchangeRejected("synthetic rejection after staging")):
+            self.assertEqual((await self.confirm(second))[:2], (409, {"error": "installation_rejected"}))
+        self.assertEqual(self.operator.installed, installed)
+        status, third, _ = await self.review(archive(version="3.0.0", permissions=(), capabilities=("understand",)))
+        self.assertEqual(status, 200)
+        self.assertEqual(third["previous_package"], {
+            "pin": first["package"]["pin"], "permissions": ["selected_context"], "capabilities": ["reply"],
+        })
+        self.assertEqual((await self.confirm(third))[0], 200)
+        self.assertEqual(self.operator.installed.pins[0].version, "3.0.0")

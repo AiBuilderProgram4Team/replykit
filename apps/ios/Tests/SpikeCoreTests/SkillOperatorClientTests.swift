@@ -46,6 +46,11 @@ final class SkillOperatorClientTests: XCTestCase {
         XCTAssertEqual(review.package.capabilities.map(\.rawValue), ["reply"])
         XCTAssertEqual(review.guidance, "Offer two short options.")
         XCTAssertNil(review.previousVersion)
+        XCTAssertNil(review.permissionChanges)
+        XCTAssertNil(review.capabilityChanges)
+        var legacy = wireReview()
+        legacy.removeValue(forKey: "previous_package")
+        XCTAssertNil(try validateReview(legacy).previousPackage)
 
         XCTAssertThrowsError(try SkillOperatorClient.decodeReview(json(wireReview()), archive: Data([0xFF])))
         var malformed = wireReview()
@@ -67,6 +72,46 @@ final class SkillOperatorClientTests: XCTestCase {
             malformed["package"] = package
             XCTAssertThrowsError(try validateReview(malformed), key)
         }
+    }
+
+    func testUpdatePreviewDescribesOnlyChangesFromTheExactInstalledPackage() throws {
+        var wire = wireReview()
+        var candidate = wirePackage()
+        candidate["pin"] = wirePin(version: "2.0.0", digest: String(repeating: "c", count: 64))
+        candidate["permissions"] = [] as [String]
+        candidate["context_requirements"] = [] as [String]
+        candidate["capabilities"] = ["understand", "review"]
+        wire["package"] = candidate
+        wire["previous_version"] = "1.0.0"
+        let previous: [String: Any] = [
+            "pin": wirePin(), "permissions": ["selected_context"], "capabilities": ["reply", "review"],
+        ]
+        wire["previous_package"] = previous
+        let review = try validateReview(wire)
+        XCTAssertEqual(review.permissionChanges?.added, [])
+        XCTAssertEqual(review.permissionChanges?.removed, ["selected_context"])
+        XCTAssertEqual(review.capabilityChanges?.added, ["understand"])
+        XCTAssertEqual(review.capabilityChanges?.removed, ["reply"])
+
+        wire["previous_package"] = NSNull()
+        XCTAssertThrowsError(try validateReview(wire))
+        wire.removeValue(forKey: "previous_package")
+        XCTAssertThrowsError(try validateReview(wire))
+        wire["previous_package"] = previous
+        wire["previous_version"] = "0.9.0"
+        XCTAssertThrowsError(try validateReview(wire))
+        wire["previous_version"] = "1.0.0"
+        var expanded = candidate
+        expanded["permissions"] = ["selected_context", "scoped_memory"]
+        wire["package"] = expanded
+        XCTAssertThrowsError(try validateReview(wire))
+        wire["package"] = candidate
+        wire["previous_package"] = previous.merging(["capabilities": ["reply", "reply"]]) { _, replacement in replacement }
+        XCTAssertThrowsError(try validateReview(wire))
+        wire["previous_package"] = previous.merging(["pin": [
+            "name": "other-skill", "version": "1.0.0", "digest": String(repeating: "b", count: 64),
+        ]]) { _, replacement in replacement }
+        XCTAssertThrowsError(try validateReview(wire))
     }
 
     func testInstallationExplicitlySubmitsTheReviewedIdentityAndRejectsAChangedReceipt() throws {
@@ -126,6 +171,7 @@ final class SkillOperatorClientTests: XCTestCase {
             "package": wirePackage(),
             "guidance": "Offer two short options.",
             "previous_version": NSNull(),
+            "previous_package": NSNull(),
         ]
     }
 
@@ -142,8 +188,8 @@ final class SkillOperatorClientTests: XCTestCase {
         ]
     }
 
-    private func wirePin(digest: String = String(repeating: "b", count: 64)) -> [String: String] {
-        ["name": "synthetic-pacing", "version": "1.0.0", "digest": digest]
+    private func wirePin(version: String = "1.0.0", digest: String = String(repeating: "b", count: 64)) -> [String: String] {
+        ["name": "synthetic-pacing", "version": version, "digest": digest]
     }
 
     private func json(_ object: [String: Any]) throws -> Data {

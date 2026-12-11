@@ -38,6 +38,7 @@ class _ArchiveReview:
     issued_at: float
     data: bytes = field(repr=False)
     pin: SkillPackagePin
+    installed_generation: UUID
 
 
 def _package_summary(package: VerifiedSkillPackage) -> dict:
@@ -69,24 +70,33 @@ class LocalSkillOperator:
             if self._attempted_installs >= _INSTALLATION_LIMIT or not math.isfinite(now):
                 raise SkillExchangeRejected("local skill review is unavailable")
             package = self._registry.preview_archive(data, scope=self._scope, permission_ceiling=_PERMISSIONS)
-            previous = next((pin.version for pin in self.installed.pins if pin.name == package.pin.name), None)
-            pending = _ArchiveReview(uuid4(), sha256(data).hexdigest(), now, data, package.pin)
+            installed = self.installed
+            previous_pin = next((pin for pin in installed.pins if pin.name == package.pin.name), None)
+            previous_package = None
+            if previous_pin is not None:
+                permissions, capabilities = installed.permissions_and_capabilities(previous_pin)
+                previous_package = {"pin": asdict(previous_pin), "permissions": sorted(permissions),
+                                    "capabilities": sorted(capabilities)}
+            pending = _ArchiveReview(uuid4(), sha256(data).hexdigest(), now, data, package.pin, installed.generation)
             self._pending = pending
             return {"review_id": str(pending.id), "archive_digest": pending.digest, "package": _package_summary(package),
-                    "guidance": package.guidance(), "previous_version": previous}
+                    "guidance": package.guidance(), "previous_version": previous_pin.version if previous_pin else None,
+                    "previous_package": previous_package}
 
     def install(self, review_id: UUID, digest: str) -> InstalledSkillSet:
         with self._lock:
             pending = self._pending
             now = self._clock()
-            if pending is None or not pending.issued_at <= now < pending.issued_at + _REVIEW_LIFETIME:
+            installed = self.installed
+            if (pending is None or installed.generation != pending.installed_generation
+                    or not pending.issued_at <= now < pending.issued_at + _REVIEW_LIFETIME):
                 self._pending = None
                 raise StaleSkillReview("skill archive review is no longer current")
             if review_id != pending.id or not compare_digest(digest, pending.digest):
                 raise StaleSkillReview("skill archive review is no longer current")
             self._pending = None
             self._attempted_installs += 1
-            pins = [pin for pin in self.installed.pins if pin.name != pending.pin.name] + [pending.pin]
+            pins = [pin for pin in installed.pins if pin.name != pending.pin.name] + [pending.pin]
             permits = tuple(ImportPermit(self._scope, pin, _PERMISSIONS) for pin in pins)
             self._registry.stage_archive(pending.data, permits[-1])
             review = self._registry.review_installation(permits, scope=self._scope)

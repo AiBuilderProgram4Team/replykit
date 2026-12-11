@@ -56,12 +56,31 @@ struct SkillOperatorClient: Sendable {
                 && source.unicodeScalars.count <= 2048 && source.hasVisibleText
                 && sourceRevision.matchesEntire("[a-f0-9]{40}([a-f0-9]{24})?")
                 && license.unicodeScalars.count <= 128 && license.hasVisibleText
-                && Set(permissions).count == permissions.count
-                && !capabilities.isEmpty && Set(capabilities).count == capabilities.count
+                && SkillOperatorClient.validTraits(permissions, capabilities)
                 && Set(contextRequirements).count == contextRequirements.count
                 && Set(contextRequirements).isSubset(of: permissions)
                 && dependencies.count <= 16 && dependencies.allSatisfy(\.isValid)
                 && Set(dependencies.map(\.name)).count == dependencies.count
+        }
+    }
+
+    struct InstalledPackage: Decodable, Sendable {
+        let pin: Pin
+        let permissions: [Permission]
+        let capabilities: [Capability]
+
+        var isValid: Bool {
+            pin.isValid && SkillOperatorClient.validTraits(permissions, capabilities)
+        }
+    }
+
+    struct Changes: Sendable {
+        let added: [String]
+        let removed: [String]
+
+        fileprivate init(previous: [String], proposed: [String]) {
+            added = Set(proposed).subtracting(previous).sorted()
+            removed = Set(previous).subtracting(proposed).sorted()
         }
     }
 
@@ -71,11 +90,38 @@ struct SkillOperatorClient: Sendable {
         let package: Package
         let guidance: String
         let previousVersion: String?
+        let previousPackage: InstalledPackage?
+
+        var permissionChanges: Changes? {
+            previousPackage.map {
+                Changes(previous: $0.permissions.map(\.rawValue), proposed: package.permissions.map(\.rawValue))
+            }
+        }
+
+        var capabilityChanges: Changes? {
+            previousPackage.map {
+                Changes(previous: $0.capabilities.map(\.rawValue), proposed: package.capabilities.map(\.rawValue))
+            }
+        }
+
+        fileprivate var isValidInstalledBaseline: Bool {
+            guard let previousPackage else { return previousVersion == nil }
+            guard previousPackage.isValid, previousVersion == previousPackage.pin.version,
+                  previousPackage.pin.name == package.pin.name,
+                  Set(package.permissions).isSubset(of: previousPackage.permissions) else { return false }
+            if previousPackage.pin.version == package.pin.version {
+                return previousPackage.pin == package.pin
+                    && Set(previousPackage.permissions) == Set(package.permissions)
+                    && Set(previousPackage.capabilities) == Set(package.capabilities)
+            }
+            return true
+        }
 
         private enum CodingKeys: String, CodingKey {
             case reviewID = "review_id"
             case archiveDigest = "archive_digest"
             case previousVersion = "previous_version"
+            case previousPackage = "previous_package"
             case package, guidance
         }
 
@@ -86,6 +132,7 @@ struct SkillOperatorClient: Sendable {
             package = try values.decode(Package.self, forKey: .package)
             guidance = try values.decode(String.self, forKey: .guidance)
             previousVersion = try values.decode(String?.self, forKey: .previousVersion)
+            previousPackage = try values.decodeIfPresent(InstalledPackage.self, forKey: .previousPackage)
         }
     }
 
@@ -157,7 +204,7 @@ struct SkillOperatorClient: Sendable {
         let archiveDigest = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
         guard review.archiveDigest == archiveDigest, review.package.isValid,
               review.guidance.utf8.count <= 16_384, review.guidance.hasVisibleText,
-              review.previousVersion.map(isVersion) ?? true else { throw Failure.invalidResponse }
+              review.isValidInstalledBaseline else { throw Failure.invalidResponse }
         return review
     }
 
@@ -168,6 +215,11 @@ struct SkillOperatorClient: Sendable {
               Set(installation.pins.map(\.name)).count == installation.pins.count,
               installation.pins.contains(review.package.pin) else { throw Failure.invalidResponse }
         return installation
+    }
+
+    private static func validTraits(_ permissions: [Permission], _ capabilities: [Capability]) -> Bool {
+        Set(permissions).count == permissions.count
+            && !capabilities.isEmpty && Set(capabilities).count == capabilities.count
     }
 
     private static func isVersion(_ version: String) -> Bool {

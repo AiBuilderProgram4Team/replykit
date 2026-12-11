@@ -442,6 +442,14 @@ Feature: Verified context, learning, decision routing, and skills
     And the installed set remains unchanged until a separate confirmation
     And an expired, superseded or already consumed review cannot install the package
 
+  @FR-FULL-023
+  Scenario: A skill update compares against the exact installed generation
+    Given a skill is installed and a staged candidate has different permissions or capabilities
+    When the user reviews the candidate
+    Then the preview identifies the installed revision and shows each added and removed permission and capability
+    And cancelling keeps the installed version
+    And a changed installed generation requires another review before installation
+
   @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports

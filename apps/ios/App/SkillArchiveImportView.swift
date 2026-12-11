@@ -112,10 +112,21 @@ struct SkillArchiveImportView: View {
             detail("權限需求", listing(package.permissions.map(\.rawValue)))
             detail("脈絡需求", listing(package.contextRequirements.map(\.rawValue)))
             detail("支援動作", listing(package.capabilities.map(\.rawValue)))
+            if let permissions = review.permissionChanges, let capabilities = review.capabilityChanges {
+                detail("權限變更", describe(permissions))
+                detail("支援動作變更", describe(capabilities))
+            }
             detail("依賴套件", listing(package.dependencies.map { "\($0.name) \($0.version) (\($0.digest))" }))
             detail("技能指引", review.guidance)
         }
         .accessibilityIdentifier("skillArchivePreview")
+    }
+
+    private func describe(_ changes: SkillOperatorClient.Changes) -> String {
+        if changes.added.isEmpty && changes.removed.isEmpty { return "無變更" }
+        let added = changes.added.isEmpty ? "無" : changes.added.joined(separator: "、")
+        let removed = changes.removed.isEmpty ? "無" : changes.removed.joined(separator: "、")
+        return "新增：\(added)\n移除：\(removed)"
     }
 
     private func listing(_ values: [String]) -> String {

@@ -111,6 +111,12 @@ class InstalledSkillSet:
     def pins(self) -> tuple[SkillPackagePin, ...]:
         return tuple(package.pin for package in self._packages)
 
+    def permissions_and_capabilities(self, pin: SkillPackagePin) -> tuple[frozenset[str], frozenset[str]]:
+        for package in self._packages:
+            if package.pin == pin:
+                return package.permissions, package.capabilities
+        raise SkillExchangeRejected("skill pin is not installed")
+
 
 @dataclass(frozen=True)
 class PreparedSkillExport:
