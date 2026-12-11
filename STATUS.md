@@ -44,7 +44,7 @@ Owner decisions still include the licensed distribution scope, pricing, public p
 
 Phase 9 has three local [Communication Intelligence operations](evidence/U44.md), [scoped and revocable grants](evidence/U46.md), an opt-in [POSIX MCP fixture](evidence/U45.md), authenticated synthetic loopback with [Python and TypeScript clients](evidence/U48.md), and a separate [comparison rehearsal](evidence/U49.md). Run `./dev verify external-agents` to replay the local gates. The [Muse evidence](evidence/U47.md) records the official connector path, Taiwan iOS listing and the unverified account and retention gates. No connector is published. No measured external-agent comparison has run.
 
-U38's local Apple model diagnostic compared two Agent candidates with the same baseline and retained the baseline. It recorded 48 attempts across the initial comparison and one diagnosed retry. The production Agent and frozen U12 holdout remain unchanged. [Measured diagnostic](evidence/U38.md)
+U38's local Apple model diagnostic retained the baseline after 48 attempts across two candidates. A separate semantic audit scored actual drafts for grounding, intent, usefulness and uncertainty. Two of eight baseline cases met all four criteria. A targeted paired retry scored one of eight versus two of eight for the baseline and was rejected. [Measured diagnostics](evidence/U38.md)
 
 ## Resume development
 
