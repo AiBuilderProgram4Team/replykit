@@ -573,3 +573,11 @@ Feature: Verified context, learning, decision routing, and skills
     And choosing a category and cancelling does not create a report
     And reporting cannot install, activate or withdraw a skill
     And a request that includes conversation content is rejected
+
+  @FR-FULL-024
+  Scenario: A local operator can explicitly withdraw the exact revision reported
+    Given the private queue retains a report for one verified revision
+    When the local operator withdraws the revision using that report receipt
+    Then the withdrawal ledger records only the report's exact pin and keeps prior withdrawals
+    And repeating the decision preserves the same ledger
+    And an unknown receipt leaves the ledger unchanged

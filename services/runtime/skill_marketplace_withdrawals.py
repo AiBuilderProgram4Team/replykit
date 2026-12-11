@@ -42,10 +42,19 @@ class SkillMarketplaceWithdrawals:
 def _read_pins(path: Path) -> frozenset[SkillPackagePin]:
     with ExitStack() as cleanup:
         directory = _checkpoint_directory(path, cleanup)
-        parent = os.fstat(directory)
-        if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
-            raise SkillExchangeRejected("withdrawal ledger directory is not privately controlled")
-        fd = os.open(path.name, _OPEN_FLAGS, dir_fd=directory)
+        return _read_pins_at(directory, path.name)
+
+
+def _require_private_directory(directory: int) -> None:
+    parent = os.fstat(directory)
+    if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+        raise SkillExchangeRejected("withdrawal ledger directory is not privately controlled")
+
+
+def _read_pins_at(directory: int, name: str) -> frozenset[SkillPackagePin]:
+    _require_private_directory(directory)
+    with ExitStack() as cleanup:
+        fd = os.open(name, _OPEN_FLAGS, dir_fd=directory)
         cleanup.callback(os.close, fd)
         before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1
