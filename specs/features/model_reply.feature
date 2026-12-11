@@ -26,9 +26,18 @@ Feature: Explicit model reply for a confirmed excerpt
   Scenario: Compare model-selected replies and interpretations in the private pilot
     Given the user confirmed the excerpt and approved the indicated provider
     When the managed workspace returns validated model output
-    Then the reply page shows each distinct strategy with a tradeoff and a possible reaction
+    Then each reply option shows a copy-ready message and a conditional recipient reaction
+    And the tradeoff is available on demand
     And the understanding page shows each interpretation with evidence and uncertainty
-    And the user still chooses which draft to copy
+    And copying an option copies the message alone
+
+  Scenario: Choose the language for suggested replies
+    Given the managed screenshot preview offers Traditional Chinese, English and the conversation language
+    And Traditional Chinese is selected on first use
+    When the user selects English and confirms the screenshot
+    Then the managed inference asks for English reply options and reactions
+    And the screenshot transcript remains in its original language
+    And the selected language is remembered on the device
 
   Scenario: Ask a follow-up in the screenshot workspace
     Given the private pilot has a current managed workspace for a confirmed excerpt

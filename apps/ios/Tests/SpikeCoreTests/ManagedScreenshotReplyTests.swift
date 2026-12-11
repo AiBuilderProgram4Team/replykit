@@ -248,6 +248,32 @@ final class ManagedScreenshotReplyTests: XCTestCase {
         XCTAssertThrowsError(try session.imageRequest(id: id, jpeg: image, at: now.addingTimeInterval(61)))
     }
 
+    func testConfirmedWorkspaceSendsOnlySelectedReplyLanguageAndConfirmedContent() throws {
+        let image = Data([0xff, 0xd8, 0xff, 0xd9])
+        let id = UUID()
+        let imageSession = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .live, inputScope: .confirmedImage, allowLoopback: false, now: now
+        ))
+        let textSession = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),
+            mode: .live, inputScope: .confirmedExcerpt, allowLoopback: false, now: now
+        ))
+        let excerpt = "Three, or tomorrow? 明天下午？"
+        let expectedLanguages: [(ManagedScreenshotSession.ReplyLanguage, String)] = [
+            (.traditionalChinese, "zh-Hant"), (.english, "en"), (.automatic, "auto"),
+        ]
+        for (language, code) in expectedLanguages {
+            let imageRequest = try imageSession.imageRequest(id: id, jpeg: image, replyLanguage: language, at: now)
+            let imageBody = try JSONSerialization.jsonObject(with: XCTUnwrap(imageRequest.httpBody)) as? [String: String]
+            XCTAssertEqual(imageBody, ["request_id": id.uuidString.lowercased(),
+                                       "image_jpeg": image.base64EncodedString(), "reply_language": code])
+            let textRequest = try textSession.request(id: id, excerpt: excerpt, replyLanguage: language, at: now)
+            let textBody = try JSONSerialization.jsonObject(with: XCTUnwrap(textRequest.httpBody)) as? [String: String]
+            XCTAssertEqual(textBody, ["request_id": id.uuidString.lowercased(), "excerpt": excerpt, "reply_language": code])
+        }
+    }
+
     func testFollowUpRequiresConfirmedScopeAndKeepsOneBoundedPreviousTurn() throws {
         let session = try XCTUnwrap(ManagedScreenshotSession(
             origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(60),

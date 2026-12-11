@@ -15,6 +15,7 @@ struct ScreenshotPanel: View {
     @State private var showsManagedUsage = false
     @State private var sameConversationConfirmed = false
     @State private var managedMemorySelection: ScreenshotPeopleMemory.Selection?
+    @AppStorage("managedScreenshotReplyLanguage") private var replyLanguage: ManagedScreenshotSession.ReplyLanguage = .traditionalChinese
     #endif
 
     var body: some View {
@@ -224,6 +225,7 @@ struct ScreenshotPanel: View {
             if let authorization = model.managedReviewAuthorization, authorization.inputScope != .confirmedImage {
                 let canSend = authorization.inputScope.accepts(model.excerpt)
                 if canSend {
+                    if authorization.inputScope == .confirmedExcerpt { replyLanguagePicker }
                     Text(authorization.mode == .live
                          ? "確認後，ReplyKit 會把上方文字透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini，一次準備四個分頁。"
                          : "確認後，ReplyKit 測試服務會用上方文字提供四個分頁的測試結果。")
@@ -237,7 +239,7 @@ struct ScreenshotPanel: View {
                 }
                 confirmExcerptButton("確認並使用這段對話") {
                     managedMemorySelection = sharePeople.captureSelection()
-                    model.confirmManagedWorkspace(authorized: authorization)
+                    model.confirmManagedWorkspace(authorized: authorization, replyLanguage: replyLanguage)
                 }
                     .disabled(!canSend)
             } else {
@@ -358,6 +360,7 @@ struct ScreenshotPanel: View {
                     .accessibilityLabel("將分享的聊天截圖")
                     .accessibilityIdentifier("screenshotImagePreview")
                 ScreenshotPeoplePicker(memory: sharePeople)
+                replyLanguagePicker
                 Text(model.managedImageCount > 1
                      ? "確認後，ReplyKit 會將上方合併預覽中的 \(model.managedImageCount) 張截圖透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini。"
                      : "確認後，ReplyKit 會將上方這張截圖透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini。")
@@ -368,7 +371,7 @@ struct ScreenshotPanel: View {
                 }
                 Button("確認並分析截圖") {
                     managedMemorySelection = sharePeople.captureSelection()
-                    model.analyzeManagedImage(sameConversationConfirmed: sameConversationConfirmed)
+                    model.analyzeManagedImage(replyLanguage: replyLanguage, sameConversationConfirmed: sameConversationConfirmed)
                 }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
@@ -378,6 +381,16 @@ struct ScreenshotPanel: View {
                 Text("無法預覽這張截圖。請重新分享。")
             }
         }
+    }
+
+    private var replyLanguagePicker: some View {
+        Picker("AI 回覆語言", selection: $replyLanguage) {
+            Text("繁體中文").tag(ManagedScreenshotSession.ReplyLanguage.traditionalChinese)
+            Text("English").tag(ManagedScreenshotSession.ReplyLanguage.english)
+            Text("跟隨對話語言").tag(ManagedScreenshotSession.ReplyLanguage.automatic)
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("screenshotReplyLanguage")
     }
     #endif
 
@@ -414,6 +427,7 @@ struct ScreenshotPanel: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 switch model.mode {
                 case .reply:
+                    sectionTitle("可以這樣回")
                     ForEach(Array(model.cloudReplies.enumerated()), id: \.element.id) { index, reply in
                         replyCard(strategy: reply.strategy, text: reply.text, tradeoff: reply.tradeoff,
                                   possibleReaction: reply.possibleReaction,
@@ -447,7 +461,6 @@ struct ScreenshotPanel: View {
                     managedChat(conversation)
                 }
             }
-            .accessibilityIdentifier("screenshotManagedWorkspace")
         } else if model.isCloudBusy {
             HStack {
                 ProgressView(mode == .live ? "AI 正在準備四個分頁…" : "正在載入測試結果…")
@@ -604,12 +617,13 @@ struct ScreenshotPanel: View {
 
     private func replyCard(strategy: String, text: String, tradeoff: String, possibleReaction: String? = nil,
                            copyID: String, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: strategy).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
-            Text(verbatim: text).font(.body.weight(.medium))
-            Text(verbatim: tradeoff).font(.footnote).foregroundStyle(.secondary)
+            Text(verbatim: text).font(.body.weight(.semibold))
             if let possibleReaction {
-                detail("對方可能的感受", text: possibleReaction)
+                detail("對方可能的反應", text: possibleReaction)
+            } else {
+                Text(verbatim: tradeoff).font(.footnote).foregroundStyle(.secondary)
             }
             Button(action: action) {
                 Label("複製並返回", systemImage: "document.on.document")
@@ -618,6 +632,13 @@ struct ScreenshotPanel: View {
             .buttonStyle(.bordered)
             .accessibilityLabel("複製並返回，\(text)")
             .accessibilityIdentifier(copyID)
+            if possibleReaction != nil {
+                DisclosureGroup("回覆取捨") {
+                    Text(verbatim: tradeoff).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
         }
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)

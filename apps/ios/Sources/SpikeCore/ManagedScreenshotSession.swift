@@ -9,6 +9,12 @@ struct ManagedScreenshotSession: Sendable {
         case live
     }
 
+    enum ReplyLanguage: String, CaseIterable, Sendable {
+        case traditionalChinese = "zh-Hant"
+        case english = "en"
+        case automatic = "auto"
+    }
+
     enum InputScope: String, Codable, Sendable {
         case practice
         case confirmedExcerpt
@@ -301,19 +307,24 @@ struct ManagedScreenshotSession: Sendable {
         return escapedLength(String(decoding: quoted, as: UTF8.self)) <= providerWireBytes - followUpProviderEnvelopeBytes
     }
 
-    func request(id: UUID, excerpt: String, at now: Date) throws -> URLRequest {
+    func request(id: UUID, excerpt: String, replyLanguage: ReplyLanguage? = nil, at now: Date) throws -> URLRequest {
         guard authorization.inputScope.accepts(excerpt), now < expiresAt else { throw Failure.invalidScope }
-        let body = try JSONEncoder().encode(["request_id": id.uuidString.lowercased(), "excerpt": excerpt])
-        return request(to: endpoint, body: body)
+        var fields = ["request_id": id.uuidString.lowercased(), "excerpt": excerpt]
+        if authorization.inputScope == .confirmedExcerpt {
+            fields["reply_language"] = replyLanguage?.rawValue
+        }
+        return request(to: endpoint, body: try JSONEncoder().encode(fields))
     }
 
-    func imageRequest(id: UUID, jpeg: Data, at now: Date) throws -> URLRequest {
+    func imageRequest(id: UUID, jpeg: Data, replyLanguage: ReplyLanguage? = nil, at now: Date) throws -> URLRequest {
         guard authorization.inputScope == .confirmedImage, now < expiresAt, jpeg.count <= Self.maxJPEGBytes,
               jpeg.starts(with: [0xff, 0xd8]), jpeg.suffix(2).elementsEqual([0xff, 0xd9])
         else { throw Failure.invalidScope }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        let body = try encoder.encode(["request_id": id.uuidString.lowercased(), "image_jpeg": jpeg.base64EncodedString()])
+        var fields = ["request_id": id.uuidString.lowercased(), "image_jpeg": jpeg.base64EncodedString()]
+        fields["reply_language"] = replyLanguage?.rawValue
+        let body = try encoder.encode(fields)
         return request(to: endpoint.deletingLastPathComponent().appending(path: "image-workspace"), body: body)
     }
 
@@ -365,16 +376,16 @@ struct ManagedScreenshotSession: Sendable {
         return request
     }
 
-    func workspace(id: UUID, excerpt: String, allowDispatch: @escaping @Sendable () async -> Bool)
+    func workspace(id: UUID, excerpt: String, replyLanguage: ReplyLanguage, allowDispatch: @escaping @Sendable () async -> Bool)
         async throws -> (Workspace, [OfflineReply]) {
-        let request = try request(id: id, excerpt: excerpt, at: Date())
+        let request = try request(id: id, excerpt: excerpt, replyLanguage: replyLanguage, at: Date())
         let data = try await send(request, allowDispatch: allowDispatch)
         return try Self.workspace(from: data, for: id, mode: mode, inputScope: authorization.inputScope)
     }
 
-    func imageWorkspace(id: UUID, jpeg: Data, allowDispatch: @escaping @Sendable () async -> Bool)
+    func imageWorkspace(id: UUID, jpeg: Data, replyLanguage: ReplyLanguage, allowDispatch: @escaping @Sendable () async -> Bool)
         async throws -> (Workspace, [OfflineReply]) {
-        let request = try imageRequest(id: id, jpeg: jpeg, at: Date())
+        let request = try imageRequest(id: id, jpeg: jpeg, replyLanguage: replyLanguage, at: Date())
         let data = try await send(request, allowDispatch: allowDispatch)
         return try Self.workspace(from: data, for: id, mode: mode, inputScope: .confirmedImage)
     }

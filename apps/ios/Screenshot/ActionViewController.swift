@@ -615,7 +615,7 @@ final class ScreenshotPanelModel: ObservableObject {
         phase = .review
     }
 
-    func analyzeManagedImage(sameConversationConfirmed: Bool = false) {
+    func analyzeManagedImage(replyLanguage: ManagedScreenshotSession.ReplyLanguage, sameConversationConfirmed: Bool) {
         guard case .review = phase, let image = managedImage, let now = activeTime(), canStartModel,
               managedImageCount == 1 || sameConversationConfirmed,
               let session = ManagedScreenshotSession.provisioned(at: now),
@@ -632,7 +632,7 @@ final class ScreenshotPanelModel: ObservableObject {
         cloudTask = Task { [weak self] in
             defer { self?.finishImageRequest(id) }
             do {
-                let (workspace, replies) = try await session.imageWorkspace(id: id, jpeg: image) { [weak self] in
+                let (workspace, replies) = try await session.imageWorkspace(id: id, jpeg: image, replyLanguage: replyLanguage) { [weak self] in
                     await self?.maySendImage(id: id, authorization: session.authorization) == true
                 }
                 guard let self, !Task.isCancelled, maySendImage(id: id, authorization: session.authorization) else { return }
@@ -741,7 +741,8 @@ final class ScreenshotPanelModel: ObservableObject {
         )
     }
 
-    func confirmManagedWorkspace(authorized original: ManagedScreenshotSession.Authorization) {
+    func confirmManagedWorkspace(authorized original: ManagedScreenshotSession.Authorization,
+                                 replyLanguage: ManagedScreenshotSession.ReplyLanguage) {
         let approvedText = excerpt
         guard case .review = phase, let now = activeTime(), canStartModel,
               let session = ManagedScreenshotSession.provisioned(at: now), session.authorization == original else {
@@ -757,7 +758,7 @@ final class ScreenshotPanelModel: ObservableObject {
               let revision = discussion.confirmedRevision(at: now) else { return }
         activeManagedMode = original.mode
         startCloudRequest(.init(excerptRevision: revision, credentialRevision: session.revision,
-                                operation: .managedWorkspace(approvedText, original.mode)))
+                                operation: .managedWorkspace(approvedText, original.mode, replyLanguage)))
     }
 
     func prepareCloudQuestion() {
@@ -820,10 +821,11 @@ final class ScreenshotPanelModel: ObservableObject {
                           credential.revision == approval.credentialRevision else { return }
                     let replies = try await client.reply(to: excerpt, key: credential.key, allowDispatch: allowed)
                     publishCloudReplies(replies, for: approval)
-                case let .managedWorkspace(excerpt, mode):
+                case let .managedWorkspace(excerpt, mode, replyLanguage):
                     guard let self, let now = activeTime(), let session = ManagedScreenshotSession.provisioned(at: now),
                           session.revision == approval.credentialRevision, session.mode == mode else { return }
                     let (workspace, replies) = try await session.workspace(id: approval.id, excerpt: excerpt,
+                                                                           replyLanguage: replyLanguage,
                                                                            allowDispatch: allowed)
                     guard maySendCloud(approval), !Task.isCancelled else { return }
                     managedConversation = ManagedScreenshotConversation(

@@ -42,6 +42,7 @@ from services.runtime.managed_screenshot_openrouter import (
     MODEL,
     ConfirmedModelInput,
     ManagedGeneration,
+    ReplyLanguage,
     Transport,
     create_live_generator,
     prepare_confirmed_excerpt,
@@ -90,12 +91,14 @@ def _request_uuid(value: object) -> UUID:
     return identifier
 
 
-def _request_input(raw: bytes, *, follow_up: bool, image: bool) -> tuple[UUID, str, dict]:
+def _request_input(raw: bytes, *, follow_up: bool, image: bool, allow_language: bool) -> tuple[UUID, str, dict]:
     request = _decode(raw)
     content_key = "image_jpeg" if image else "excerpt"
     fields = {"request_id", content_key}
     if follow_up:
         fields.update(("workspace_id", "question", "history"))
+    if allow_language and isinstance(request, dict) and "reply_language" in request:
+        fields.add("reply_language")
     if not isinstance(request, dict) or request.keys() != fields:
         raise ValueError
     content = request[content_key]
@@ -274,15 +277,18 @@ def create_managed_screenshot_app(
                     if isinstance(raw, Failure):
                         return _error(_HTTP_FAILURES[raw], raw.value)
                     try:
-                        identifier, incoming, body = _request_input(raw, follow_up=follow_up, image=image)
+                        identifier, incoming, body = _request_input(
+                            raw, follow_up=follow_up, image=image, allow_language=confirmed_scope and not follow_up,
+                        )
+                        reply_language = ReplyLanguage(body.get("reply_language", ReplyLanguage.TRADITIONAL_CHINESE))
                         excerpt = "" if image else incoming
                         if image:
-                            confirmed = prepare_image_workspace(incoming)
+                            confirmed = prepare_image_workspace(incoming, reply_language)
                         elif follow_up:
                             workspace_id = _request_uuid(body["workspace_id"])
                             confirmed = prepare_follow_up(excerpt, body["question"], body["history"])
                         elif confirmed_scope:
-                            confirmed = prepare_confirmed_excerpt(excerpt)
+                            confirmed = prepare_confirmed_excerpt(excerpt, reply_language)
                     except (RecursionError, ValueError):
                         return _error(400, "invalid_request")
                     if confirmed is None:
