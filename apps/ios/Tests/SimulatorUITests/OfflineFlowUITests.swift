@@ -1233,7 +1233,14 @@ final class OfflineFlowUITests: XCTestCase {
         let speaker = app.descendants(matching: .any)["sessionCorrectionSpeaker"].firstMatch
         XCTAssertTrue(speaker.waitForExistence(timeout: 5))
         speaker.tap()
-        app.buttons["群組成員"].tap()
+        let groupMember = app.buttons["群組成員"]
+        let sender = app.textFields["sessionGroupSender"]
+        XCTAssertTrue(groupMember.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        groupMember.tap()
+        if !sender.waitForExistence(timeout: 3), groupMember.isHittable {
+            groupMember.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(sender.waitForExistence(timeout: 5), "Selecting the group member must reveal its name field")
 
         let quote = app.descendants(matching: .any)["sessionQuoteTarget"].firstMatch
         XCTAssertTrue(quote.wait(for: \.isHittable, toEqual: true, timeout: 5))
@@ -1242,7 +1249,6 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         second.tap()
 
-        let sender = app.textFields["sessionGroupSender"]
         sender.tap()
         sender.typeText("Synthetic member")
         app.buttons["saveSessionCorrection"].tap()
