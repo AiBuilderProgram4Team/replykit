@@ -30,11 +30,16 @@ struct LocalPerson: Identifiable, Equatable {
 }
 
 struct PersonMemory: Identifiable, Equatable {
-    enum Source: String, Codable, Sendable { case text, imageText, confirmedScreenshot, copiedReply }
+    enum Source: String, Codable, Sendable {
+        case text, imageText, confirmedScreenshot, copiedReply
+
+        fileprivate var needsObservationReview: Bool { self == .text || self == .imageText }
+    }
 
     fileprivate struct Content: Codable, Equatable {
         let source: Source
         let observations: [MemoryObservation]
+        var confirmations: [Int: Date]? = nil
     }
 
     let id: UUID
@@ -47,14 +52,25 @@ struct PersonMemory: Identifiable, Equatable {
 struct PersonMemoryQuery: Equatable {
     let keyword: String
     let category: MemoryObservation.Category?
+    let confirmedOnly: Bool
 
-    init?(keyword: String, category: MemoryObservation.Category?) {
+    init?(keyword: String, category: MemoryObservation.Category?, confirmedOnly: Bool = false) {
         guard keyword.utf8.count <= 8_192,
               keyword.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control })
         else { return nil }
         self.keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         self.category = category
+        self.confirmedOnly = confirmedOnly
     }
+}
+
+struct PersonMemoryObservationReview {
+    fileprivate let personRevision: UUID
+    fileprivate let consent: PreferenceConsent
+    fileprivate let recordID: UUID
+    fileprivate let recordRevision: SHA256.Digest
+    fileprivate let position: Int
+    fileprivate let reviewedAt: Date
 }
 
 struct PersonMemoryMatch: Identifiable {
@@ -63,6 +79,8 @@ struct PersonMemoryMatch: Identifiable {
 
         let observation: MemoryObservation
         let field: Field?
+        let confirmedAt: Date?
+        let review: PersonMemoryObservationReview?
     }
 
     let id: UUID
@@ -230,6 +248,7 @@ final class LocalPreferenceStore {
         case missingEvidence
         case missingPreference
         case stalePreference
+        case stalePersonMemory
         case staleConflict
         case missingGoal
         case staleGoal
@@ -457,12 +476,24 @@ final class LocalPreferenceStore {
             var entries: [PersonMemoryMatch] = []
             for (index, record) in records.prefix(scanLimit).enumerated() {
                 let entry = try openPersonMemory(record, consent: consent)
-                let observations = entry.observations.compactMap { observation -> PersonMemoryMatch.Observation? in
+                let revision = entry.source.needsObservationReview ? SHA256.hash(data: record.payload) : nil
+                let observations = entry.observations.enumerated().compactMap { position, observation -> PersonMemoryMatch.Observation? in
                     guard query.category == nil || query.category == observation.category else { return nil }
-                    guard let matchesKeyword else { return .init(observation: observation, field: nil) }
-                    if matchesKeyword(observation.summary) { return .init(observation: observation, field: .summary) }
-                    if matchesKeyword(observation.quotation) { return .init(observation: observation, field: .quotation) }
-                    return nil
+                    let confirmedAt = entry.content.confirmations?[position].flatMap { $0 <= now ? $0 : nil }
+                    guard !query.confirmedOnly || confirmedAt != nil else { return nil }
+                    let field: PersonMemoryMatch.Observation.Field?
+                    if let matchesKeyword {
+                        if matchesKeyword(observation.summary) { field = .summary }
+                        else if matchesKeyword(observation.quotation) { field = .quotation }
+                        else { return nil }
+                    } else {
+                        field = nil
+                    }
+                    let review = revision.map { revision in
+                        PersonMemoryObservationReview(personRevision: person.revision, consent: consent, recordID: record.id,
+                                                      recordRevision: revision, position: position, reviewedAt: now)
+                    }
+                    return .init(observation: observation, field: field, confirmedAt: confirmedAt, review: review)
                 }
                 if !observations.isEmpty {
                     entries.append(.init(id: entry.id, source: entry.source, recordedAt: entry.recordedAt, observations: observations))
@@ -501,6 +532,39 @@ final class LocalPreferenceStore {
         }
     }
 
+    func setPersonObservationConfirmation(_ confirmed: Bool, reviewing review: PersonMemoryObservationReview,
+                                          for person: LocalPerson, at now: Date) throws {
+        try database.transaction {
+            try requirePerson(person)
+            guard review.consent.scope == person.scope, review.personRevision == person.revision else {
+                throw StoreError.inactiveConsent
+            }
+            try requireActive(review.consent, at: now)
+            guard review.reviewedAt <= now, let record = try personMemoryRecord(review.recordID, in: person.scope),
+                  record.createdAt <= now, now < record.expiresAt,
+                  SHA256.hash(data: record.payload) == review.recordRevision else { throw StoreError.stalePersonMemory }
+            let memory = try openPersonMemory(record, consent: review.consent)
+            guard memory.source.needsObservationReview, memory.observations.indices.contains(review.position) else {
+                throw StoreError.stalePersonMemory
+            }
+            var content = memory.content
+            var confirmations = content.confirmations ?? [:]
+            let previous = confirmations[review.position]
+            guard previous.map({ $0 <= now }) ?? true else { throw StoreError.stalePersonMemory }
+            if confirmed {
+                guard previous == nil else { return }
+                confirmations[review.position] = now
+            } else {
+                guard confirmations.removeValue(forKey: review.position) != nil else { return }
+            }
+            content.confirmations = confirmations.isEmpty ? nil : confirmations
+            let payload = try seal(JSONEncoder().encode(content),
+                                   using: recordBinding(record, for: review.consent, domain: "person-memory-v1"))
+            try database.execute("UPDATE person_memory SET payload = ? WHERE owner = ? AND conversation = ? AND id = ?",
+                                 [.blob(payload)] + person.scope.bindings + [.uuid(record.id)])
+        }
+    }
+
     private func savePersonMemory(_ id: UUID, _ content: PersonMemory.Content, for person: LocalPerson,
                                   consent: PreferenceConsent, at now: Date) throws {
         try database.transaction {
@@ -516,11 +580,9 @@ final class LocalPreferenceStore {
     private func writePersonMemory(_ id: UUID, _ content: PersonMemory.Content, for person: LocalPerson,
                                    consent: PreferenceConsent, recordedAt: Date) throws {
         let bindings = person.scope.bindings + [.uuid(id)]
-        if let existing = try database.query(
-            "SELECT id, created_at, expires_at, payload FROM person_memory WHERE owner = ? AND conversation = ? AND id = ?",
-            bindings, row: { try PreferenceRecord(row: $0, firstColumn: 0) }
-        ).first {
-            guard try openPersonMemory(existing, consent: consent).content == content else { throw StoreError.invalidInput }
+        if let existing = try personMemoryRecord(id, in: person.scope) {
+            let saved = try openPersonMemory(existing, consent: consent)
+            guard saved.source == content.source, saved.observations == content.observations else { throw StoreError.invalidInput }
             return
         }
         let record = PreferenceRecord(id: id, createdAt: recordedAt, expiresAt: consent.expiresAt, payload: Data())
@@ -530,9 +592,21 @@ final class LocalPreferenceStore {
                              bindings + [.date(recordedAt), .date(consent.expiresAt), .blob(payload)])
     }
 
+    private func personMemoryRecord(_ id: UUID, in scope: PreferenceScope) throws -> PreferenceRecord? {
+        try database.query(
+            "SELECT id, created_at, expires_at, payload FROM person_memory WHERE owner = ? AND conversation = ? AND id = ?",
+            scope.bindings + [.uuid(id)], row: { try PreferenceRecord(row: $0, firstColumn: 0) }
+        ).first
+    }
+
     private func openPersonMemory(_ record: PreferenceRecord, consent: PreferenceConsent) throws -> PersonMemory {
         let data = try open(record.payload, using: recordBinding(record, for: consent, domain: "person-memory-v1"))
         let content = try JSONDecoder().decode(PersonMemory.Content.self, from: data)
+        if let confirmations = content.confirmations {
+            guard content.source.needsObservationReview, confirmations.allSatisfy({ position, date in
+                content.observations.indices.contains(position) && record.createdAt <= date && date < record.expiresAt
+            }) else { throw StoreError.unreadable }
+        }
         return PersonMemory(id: record.id, recordedAt: record.createdAt, content: content)
     }
 

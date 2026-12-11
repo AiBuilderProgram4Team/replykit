@@ -109,6 +109,7 @@ private struct PersonMemoryView: View {
     @State private var status: String?
     @State private var confirmRemove = false
     @State private var filter: MemoryObservation.Category?
+    @State private var confirmedMemoryOnly = false
     @FocusState private var editing: Bool
     @FocusState private var searching: Bool
 
@@ -172,6 +173,7 @@ private struct PersonMemoryView: View {
             reload()
         }
         .onChange(of: filter) { loadMemory() }
+        .onChange(of: confirmedMemoryOnly) { loadMemory() }
         .task(id: memoryExpiry) {
             guard let memoryExpiry else { return }
             do { try await Task.sleep(for: .seconds(max(0, memoryExpiry.timeIntervalSinceNow))) }
@@ -224,6 +226,8 @@ private struct PersonMemoryView: View {
                         Text(category.title).tag(Optional(category))
                     }
                 }
+                Toggle("只看已確認的整理項目", isOn: $confirmedMemoryOnly)
+                    .accessibilityIdentifier("personMemoryConfirmedOnly")
             }
             if let searchError {
                 Text(searchError).foregroundStyle(.secondary)
@@ -247,6 +251,20 @@ private struct PersonMemoryView: View {
                                 Text(observation.summary)
                                 if !observation.quotation.isEmpty {
                                     Text("引用：\(observation.quotation)").font(.footnote).foregroundStyle(.secondary)
+                                }
+                                if let review = match.review {
+                                    if let confirmedAt = match.confirmedAt {
+                                        Text("已確認 · \(confirmedAt.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        Text("待確認").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    let isConfirmed = match.confirmedAt != nil
+                                    Button(isConfirmed ? "取消這項確認" : "確認此項記憶") {
+                                        changeConfirmation(!isConfirmed, review: review)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier(isConfirmed ? "personMemoryUndoConfirmation" : "personMemoryConfirmObservation")
                                 }
                             }
                             .privacySensitive()
@@ -272,10 +290,10 @@ private struct PersonMemoryView: View {
         }
     }
 
-    private var isFilteringMemory: Bool { !submittedKeyword.isEmpty || filter != nil }
+    private var isFilteringMemory: Bool { !submittedKeyword.isEmpty || filter != nil || confirmedMemoryOnly }
 
     private func submitSearch() {
-        guard let query = PersonMemoryQuery(keyword: searchText, category: filter) else {
+        guard let query = PersonMemoryQuery(keyword: searchText, category: filter, confirmedOnly: confirmedMemoryOnly) else {
             entries = []
             nextMemoryPage = nil
             searchError = "請縮短關鍵字，並移除換行或控制字元。"
@@ -290,7 +308,7 @@ private struct PersonMemoryView: View {
         let now = Date()
         do {
             guard scenePhase == .active, let memoryExpiry, now < memoryExpiry,
-                  let query = PersonMemoryQuery(keyword: submittedKeyword, category: filter),
+                  let query = PersonMemoryQuery(keyword: submittedKeyword, category: filter, confirmedOnly: confirmedMemoryOnly),
                   UUID(uuidString: ownerID) == person.scope.ownerID,
                   let store = try LocalMemoryPersistence.open(),
                   try store.activeConsent(for: person.scope, at: now)?.expiresAt == memoryExpiry else {
@@ -439,6 +457,19 @@ private struct PersonMemoryView: View {
         } catch { status = "無法刪除這筆紀錄。" }
     }
 
+    private func changeConfirmation(_ confirmed: Bool, review: PersonMemoryObservationReview) {
+        do {
+            guard scenePhase == .active, UUID(uuidString: ownerID) == person.scope.ownerID,
+                  let store = try LocalMemoryPersistence.open() else { return }
+            try store.setPersonObservationConfirmation(confirmed, reviewing: review, for: person, at: Date())
+            status = nil
+            reload()
+        } catch {
+            reload()
+            status = "確認狀態沒有變更，請重新核對這項記憶。"
+        }
+    }
+
     private func sourceIsCurrent() -> Bool {
         guard let stagedSource else { return true }
         return (try? SnapshotStore.appGroupStore()?.read(at: Date())) == stagedSource
@@ -471,6 +502,7 @@ private struct PersonMemoryView: View {
         searchText = ""
         submittedKeyword = ""
         filter = nil
+        confirmedMemoryOnly = false
         entries = []
         nextMemoryPage = nil
         searchError = nil

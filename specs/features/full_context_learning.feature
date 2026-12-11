@@ -160,6 +160,15 @@ Feature: Verified context, learning, decision routing, and skills
     And removing the person's authorization removes the retained evidence
 
   @FR-FULL-015
+  Scenario: Only individually confirmed observations appear in confirmed memory retrieval
+    Given an authorized person has two locally organized observations and their exact quotations
+    When the user confirms one observation
+    Then confirmed memory search returns that observation with its source, evidence and confirmation time
+    And the other observation is still available for review
+    And retracting confirmation removes it from confirmed search while retaining its evidence
+    And a stale selection cannot confirm a replacement record or another person's observation
+
+  @FR-FULL-015
   Scenario: Screenshot sharing offers recent authorized people
     Given ReplyKit has a recent person with authorized local memory
     When the user shares a screenshot and chooses that person before confirming
