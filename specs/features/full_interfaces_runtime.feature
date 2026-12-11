@@ -67,6 +67,15 @@ Feature: Product interfaces and runtime deployment
     And a system picker result from an earlier source request cannot replace the current workspace
 
   @FR-FULL-028
+  Scenario: Android sharing preserves edits until the user chooses to replace the draft
+    Given an Android conversation draft has unconfirmed edits
+    When the user shares one plain-text excerpt using the system share menu
+    Then the editor asks whether to replace the current draft
+    And cancelling preserves the current edited text across Activity recreation
+    And accepting opens the new excerpt for review before it can show reply choices
+    And old draft revisions cannot be confirmed or copied
+
+  @FR-FULL-028
   Scenario: Android protected content is unavailable to assistance
     Given a selected Android host flags the current content as protected
     When the user asks to inspect that content

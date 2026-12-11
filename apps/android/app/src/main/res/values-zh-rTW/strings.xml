@@ -22,6 +22,10 @@
     <string name="no_text">沒有讀到清楚的文字，請換一張截圖。</string>
     <string name="excerpt">辨識出的對話</string>
     <string name="manual_excerpt">對話文字</string>
+    <string name="replace_shared_title">要取代目前的對話嗎？</string>
+    <string name="replace_shared_detail">分享的文字會取代目前的內容。請先核對，再使用回覆。</string>
+    <string name="replace_shared_confirm">取代</string>
+    <string name="replace_shared_cancel">取消</string>
     <string name="confirm">確認對話文字</string>
     <string name="text_too_long">請只留下這次想使用的訊息。</string>
     <string name="local_replies">本機回覆建議</string>

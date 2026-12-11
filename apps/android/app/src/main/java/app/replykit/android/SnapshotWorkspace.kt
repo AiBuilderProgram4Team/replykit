@@ -16,7 +16,23 @@ internal object SnapshotWorkspace {
         data class Loading(val id: UUID, val capture: Boolean) : State
         data class Preview(val id: UUID, val image: Bitmap) : State
         data class Recognizing(val id: UUID) : State
-        data class Transcript(val id: UUID, val text: String, val source: TranscriptSource) : State
+        data class Transcript(
+            val id: UUID,
+            val text: String,
+            val source: TranscriptSource,
+            val revision: Long = 0,
+            val confirmed: Boolean = false,
+        ) : State {
+            fun edit(value: String): Transcript {
+                val updated = value.take(16_384)
+                return if (updated == text) this else copy(text = updated, revision = revision + 1, confirmed = false)
+            }
+
+            fun approve(expectedRevision: Long): Transcript? =
+                if (revision == expectedRevision && ConfirmedExcerpt.from(text) != null) copy(confirmed = true) else null
+
+            fun canCopy(expectedRevision: Long): Boolean = confirmed && revision == expectedRevision
+        }
         data class Failure(val reason: Int) : State
     }
 
@@ -51,10 +67,10 @@ internal object SnapshotWorkspace {
         pending.value = State.Preview(id, bitmap)
     }
 
-    fun beginManualText() {
+    fun beginManualText(text: String = "") {
         clear()
         startExpiry()
-        pending.value = State.Transcript(UUID.randomUUID(), "", TranscriptSource.MANUAL)
+        pending.value = State.Transcript(UUID.randomUUID(), text, TranscriptSource.MANUAL)
     }
 
     private fun startExpiry() {
@@ -80,9 +96,22 @@ internal object SnapshotWorkspace {
             else State.Transcript(id, text, TranscriptSource.SCREENSHOT)
     }
 
-    fun isCurrentTranscript(id: UUID): Boolean {
+    fun editTranscript(id: UUID, text: String) {
+        val transcript = currentTranscript(id) ?: return
+        pending.value = transcript.edit(text)
+    }
+
+    fun confirmTranscript(id: UUID, revision: Long) {
+        val approved = currentTranscript(id)?.approve(revision) ?: return
+        pending.value = approved
+    }
+
+    fun canCopyTranscript(id: UUID, revision: Long): Boolean =
+        currentTranscript(id)?.canCopy(revision) == true
+
+    private fun currentTranscript(id: UUID): State.Transcript? {
         expireIfNeeded()
-        return (pending.value as? State.Transcript)?.id == id
+        return (pending.value as? State.Transcript)?.takeIf { it.id == id }
     }
 
     fun expireIfNeeded() {

@@ -9,9 +9,11 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.BadParcelableException
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -36,9 +39,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,11 +55,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -62,6 +69,9 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+    private class SharedConversation(val text: String, val request: SourceRequestGate.Ticket)
+
+    private var sharedReplacement by mutableStateOf<SharedConversation?>(null)
     private val resultScope = UUID.randomUUID()
     private var imageRequest by mutableStateOf<SourceRequestGate.Ticket?>(null)
     private var screenRequest by mutableStateOf<SourceRequestGate.Ticket?>(null)
@@ -95,7 +105,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (savedInstanceState == null) receiveImage(intent)
+        val launch = intent
+        if (launch.action == Intent.ACTION_SEND || launch.action == Intent.ACTION_SEND_MULTIPLE) {
+            setIntent(Intent(Intent.ACTION_MAIN).setComponent(componentName))
+            if (savedInstanceState == null) receiveShare(launch)
+        }
         setContent {
             val scheme = if (isSystemInDarkTheme()) {
                 darkColorScheme(primary = Color(0xFFABDAC4))
@@ -105,6 +119,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = scheme) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Workspace()
+                    SharedReplacementDialog()
                 }
             }
         }
@@ -112,12 +127,89 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        receiveImage(intent)
+        receiveShare(intent)
     }
 
     override fun onResume() {
         super.onResume()
         SnapshotWorkspace.expireIfNeeded()
+        if (sharedReplacement?.let { SystemClock.elapsedRealtime() >= it.request.expiresAt } == true) {
+            sharedReplacement = null
+        }
+    }
+
+    private fun receiveShare(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND) return
+        if (intent.type == "text/plain") {
+            val text = readSharedConversation(intent) ?: return
+            SnapshotWorkspace.expireIfNeeded()
+            when (SnapshotWorkspace.state.value) {
+                SnapshotWorkspace.State.Idle, is SnapshotWorkspace.State.Failure -> openSharedConversation(text)
+                else -> sharedReplacement = SharedConversation(text, SnapshotWorkspace.prepareSourceRequest())
+            }
+        } else {
+            receiveImage(intent)
+        }
+    }
+
+    private fun readSharedConversation(intent: Intent): String? {
+        try {
+            if (intent.data != null || intent.hasExtra(Intent.EXTRA_STREAM)) return null
+            val clip = intent.clipData
+            if (clip != null && clip.itemCount != 1) return null
+            val item = clip?.getItemAt(0)
+            if (item?.uri != null || item?.intent != null) return null
+            val extra = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+            if (extra == null && intent.hasExtra(Intent.EXTRA_TEXT)) return null
+            val inlineText = item?.text
+            if ((extra?.length ?: 0) > ConfirmedExcerpt.MAX_UTF8_BYTES ||
+                (inlineText?.length ?: 0) > ConfirmedExcerpt.MAX_UTF8_BYTES
+            ) return null
+            val text = extra?.toString()
+            val mirrored = inlineText?.toString()
+            if (text != null && mirrored != null && text != mirrored) return null
+            return (text ?: mirrored)?.let(ConfirmedExcerpt::from)?.text
+        } catch (_: BadParcelableException) {
+            return null
+        }
+    }
+
+    private fun openSharedConversation(text: String) {
+        sharedReplacement = null
+        SnapshotCaptureService.stop(this)
+        SnapshotWorkspace.beginManualText(text)
+    }
+
+    private fun resolveSharedConversation(replacement: SharedConversation, accept: Boolean) {
+        if (sharedReplacement !== replacement) return
+        sharedReplacement = null
+        if (SnapshotWorkspace.claimSourceRequest(replacement.request) && accept) {
+            openSharedConversation(replacement.text)
+        }
+    }
+
+    @Composable
+    private fun SharedReplacementDialog() {
+        val replacement = sharedReplacement ?: return
+        LaunchedEffect(replacement.request) {
+            delay((replacement.request.expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            resolveSharedConversation(replacement, accept = false)
+        }
+        AlertDialog(
+            onDismissRequest = { resolveSharedConversation(replacement, accept = false) },
+            title = { Text(stringResource(R.string.replace_shared_title)) },
+            text = { Text(stringResource(R.string.replace_shared_detail)) },
+            confirmButton = {
+                TextButton({ resolveSharedConversation(replacement, accept = true) }) {
+                    Text(stringResource(R.string.replace_shared_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton({ resolveSharedConversation(replacement, accept = false) }) {
+                    Text(stringResource(R.string.replace_shared_cancel))
+                }
+            },
+        )
     }
 
     @Suppress("DEPRECATION")
@@ -129,6 +221,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openImage(uri: Uri) {
+        sharedReplacement = null
         SnapshotCaptureService.stop(this)
         val id = SnapshotWorkspace.begin(capture = false)
         lifecycleScope.launch {
@@ -251,30 +344,34 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Transcript(capture: SnapshotWorkspace.State.Transcript) {
-        var text by remember(capture.id) { mutableStateOf(capture.text) }
-        var confirmed by remember(capture.id) { mutableStateOf<ConfirmedExcerpt?>(null) }
-        var copied by remember(capture.id) { mutableStateOf(false) }
-        val candidate = ConfirmedExcerpt.from(text)
+        var copied by remember(capture.id, capture.revision) { mutableStateOf(false) }
+        val candidate = ConfirmedExcerpt.from(capture.text)
         val label = if (capture.source == SnapshotWorkspace.TranscriptSource.MANUAL) R.string.manual_excerpt else R.string.excerpt
         OutlinedTextField(
-            text,
-            { text = it.take(16_384); confirmed = null; copied = false },
+            capture.text,
+            { if (lifecycle.currentState == Lifecycle.State.RESUMED) SnapshotWorkspace.editTranscript(capture.id, it) },
             label = { Text(stringResource(label)) },
             modifier = Modifier.fillMaxWidth(),
             maxLines = 6,
         )
-        if (candidate == null && text.isNotBlank()) Text(stringResource(R.string.text_too_long))
+        if (candidate == null && capture.text.isNotBlank()) Text(stringResource(R.string.text_too_long))
         Button(
-            { if (SnapshotWorkspace.isCurrentTranscript(capture.id)) confirmed = ConfirmedExcerpt.from(text) },
+            onClick = {
+                if (lifecycle.currentState == Lifecycle.State.RESUMED) {
+                    SnapshotWorkspace.confirmTranscript(capture.id, capture.revision)
+                }
+            },
             enabled = candidate != null,
         ) { Text(stringResource(R.string.confirm)) }
-        if (confirmed != null) {
+        if (capture.confirmed) {
             Text(stringResource(R.string.local_replies), style = MaterialTheme.typography.titleMedium)
             for (resource in listOf(R.string.reply_ack, R.string.reply_clarify)) {
                 val reply = stringResource(resource)
                 Text(reply)
                 OutlinedButton({
-                    if (confirmed != null && SnapshotWorkspace.isCurrentTranscript(capture.id)) {
+                    if (lifecycle.currentState == Lifecycle.State.RESUMED &&
+                        SnapshotWorkspace.canCopyTranscript(capture.id, capture.revision)
+                    ) {
                         val clip = ClipData.newPlainText(getString(R.string.app_name), reply)
                         if (Build.VERSION.SDK_INT >= 33) {
                             clip.description.extras = PersistableBundle().apply {

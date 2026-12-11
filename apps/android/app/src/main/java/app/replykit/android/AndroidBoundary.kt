@@ -15,16 +15,16 @@ internal class SnapshotGate(private val readyAt: Long, private val deadline: Lon
 }
 
 internal class SourceRequestGate(private val lifetimeMillis: Long) {
-    class Ticket internal constructor(val startedAt: Long)
+    class Ticket internal constructor(val startedAt: Long, val expiresAt: Long)
 
     private var pending: Ticket? = null
 
-    fun prepare(now: Long): Ticket = Ticket(now).also { pending = it }
+    fun prepare(now: Long): Ticket = Ticket(now, now + lifetimeMillis).also { pending = it }
 
     fun claim(ticket: Ticket, now: Long): Boolean {
         if (pending !== ticket) return false
         pending = null
-        return now >= ticket.startedAt && now - ticket.startedAt < lifetimeMillis
+        return now in ticket.startedAt until ticket.expiresAt
     }
 
     fun clear() { pending = null }
@@ -32,9 +32,11 @@ internal class SourceRequestGate(private val lifetimeMillis: Long) {
 
 internal class ConfirmedExcerpt private constructor(val text: String) {
     companion object {
+        const val MAX_UTF8_BYTES = 2_048
+
         fun from(value: String): ConfirmedExcerpt? {
             val text = value.trim()
-            if (text.isEmpty() || text.toByteArray().size > 2048 ||
+            if (text.isEmpty() || text.toByteArray().size > MAX_UTF8_BYTES ||
                 text.any { it.isISOControl() && it !in "\n\r\t" }
             ) return null
             return ConfirmedExcerpt(text)
