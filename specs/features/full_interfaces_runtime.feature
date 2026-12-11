@@ -96,6 +96,14 @@ Feature: Product interfaces and runtime deployment
     Then the adapter reports that the context is unavailable
     And the execution request excludes that content
 
+  @FR-FULL-028
+  Scenario: Android managed workspace rehearsal is scoped to a fixture gateway
+    Given the Android Debug rehearsal shows its fixed practice excerpt
+    When the tester explicitly runs the managed workspace preview
+    Then an authenticated fixture request supplies the four views for that request
+    And a live gateway rejects the fixture-only request before reaching its provider
+    And the Android Release package omits the rehearsal
+
   @FR-FULL-029
   Scenario: macOS optical fallback requires separate authorization
     Given a selected synthetic macOS window exposes incomplete accessibility text

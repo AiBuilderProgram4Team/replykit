@@ -238,6 +238,29 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(isinstance(value, str) and value.strip() for value in body[section].values()))
         self.assertEqual((await self.request(request))[0], 409)
 
+    async def test_fixture_only_marker_opens_only_a_synthetic_workspace(self):
+        path = "/v1/managed/workspace"
+        request = {"request_id": str(uuid4()), "excerpt": "MEET AT THREE?", "fixture_only": True}
+        with patch("services.runtime.managed_screenshot.execute", wraps=execute) as runtime:
+            self.assertEqual((await self.request(request))[0], 400)
+            for marker in (False, "true", 1):
+                self.assertEqual((await self.request(request | {"fixture_only": marker}, path=path))[0], 400)
+            runtime.assert_not_called()
+            status, result, _ = await self.request(request, path=path)
+            self.assertEqual((status, result.get("mode"), result.get("request_id")), (200, "fixture", request["request_id"]))
+            runtime.assert_awaited_once()
+
+    async def test_fixture_only_marker_never_reaches_a_live_provider(self):
+        path = "/v1/managed/workspace"
+        request = {"request_id": str(uuid4()), "excerpt": "MEET AT THREE?", "fixture_only": True}
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed):
+                provider = self.configure_live(self.live_responses(), allow_confirmed_excerpts=confirmed)
+                with patch("services.runtime.managed_screenshot.execute", wraps=execute) as runtime:
+                    self.assertEqual((await self.request(request, path=path, scheme="https"))[0], 400)
+                    runtime.assert_not_called()
+                provider.assert_not_called()
+
     async def test_one_live_completion_supplies_all_workspace_tabs(self):
         received = {
             "understanding": {"summary": "They propose three.", "uncertainty": "No place was stated."},

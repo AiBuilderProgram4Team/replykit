@@ -1,19 +1,8 @@
 package app.replykit.android
 
-import android.util.JsonReader
-import android.util.JsonToken
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
-import java.io.StringReader
-import java.net.HttpURLConnection
-import java.net.Proxy
 import java.net.URL
 import java.time.Instant
-import kotlin.coroutines.EmptyCoroutineContext
 
 internal class RuntimeFixture private constructor(
     private val request: JSONObject,
@@ -23,55 +12,11 @@ internal class RuntimeFixture private constructor(
 ) {
     data class Reply(val strategy: String, val text: String, val tradeoff: String)
 
-    suspend fun execute(port: Int, token: String): List<Reply> {
-        val connection = route(port, token).openConnection(Proxy.NO_PROXY) as HttpURLConnection
-        return withTimeoutOrNull(5_000) {
-            suspendCancellableCoroutine { reply ->
-                reply.invokeOnCancellation {
-                    Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { connection.disconnect() })
-                }
-                Dispatchers.IO.dispatch(reply.context, Runnable {
-                    if (!reply.isActive) return@Runnable
-                    try {
-                        reply.resumeWith(runCatching { readReply(connection, token) })
-                    } finally {
-                        connection.disconnect()
-                    }
-                })
-            }
-        } ?: throw IOException("Fixture gateway deadline exceeded")
-    }
-
-    private fun readReply(connection: HttpURLConnection, token: String): List<Reply> {
-        connection.requestMethod = "POST"
-        connection.connectTimeout = 2_000
-        connection.readTimeout = 3_000
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        connection.doOutput = true
-        connection.setRequestProperty("Authorization", "Bearer $token")
-        connection.setRequestProperty("Content-Type", "application/json")
-        val body = request.toString().toByteArray()
-        connection.setFixedLengthStreamingMode(body.size)
-        connection.outputStream.use { it.write(body) }
-        require(connection.responseCode == 200)
-        require(connection.contentType?.substringBefore(";")?.trim() == "application/json")
-        require(connection.contentLengthLong <= MAX_WIRE_BYTES)
-        return connection.inputStream.use { input ->
-            val bytes = ByteArray(MAX_WIRE_BYTES + 1)
-            var size = 0
-            while (size < bytes.size) {
-                val count = input.read(bytes, size, bytes.size - size)
-                if (count < 0) break
-                size += count
-            }
-            require(size in 1..MAX_WIRE_BYTES)
-            replies(bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true))
-        }
-    }
+    suspend fun execute(port: Int, token: String): List<Reply> =
+        replies(LoopbackFixtureGateway.post(LoopbackFixtureGateway.Endpoint.EXECUTE, port, token, request.toString()))
 
     fun replies(raw: String): List<Reply> {
-        val result = readObject(raw)
+        val result = readFixtureObject(raw)
         result.requireFields(
             "request_id", "conversation_id", "session_id", "context_version", "draft_version", "expires_at",
             "status", "candidates", "facts", "hypotheses", "limitations", "model_revision", "skill_versions",
@@ -105,16 +50,11 @@ internal class RuntimeFixture private constructor(
     }
 
     companion object {
-        private const val MAX_WIRE_BYTES = 16_384
-        private val bearer = Regex("[A-Za-z0-9_-]{32,256}")
-
-        fun route(port: Int, token: String): URL {
-            require(port in 1..65_535 && bearer.matches(token))
-            return URL("http://127.0.0.1:$port/v1/execute")
-        }
+        fun route(port: Int, token: String): URL =
+            LoopbackFixtureGateway.route(LoopbackFixtureGateway.Endpoint.EXECUTE, port, token)
 
         fun from(exchange: String): RuntimeFixture {
-            val request = readObject(exchange).getJSONObject("request")
+            val request = readFixtureObject(exchange).getJSONObject("request")
             val context = request.getJSONObject("context")
             val policy = request.getJSONObject("policy")
             require(request.get("task") == "reply" && context.get("recipient_verified") == false &&
@@ -127,55 +67,6 @@ internal class RuntimeFixture private constructor(
             require(messages.length() == 1)
             val message = messages.getJSONObject(0)
             return RuntimeFixture(request, context, message.text("text"), setOf(message.text("source_ref")))
-        }
-
-        private fun readObject(raw: String): JSONObject {
-            require(raw.toByteArray().size <= MAX_WIRE_BYTES)
-            return JsonReader(StringReader(raw)).use { reader ->
-                val objectValue = reader.readValue() as? JSONObject ?: throw IllegalArgumentException()
-                require(reader.peek() == JsonToken.END_DOCUMENT)
-                objectValue
-            }
-        }
-
-        private fun JsonReader.readValue(depth: Int = 0): Any {
-            require(depth <= 8)
-            return when (peek()) {
-                JsonToken.BEGIN_OBJECT -> JSONObject().apply {
-                    beginObject()
-                    while (hasNext()) {
-                        val name = nextName()
-                        require(!has(name))
-                        put(name, readValue(depth + 1))
-                    }
-                    endObject()
-                }
-                JsonToken.BEGIN_ARRAY -> JSONArray().apply {
-                    beginArray()
-                    while (hasNext()) put(readValue(depth + 1))
-                    endArray()
-                }
-                JsonToken.STRING -> nextString()
-                JsonToken.NUMBER -> nextString().toIntOrNull()?.takeIf { it >= 0 } ?: throw IllegalArgumentException()
-                JsonToken.BOOLEAN -> nextBoolean()
-                else -> throw IllegalArgumentException()
-            }
-        }
-
-        private fun JSONObject.requireFields(vararg fields: String) {
-            require(keys().asSequence().toSet() == fields.toSet())
-        }
-
-        private fun JSONObject.array(field: String): JSONArray = optJSONArray(field) ?: throw IllegalArgumentException()
-
-        private fun JSONObject.text(field: String, limit: Int = 1_500): String {
-            val value = opt(field) as? String ?: throw IllegalArgumentException()
-            require(value.isNotBlank() && value.toByteArray().size <= limit && value.none { it.isISOControl() })
-            return value
-        }
-
-        private fun JSONArray.strings(): List<String> = List(length()) {
-            opt(it) as? String ?: throw IllegalArgumentException()
         }
     }
 }

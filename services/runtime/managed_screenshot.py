@@ -92,7 +92,9 @@ def _request_uuid(value: object) -> UUID:
     return identifier
 
 
-def _request_input(raw: bytes, *, follow_up: bool, image: bool, allow_language: bool) -> tuple[UUID, str, dict]:
+def _request_input(
+    raw: bytes, *, follow_up: bool, image: bool, allow_language: bool, allow_fixture_marker: bool,
+) -> tuple[UUID, str, dict]:
     request = _decode(raw)
     content_key = "image_jpeg" if image else "excerpt"
     fields = {"request_id", content_key}
@@ -100,6 +102,8 @@ def _request_input(raw: bytes, *, follow_up: bool, image: bool, allow_language: 
         fields.update(("workspace_id", "question", "history"))
     if allow_language and isinstance(request, dict) and "reply_language" in request:
         fields.add("reply_language")
+    if allow_fixture_marker and isinstance(request, dict) and request.get("fixture_only") is True:
+        fields.add("fixture_only")
     if not isinstance(request, dict) or request.keys() != fields:
         raise ValueError
     content = request[content_key]
@@ -288,6 +292,7 @@ def create_managed_screenshot_app(
                     try:
                         identifier, incoming, body = _request_input(
                             raw, follow_up=follow_up, image=image, allow_language=confirmed_scope and not follow_up,
+                            allow_fixture_marker=workspace and not (live or image or follow_up),
                         )
                         reply_language = ReplyLanguage(body.get("reply_language", ReplyLanguage.TRADITIONAL_CHINESE))
                         excerpt = "" if image else incoming
