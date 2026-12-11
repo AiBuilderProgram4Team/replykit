@@ -1,7 +1,6 @@
 package app.replykit.android
 
-import android.Manifest
-import android.content.pm.PackageManager
+import android.security.NetworkSecurityPolicy
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,7 +14,6 @@ import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,11 +26,7 @@ class AndroidSurfaceTest {
     private val app = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
 
-    @Test fun bundledOcrReadsChineseAndEnglishWithoutNetworkPermission() {
-        assertEquals(
-            PackageManager.PERMISSION_DENIED,
-            app.packageManager.checkPermission(Manifest.permission.INTERNET, app.packageName)
-        )
+    @Test fun bundledOcrReadsChineseAndEnglish() {
         val bitmap = Bitmap.createBitmap(960, 320, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.WHITE)
@@ -50,6 +44,13 @@ class AndroidSurfaceTest {
         } finally {
             reader.close()
         }
+    }
+
+    @Test fun debugCleartextPolicyPermitsOnlyLiteralLoopback() {
+        val policy = NetworkSecurityPolicy.getInstance()
+        assertTrue(policy.isCleartextTrafficPermitted("127.0.0.1"))
+        assertFalse(policy.isCleartextTrafficPermitted("192.0.2.1"))
+        assertFalse(policy.isCleartextTrafficPermitted())
     }
 
     @Test fun keyboardTypesInAnotherPackageWithoutActivatingSend() {

@@ -41,3 +41,26 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }
+
+abstract class PrepareRuntimeFixture : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val fixture: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val destination: DirectoryProperty
+
+    @TaskAction
+    fun prepare() {
+        fixture.get().asFile.copyTo(destination.file("runtime-execute.json").get().asFile, overwrite = true)
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        val prepareFixture = tasks.register<PrepareRuntimeFixture>("prepareRuntimeFixture") {
+            fixture.set(rootProject.file("../../tests/fixtures/contracts/execute.json"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(prepareFixture, PrepareRuntimeFixture::destination)
+    }
+}

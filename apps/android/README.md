@@ -17,4 +17,23 @@ The second command requires a booted emulator. It changes the keyboard temporari
 
 Install `apps/android/app/build/outputs/apk/debug/app-debug.apk` with `adb install -r`. Open ReplyKit and use **Enable the keyboard**, then **Switch keyboard**. Switch to the system IME for Chinese typing.
 
-The Android build has no network permission. Model inference and shared runtime integration remain open. See the [U28 checkpoint](../../evidence/U28.md) for verification scope.
+The Release APK has no Internet permission. Model inference and shared runtime integration for user conversations remain open. See the [U28 checkpoint](../../evidence/U28.md) for verification scope.
+
+## Debug runtime fixture
+
+The Debug-only fixture screen sends the repository’s fixed synthetic request to the local shared runtime. It uses the gateway’s fixture clock and displays a preview only. Screenshot OCR and chat text stay in the main workspace. Release omits the fixture screen, asset and Internet permission.
+
+With the Debug APK installed on a test emulator, use a fresh loopback bearer in a shell at the repository root.
+
+```sh
+runtime_token="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe())')"
+runtime_port=8765
+COMM_GATEWAY_TOKEN="$runtime_token" COMM_GATEWAY_PORT="$runtime_port" \
+  .venv/bin/python -m services.runtime.dev_gateway &
+runtime_pid=$!
+adb reverse "tcp:$runtime_port" "tcp:$runtime_port"
+adb shell am start -n app.replykit.android/.RuntimeFixtureActivity \
+  --ei runtime_port "$runtime_port" --es runtime_token "$runtime_token"
+```
+
+Tap **Run synthetic runtime reply**. The local gateway should return two suggestions. When finished, stop the gateway with `kill "$runtime_pid"`, run `adb reverse --remove "tcp:$runtime_port"`, and unset `runtime_token`.
