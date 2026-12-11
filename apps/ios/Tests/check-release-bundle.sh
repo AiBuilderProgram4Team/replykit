@@ -110,7 +110,7 @@ for bundle, info in ((app, app_info), (keyboard, keyboard_info), (screenshot, sc
     for marker in (b"/demo/reply", b"COMM_MODEL_DEMO_TOKEN", b"Generate practice replies"):
         require(marker not in binary, f"Debug model demo found in {bundle.name}")
     for marker in (b"v1/local-skills", b"REPLYKIT_SKILL_OPERATOR_TOKEN", b"replykit-skill-pairing.json",
-                   b"skillArchiveChoose"):
+                   b"skillArchiveChoose", b"skillActivationConfirm", b"installedSkillRun"):
         require(marker not in binary, f"Debug skill import found in {bundle.name}")
     require(b"127.0.0.1:8765/healthz" not in binary, f"Debug gateway probe found in {bundle.name}")
     require(b"--synthetic-openrouter-reply-flow" not in binary, f"Synthetic OpenRouter reply found in {bundle.name}")

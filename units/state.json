@@ -25,7 +25,7 @@
   "U20": {"state": "NOT_STARTED"},
   "U21": {"state": "NOT_STARTED"},
   "U22": {"state": "DONE"},
-  "U23": {"state": "IN_PROGRESS", "reason": "Native Debug Simulator passed paired Files import, installed catalog, cancellation and exact rollback. Signed Build 28 is installed and awaits physical Files replay after Mirroring authentication. Activation and durable approvals remain open.", "external_blockers": ["Third-party acquisition and redistribution verification require a separately authorized repository and license."]},
+  "U23": {"state": "IN_PROGRESS", "reason": "Native Debug Simulator passed paired Files import, exact rollback, independent activation, local inference, manual copy and revocation. Signed Build 28 is installed. Physical Files replay, durable approvals and production activation remain open.", "external_blockers": ["Third-party acquisition and redistribution verification require a separately authorized repository and license.", "Signed-device local execution requires an Apple Intelligence-capable iPhone."]},
   "U24": {"state": "NOT_STARTED"},
   "U25": {"state": "NOT_STARTED"},
   "U26": {"state": "NOT_STARTED"},

@@ -345,6 +345,123 @@ final class SkillOperatorClientTests: XCTestCase {
         }
     }
 
+    func testActivationPreviewRequiresExactInstalledVersionAndSelectedAction() throws {
+        let client = try makeClient()
+        let catalog = try SkillOperatorClient.decodeCatalog(json(catalogWire()))
+        let pin = try XCTUnwrap(catalog.packages.first?.pin)
+        let request = try client.activationReviewRequest(pin, action: .reply, catalog: catalog)
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/activation-review")
+        XCTAssertEqual(request.httpMethod, "POST")
+        let body = try XCTUnwrap(request.httpBody)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["generation", "pin", "action"])
+        XCTAssertEqual(fields["generation"] as? String, generation.uuidString.lowercased())
+        XCTAssertEqual(fields["pin"] as? [String: String], wirePin(version: "2.0.0", digest: String(repeating: "c", count: 64)))
+        XCTAssertEqual(fields["action"] as? String, "reply")
+        XCTAssertThrowsError(try client.activationReviewRequest(pin, action: .understand, catalog: catalog))
+
+        let fixture = activationReviewWire()
+        let review = try SkillOperatorClient.decodeActivationReview(json(fixture), catalog: catalog,
+                                                                    pin: pin, action: .reply)
+        XCTAssertEqual(review.package.pin, pin)
+        XCTAssertEqual(review.action, .reply)
+        XCTAssertEqual(review.guidance, "Offer two concise options.")
+        for changes: [String: Any] in [
+            ["generation": reviewID.uuidString.lowercased()],
+            ["action": "review"],
+            ["package": installedPackageWire(version: "1.0.0", digest: "b")],
+            ["guidance": " "],
+            ["guidance": String(repeating: "字", count: 6_000)],
+            ["excerpt": "private input"],
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.decodeActivationReview(json(fixture.merging(changes) { _, new in new }),
+                                                                                 catalog: catalog, pin: pin, action: .reply))
+        }
+    }
+
+    func testActivationLeaseKeepsExactReviewedArtifactAndDoesNotExtendOnCheck() throws {
+        let client = try makeClient()
+        let catalog = try SkillOperatorClient.decodeCatalog(json(catalogWire()))
+        let pin = try XCTUnwrap(catalog.packages.first?.pin)
+        let review = try SkillOperatorClient.decodeActivationReview(json(activationReviewWire()), catalog: catalog,
+                                                                    pin: pin, action: .reply)
+        let now = Date(timeIntervalSince1970: 100)
+        let activate = try client.activationRequest(review)
+        XCTAssertEqual(activate.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/activate")
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(activate.httpBody)), [
+            "review_id": reviewID.uuidString.lowercased(), "generation": generation.uuidString.lowercased(),
+        ])
+        let fixture = activationLeaseWire()
+        let skill = try SkillOperatorClient.decodeActivation(json(fixture), review: review, at: now)
+        XCTAssertEqual(skill.pin, pin)
+        XCTAssertEqual(skill.action, .reply)
+        XCTAssertEqual(skill.guidance, review.guidance)
+        XCTAssertEqual(skill.expiresAt, now.addingTimeInterval(120))
+        XCTAssertFalse(skill.isCurrent(at: now.addingTimeInterval(-1)))
+        let pairingDeadline = now.addingTimeInterval(30)
+        let limited = try SkillOperatorClient.decodeActivation(json(fixture), review: review,
+                                                               at: now, notAfter: pairingDeadline)
+        XCTAssertEqual(limited.expiresAt, pairingDeadline)
+        XCTAssertThrowsError(try SkillOperatorClient.decodeActivation(json(fixture), review: review, at: now, notAfter: now))
+
+        let later = now.addingTimeInterval(1)
+        let status = try client.activationStatusRequest(skill, at: later)
+        let deactivate = try client.deactivationRequest(skill)
+        XCTAssertEqual(status.url?.lastPathComponent, "activation-status")
+        XCTAssertEqual(deactivate.url?.lastPathComponent, "deactivate")
+        for request in [status, deactivate] {
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody)), [
+                "activation_id": activationID, "generation": generation.uuidString.lowercased(),
+            ])
+        }
+        XCTAssertNoThrow(try SkillOperatorClient.validateActivationResponse(json(fixture), matches: skill, at: later))
+        XCTAssertEqual(skill.expiresAt, now.addingTimeInterval(120))
+        XCTAssertThrowsError(try client.activationStatusRequest(skill, at: skill.expiresAt))
+        XCTAssertThrowsError(try SkillOperatorClient.validateActivationResponse(json(fixture), matches: skill, at: skill.expiresAt))
+        XCTAssertNoThrow(try SkillOperatorClient.decodeDeactivation(json(["revoked": true])))
+        XCTAssertThrowsError(try SkillOperatorClient.decodeDeactivation(json(["revoked": false])))
+        for changes: [String: Any] in [
+            ["activation_id": reviewID.uuidString],
+            ["expires_in": 0],
+            ["expires_in": 121],
+            ["generation": reviewID.uuidString.lowercased()],
+            ["pin": wirePin()],
+            ["action": "review"],
+        ] {
+            let malformed = try json(fixture.merging(changes) { _, new in new })
+            XCTAssertThrowsError(try SkillOperatorClient.decodeActivation(malformed, review: review, at: now))
+            XCTAssertThrowsError(try SkillOperatorClient.validateActivationResponse(malformed, matches: skill, at: later))
+        }
+        let otherLease = try json(fixture.merging(["activation_id": reviewID.uuidString.lowercased()]) { _, new in new })
+        XCTAssertThrowsError(try SkillOperatorClient.validateActivationResponse(otherLease, matches: skill, at: later))
+    }
+
+    func testPairedActivationRejectsCatalogPreviewAndLeaseFromOutsideThePairing() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "replykit-skill-pairing.json")
+        try json(pairing()).write(to: file)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let client = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        let catalog = try SkillOperatorClient.decodeCatalog(json(catalogWire()))
+        let pin = try XCTUnwrap(catalog.packages.first?.pin)
+        let review = try SkillOperatorClient.decodeActivationReview(json(activationReviewWire()), catalog: catalog,
+                                                                    pin: pin, action: .reply)
+        let skill = try SkillOperatorClient.decodeActivation(json(activationLeaseWire()), review: review, at: now)
+        for request in [
+            { try client.activationReviewRequest(pin, action: .reply, catalog: catalog) },
+            { try client.activationRequest(review) },
+            { try client.activationStatusRequest(skill, at: now) },
+            { try client.deactivationRequest(skill) },
+        ] {
+            XCTAssertThrowsError(try request()) {
+                guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else {
+                    return XCTFail("Expected the activation request to require matching pairing")
+                }
+            }
+        }
+    }
+
     func testFileReaderBoundsArchiveBytes() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -415,6 +532,24 @@ final class SkillOperatorClientTests: XCTestCase {
             "generation": generation.uuidString.lowercased(),
             "current": installedPackageWire(version: "2.0.0", digest: "c"),
             "previous": installedPackageWire(version: "1.0.0", digest: "b").merging(["capabilities": ["review"]]) { _, new in new },
+        ]
+    }
+
+    private var activationID: String { "58e22d31-d0f4-4d85-91fd-5bf5e78c9472" }
+
+    private func activationReviewWire() -> [String: Any] {
+        [
+            "review_id": reviewID.uuidString.lowercased(), "generation": generation.uuidString.lowercased(),
+            "package": installedPackageWire(version: "2.0.0", digest: "c"),
+            "action": "reply", "guidance": "Offer two concise options.",
+        ]
+    }
+
+    private func activationLeaseWire() -> [String: Any] {
+        [
+            "activation_id": activationID, "generation": generation.uuidString.lowercased(),
+            "pin": wirePin(version: "2.0.0", digest: String(repeating: "c", count: 64)),
+            "action": "reply", "expires_in": 120,
         ]
     }
 

@@ -40,6 +40,9 @@ private struct ReplyKitWorkspace: View {
     @State private var showsGuide = false
     @State private var practice = ""
     @State private var pendingSkill: AssistanceAction?
+    #if DEBUG
+    @State private var installedSkillSession = InstalledSkillSession()
+    #endif
 
     var body: some View {
         TabView(selection: $selection) {
@@ -68,6 +71,12 @@ private struct ReplyKitWorkspace: View {
             .tag(Section.settings)
         }
         .tint(WorkspacePalette(colorScheme).accent)
+        #if DEBUG
+        .environment(installedSkillSession)
+        .onChange(of: installedSkillSession.selection?.id) { _, id in
+            if id != nil { selection = .agent }
+        }
+        #endif
         .onChange(of: scenePhase, initial: true) {
             if scenePhase == .active { LocalMemoryPersistence.refreshScreenshotPeople() }
         }
@@ -101,6 +110,7 @@ private struct WorkspaceSkillsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: AssistanceAction?
     #if DEBUG
+    @Environment(InstalledSkillSession.self) private var installedSkillSession: InstalledSkillSession?
     private var skillOperator: SkillOperatorClient? {
         #if targetEnvironment(simulator)
         if let loopback = SkillOperatorClient(environment: ProcessInfo.processInfo.environment) {
@@ -127,7 +137,9 @@ private struct WorkspaceSkillsView: View {
                 }
                 #if DEBUG
                 if let skillOperator {
-                    SkillArchiveImportView(client: skillOperator)
+                    SkillArchiveImportView(client: skillOperator) { client, skill in
+                        installedSkillSession?.select(client, skill)
+                    }
                         .id(skillOperator.identity)
                         .padding(.top, 20)
                 }
@@ -367,6 +379,7 @@ private struct ManualContextView: View {
     @State private var memoryReference: MemoryReference?
     @State private var memoryStatus: String?
     #if DEBUG
+    @Environment(InstalledSkillSession.self) private var installedSkillSession: InstalledSkillSession?
     @State private var replyDuration: Duration?
     #endif
     private let store = SnapshotStore.appGroupStore()
@@ -472,6 +485,18 @@ private struct ManualContextView: View {
                             .accessibilityIdentifier("workspaceModelReply")
                         }
                         contextPanel.id("addContext")
+                        #if DEBUG
+                        if let installedSkillSession, let selection = installedSkillSession.selection {
+                            InstalledSkillWorkbench(
+                                selection: selection,
+                                isReady: isCurrent && scenePhase == .active && canUseStagedContext,
+                                contextExpiry: expiresAt,
+                                currentSnapshot: { canUseStagedContext ? (try? store?.read(at: Date())) : nil },
+                                session: installedSkillSession
+                            )
+                            .id(selection.id)
+                        }
+                        #endif
                         assistancePanel.id("replyWorkbench")
                         localTools
                     }

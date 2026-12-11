@@ -14,11 +14,12 @@ from services.runtime.local_skill_operator import LocalSkillOperator, create_app
 from services.runtime.skill_exchange import SkillExchangeRejected, _archive_bytes
 
 
-def archive(name="synthetic-skill", version="1.0.0", permissions=("selected_context",), capabilities=("reply",)):
+def archive(name="synthetic-skill", version="1.0.0", permissions=("selected_context",), capabilities=("reply",),
+            dependencies=()):
     guidance = f"---\nname: {name}\ndescription: Synthetic guidance.\n---\nAsk about the missing date.\n".encode()
     manifest = json.dumps({
         "name": name, "version": version, "format": "replykit-skill/v1", "runtime": "replykit-runtime/v1",
-        "capabilities": capabilities, "permissions": permissions, "context_requirements": [], "dependencies": [],
+        "capabilities": capabilities, "permissions": permissions, "context_requirements": [], "dependencies": dependencies,
         "provenance": {"source": "synthetic/source", "revision": "a" * 40, "license": "MIT"},
         "integrity": {"SKILL.md": sha256(guidance).hexdigest()},
     }).encode()
@@ -67,6 +68,189 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
     async def confirm(self, review, **changed):
         exact = {key: review[key] for key in ("review_id", "archive_digest")}
         return await self.post("/v1/local-skills/install", json.dumps(exact | changed).encode())
+
+    async def install_skill(self, data):
+        status, reviewed, _ = await self.review(data)
+        self.assertEqual(status, 200)
+        status, receipt, _ = await self.confirm(reviewed)
+        self.assertEqual(status, 200)
+        return reviewed["package"], receipt
+
+    async def activation_review(self, package, receipt, *, action="reply", **transport):
+        return await self.post("/v1/local-skills/activation-review", json.dumps({
+            "generation": receipt["generation"], "pin": package["pin"], "action": action,
+        }).encode(), **transport)
+
+    async def activation_command(self, command, ticket, id_key, **transport):
+        return await self.post(f"/v1/local-skills/{command}", json.dumps({
+            id_key: ticket[id_key], "generation": ticket["generation"],
+        }).encode(), **transport)
+
+    async def test_preview_requires_explicit_activation_and_status_does_not_extend_the_lease(self):
+        package, receipt = await self.install_skill(archive())
+        original = self.operator.installed
+        status, preview, _ = await self.activation_review(package, receipt)
+        self.assertEqual(status, 200)
+        self.assertEqual(preview, {
+            "review_id": preview["review_id"], "generation": receipt["generation"], "package": package,
+            "action": "reply", "guidance": "Ask about the missing date.",
+        })
+        fabricated = {"activation_id": preview["review_id"], "generation": receipt["generation"]}
+        self.assertEqual((await self.activation_command("activation-status", fabricated, "activation_id"))[0], 409)
+        status, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.assertEqual(status, 200)
+        self.assertNotEqual(lease["activation_id"], preview["review_id"])
+        self.assertEqual(lease, {
+            "activation_id": lease["activation_id"], "generation": receipt["generation"], "pin": package["pin"],
+            "action": "reply", "expires_in": 120,
+        })
+        self.assertEqual((await self.activation_command("activate", preview, "review_id"))[0], 409)
+        self.assertEqual((await self.activation_review(package, receipt))[0], 200)
+        self.now += 37
+        status, refreshed, _ = await self.activation_command("activation-status", lease, "activation_id")
+        self.assertEqual((status, refreshed), (200, lease | {"expires_in": 83}))
+        self.assertEqual(
+            (await self.activation_command("deactivate", lease, "activation_id"))[:2], (200, {"revoked": True}),
+        )
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+        self.assertEqual((await self.activation_command("deactivate", lease, "activation_id"))[0], 409)
+        self.assertEqual(self.operator.installed, original)
+
+    async def test_activation_body_accepts_only_an_exact_installed_pin_generation_and_supported_action(self):
+        package, receipt = await self.install_skill(archive())
+        path = "/v1/local-skills/activation-review"
+        body = {"generation": receipt["generation"], "pin": package["pin"], "action": "reply"}
+        for malformed in (
+            body | {"chat": "synthetic forbidden context"},
+            body | {"action": ["reply"]},
+            body | {"action": "unknown"},
+            body | {"generation": receipt["generation"].upper()},
+            body | {"pin": body["pin"] | {"scope": "caller supplied"}},
+            body | {"pin": body["pin"] | {"digest": "F" * 64}},
+            body | {"pin": body["pin"] | {"version": "latest"}},
+        ):
+            with self.subTest(malformed=malformed):
+                self.assertEqual((await self.post(path, json.dumps(malformed).encode()))[0], 400)
+        for denied in (
+            body | {"action": "understand"},
+            body | {"generation": str(self.operator._scope)},
+            body | {"pin": body["pin"] | {"digest": "f" * 64}},
+        ):
+            self.assertEqual((await self.post(path, json.dumps(denied).encode()))[0], 409)
+        _, preview, _ = await self.activation_review(package, receipt)
+        confirm = {"review_id": preview["review_id"], "generation": preview["generation"]}
+        self.assertEqual((await self.post("/v1/local-skills/activate",
+                                          json.dumps(confirm | {"messages": []}).encode()))[0], 400)
+        denied = await self.post("/v1/local-skills/activate", json.dumps(confirm).encode(), token=secrets.token_urlsafe())
+        self.assertEqual((denied[0], denied[2]), (401, 0))
+        outcomes = await asyncio.gather(*(self.activation_command("activate", preview, "review_id") for _ in range(2)))
+        self.assertEqual(sorted(result[0] for result in outcomes), [200, 409])
+
+    async def test_preview_and_lease_cannot_cross_authenticated_operator_membership(self):
+        package, receipt = await self.install_skill(archive())
+        _, preview, _ = await self.activation_review(package, receipt)
+        original_app, original_token = self.app, self.token
+        self.token = secrets.token_urlsafe()
+        self.app = create_app(self.token, self.operator)
+        foreign_app, foreign_token = self.app, self.token
+        self.assertEqual((await self.activation_command("activate", preview, "review_id"))[0], 409)
+        self.app, self.token = original_app, original_token
+        status, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.assertEqual(status, 200)
+        self.app, self.token = foreign_app, foreign_token
+        self.assertEqual((await self.activation_command("deactivate", lease, "activation_id"))[0], 409)
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+        self.app, self.token = original_app, original_token
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 200)
+
+    async def test_activation_expiry_and_new_installed_generation_invalidate_old_authority(self):
+        package, receipt = await self.install_skill(archive())
+        _, preview, _ = await self.activation_review(package, receipt)
+        self.now += 120
+        self.assertEqual((await self.activation_command("activate", preview, "review_id"))[0], 409)
+        self.now -= 1
+        self.assertEqual((await self.activation_command("activate", preview, "review_id"))[0], 409)
+        _, preview, _ = await self.activation_review(package, receipt)
+        _, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.now += 120
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+        self.now -= 1
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+        _, preview, _ = await self.activation_review(package, receipt)
+        _, lease, _ = await self.activation_command("activate", preview, "review_id")
+        setup, newer_receipt = await self.install_skill(archive())
+        self.assertEqual(setup, package)
+        self.assertNotEqual(newer_receipt["generation"], receipt["generation"])
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+
+    async def test_activation_revalidates_the_dependency_permit_closure_before_using_the_lease(self):
+        dependency, _ = await self.install_skill(archive("synthetic-dependency"))
+        package, receipt = await self.install_skill(archive(
+            "synthetic-dependent", dependencies=[dependency["pin"]],
+        ))
+        resolve = self.operator._registry.resolve_installed
+        with patch.object(self.operator._registry, "resolve_installed", wraps=resolve) as checked:
+            status, preview, _ = await self.activation_review(package, receipt)
+            self.assertEqual(status, 200)
+            _, permits = checked.call_args.args
+            self.assertEqual({permit.pin.name for permit in permits}, {"synthetic-dependency", "synthetic-dependent"})
+        status, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.assertEqual(status, 200)
+        permits_for = self.operator._activation_permits
+        with patch.object(self.operator, "_activation_permits", side_effect=lambda *args: tuple(
+            permit for permit in permits_for(*args) if permit.pin.name != "synthetic-dependency"
+        )):
+            self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+
+    async def test_activation_lease_is_clipped_to_the_pairing_and_cannot_reestablish_it(self):
+        package, receipt = await self.install_skill(archive())
+        self.pair_operator(lifetime=60)
+        endpoint = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+        _, preview, _ = await self.activation_review(package, receipt, **endpoint)
+        self.now += 10
+        status, lease, _ = await self.activation_command("activate", preview, "review_id", **endpoint)
+        self.assertEqual(status, 200)
+        self.assertEqual(lease["expires_in"], 50)
+        self.now += 50
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id", **endpoint))[0], 403)
+        self.now -= 1
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id", **endpoint))[0], 403)
+
+    async def test_activation_receipt_stays_within_lease_wire_bounds_for_a_fractional_clock(self):
+        self.now = 55.216698528261176
+        package, receipt = await self.install_skill(archive())
+        _, preview, _ = await self.activation_review(package, receipt)
+        status, lease, _ = await self.activation_command("activate", preview, "review_id")
+        self.assertEqual(status, 200)
+        self.assertLessEqual(lease["expires_in"], 120)
+        self.now += 119.9
+        status, final_second, _ = await self.activation_command("activation-status", lease, "activation_id")
+        self.assertEqual((status, final_second["expires_in"]), (200, 1))
+        self.now += 0.2
+        self.assertEqual((await self.activation_command("activation-status", lease, "activation_id"))[0], 409)
+
+    async def test_activation_confirm_cannot_publish_if_pairing_or_preview_expires_during_resolution(self):
+        endpoint = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+        for lifetime, advance, denial in ((60, 60, 403), (900, 120, 409)):
+            with self.subTest(lifetime=lifetime):
+                self.setUp()
+                package, receipt = await self.install_skill(archive())
+                self.pair_operator(lifetime=lifetime)
+                _, preview, _ = await self.activation_review(package, receipt, **endpoint)
+                resolve = self.operator._registry.resolve_installed
+
+                def resolve_at_expiry(*args, **kwargs):
+                    checked = resolve(*args, **kwargs)
+                    self.now += advance
+                    return checked
+
+                with patch.object(self.operator._registry, "resolve_installed", side_effect=resolve_at_expiry):
+                    self.assertEqual((await self.activation_command("activate", preview, "review_id", **endpoint))[0],
+                                     denial)
+                self.now -= 1
+                self.assertEqual((await self.activation_command("activate", preview, "review_id", **endpoint))[0],
+                                 denial)
 
     async def update_skill(self, *, permissions=("selected_context",)):
         _, first, _ = await self.review(archive())

@@ -25,11 +25,11 @@ struct SkillOperatorClient: Sendable {
         case scopedOutcomes = "scoped_outcomes"
     }
 
-    enum Capability: String, Decodable, Sendable {
+    enum Capability: String, Codable, Sendable {
         case reply, understand, review
     }
 
-    struct Pin: Hashable, Decodable, Sendable {
+    struct Pin: Hashable, Codable, Sendable {
         let name: String
         let version: String
         let digest: String
@@ -172,6 +172,33 @@ struct SkillOperatorClient: Sendable {
         }
     }
 
+    struct ActivationReview: Sendable {
+        let reviewID: UUID
+        let generation: UUID
+        let package: Package
+        let action: Capability
+        let guidance: String
+        fileprivate let pairingDigest: SHA256.Digest?
+    }
+
+    struct ActivatedSkill: Equatable, Sendable {
+        let pin: Pin
+        let action: Capability
+        let guidance: String
+        let expiresAt: Date
+        fileprivate let activationID: UUID
+        fileprivate let generation: UUID
+        fileprivate let requestedAt: Date
+        fileprivate let pairingDigest: SHA256.Digest?
+
+        func isCurrent(at now: Date) -> Bool { requestedAt <= now && now < expiresAt }
+
+        func isInstalled(in catalog: Catalog) -> Bool {
+            generation == catalog.generation && pairingDigest == catalog.pairingDigest
+                && catalog.packages.contains(where: { $0.pin == pin && $0.capabilities.contains(action) })
+        }
+    }
+
     private struct InstallationRequest: Encodable {
         let review_id: String
         let archive_digest: String
@@ -193,6 +220,32 @@ struct SkillOperatorClient: Sendable {
     private struct RollbackResponse: Decodable {
         let generation: String
         let pins: [Pin]
+    }
+
+    private struct ActivationReviewRequest: Encodable {
+        let generation: String
+        let pin: Pin
+        let action: Capability
+    }
+
+    private struct ActivationReviewResponse: Decodable {
+        let review_id: String
+        let generation: String
+        let package: Package
+        let action: Capability
+        let guidance: String
+    }
+
+    private struct ActivationLeaseResponse: Decodable {
+        let activation_id: String
+        let generation: String
+        let pin: Pin
+        let action: Capability
+        let expires_in: Int
+    }
+
+    private struct DeactivationResponse: Decodable {
+        let revoked: Bool
     }
 
     private struct Pairing: Sendable {
@@ -336,6 +389,28 @@ struct SkillOperatorClient: Sendable {
         try await Self.decodeRollback(send(rollbackRequest(review)), review: review)
     }
 
+    func reviewActivation(of pin: Pin, action: Capability, in catalog: Catalog) async throws -> ActivationReview {
+        try await Self.decodeActivationReview(send(activationReviewRequest(pin, action: action, catalog: catalog)),
+                                              catalog: catalog, pin: pin, action: action)
+    }
+
+    func activate(_ review: ActivationReview) async throws -> ActivatedSkill {
+        let started = Date()
+        let skill = try await Self.decodeActivation(send(activationRequest(review)), review: review,
+                                                    at: started, notAfter: pairing?.expiresAt)
+        guard skill.isCurrent(at: Date()) else { throw Failure.invalidResponse }
+        return skill
+    }
+
+    func validateActivation(_ skill: ActivatedSkill) async throws {
+        let response = try await send(activationStatusRequest(skill))
+        try Self.validateActivationResponse(response, matches: skill, at: Date())
+    }
+
+    func deactivate(_ skill: ActivatedSkill) async throws {
+        try await Self.decodeDeactivation(send(deactivationRequest(skill)))
+    }
+
     func installedRequest() -> URLRequest {
         request("installed")
     }
@@ -354,6 +429,43 @@ struct SkillOperatorClient: Sendable {
             "generation": review.generation.uuidString.lowercased(),
         ])
         return request("rollback", type: "application/json", body: body)
+    }
+
+    func activationReviewRequest(_ pin: Pin, action: Capability, catalog: Catalog) throws -> URLRequest {
+        guard catalog.pairingDigest == pairing?.digest else { throw Failure.pairingUnavailable }
+        guard catalog.packages.contains(where: { $0.pin == pin && $0.capabilities.contains(action) })
+        else { throw Failure.invalidResponse }
+        let body = try JSONEncoder().encode(ActivationReviewRequest(
+            generation: catalog.generation.uuidString.lowercased(), pin: pin, action: action
+        ))
+        return request("activation-review", type: "application/json", body: body)
+    }
+
+    func activationRequest(_ review: ActivationReview) throws -> URLRequest {
+        guard review.pairingDigest == pairing?.digest else { throw Failure.pairingUnavailable }
+        let body = try JSONEncoder().encode([
+            "review_id": review.reviewID.uuidString.lowercased(),
+            "generation": review.generation.uuidString.lowercased(),
+        ])
+        return request("activate", type: "application/json", body: body)
+    }
+
+    func activationStatusRequest(_ skill: ActivatedSkill, at now: Date = Date()) throws -> URLRequest {
+        guard skill.isCurrent(at: now) else { throw Failure.invalidResponse }
+        return try leaseRequest("activation-status", skill: skill)
+    }
+
+    func deactivationRequest(_ skill: ActivatedSkill) throws -> URLRequest {
+        try leaseRequest("deactivate", skill: skill)
+    }
+
+    private func leaseRequest(_ path: String, skill: ActivatedSkill) throws -> URLRequest {
+        guard skill.pairingDigest == pairing?.digest else { throw Failure.pairingUnavailable }
+        let body = try JSONEncoder().encode([
+            "activation_id": skill.activationID.uuidString.lowercased(),
+            "generation": skill.generation.uuidString.lowercased(),
+        ])
+        return request(path, type: "application/json", body: body)
     }
 
     func reviewRequest(_ archive: Data) throws -> URLRequest {
@@ -422,6 +534,51 @@ struct SkillOperatorClient: Sendable {
               response.pins.count == review.restoredPins.count, Set(response.pins) == review.restoredPins
         else { throw Failure.invalidResponse }
         return Installation(generation: generation, pins: response.pins)
+    }
+
+    static func decodeActivationReview(_ data: Data, catalog: Catalog, pin: Pin,
+                                       action: Capability) throws -> ActivationReview {
+        let response = try decode(ActivationReviewResponse.self, data: data,
+                                  keys: ["review_id", "generation", "package", "action", "guidance"])
+        guard let reviewID = canonicalUUID(response.review_id),
+              canonicalUUID(response.generation) == catalog.generation, response.action == action,
+              let installed = catalog.packages.first(where: { $0.pin == pin && $0.capabilities.contains(action) }),
+              response.package == installed, response.guidance.utf8.count <= 16_384, response.guidance.hasVisibleText
+        else { throw Failure.invalidResponse }
+        return ActivationReview(reviewID: reviewID, generation: catalog.generation, package: installed,
+                                action: action, guidance: response.guidance, pairingDigest: catalog.pairingDigest)
+    }
+
+    static func decodeActivation(_ data: Data, review: ActivationReview, at now: Date,
+                                 notAfter deadline: Date? = nil) throws -> ActivatedSkill {
+        let (lease, id, generation) = try decodeLease(data)
+        guard generation == review.generation, lease.pin == review.package.pin, lease.action == review.action
+        else { throw Failure.invalidResponse }
+        let durationEnd = now.addingTimeInterval(Double(lease.expires_in))
+        let expiresAt = min(durationEnd, deadline ?? durationEnd)
+        guard now < expiresAt else { throw Failure.invalidResponse }
+        return ActivatedSkill(pin: review.package.pin, action: review.action, guidance: review.guidance,
+                              expiresAt: expiresAt, activationID: id, generation: generation,
+                              requestedAt: now, pairingDigest: review.pairingDigest)
+    }
+
+    static func validateActivationResponse(_ data: Data, matches skill: ActivatedSkill, at now: Date) throws {
+        let (lease, id, generation) = try decodeLease(data)
+        guard skill.isCurrent(at: now), id == skill.activationID, generation == skill.generation,
+              lease.pin == skill.pin, lease.action == skill.action else { throw Failure.invalidResponse }
+    }
+
+    static func decodeDeactivation(_ data: Data) throws {
+        let response = try decode(DeactivationResponse.self, data: data, keys: ["revoked"])
+        guard response.revoked else { throw Failure.invalidResponse }
+    }
+
+    private static func decodeLease(_ data: Data) throws -> (ActivationLeaseResponse, UUID, UUID) {
+        let lease = try decode(ActivationLeaseResponse.self, data: data,
+                               keys: ["activation_id", "generation", "pin", "action", "expires_in"])
+        guard let id = canonicalUUID(lease.activation_id), let generation = canonicalUUID(lease.generation),
+              (1...120).contains(lease.expires_in) else { throw Failure.invalidResponse }
+        return (lease, id, generation)
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, data: Data, keys: Set<String>,

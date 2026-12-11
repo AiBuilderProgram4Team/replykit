@@ -7,7 +7,7 @@ import re
 import secrets
 import ssl
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from hmac import compare_digest
@@ -31,7 +31,9 @@ from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 
 
 _PERMISSIONS = frozenset({"selected_context"})
+_ACTIVATION_ACTIONS = frozenset({"reply", "understand", "review"})
 _REVIEW_LIFETIME = 120
+_ACTIVATION_LIFETIME = 120
 _INSTALLATION_LIMIT = 64
 _PAIRING_LIFETIME = 900
 _PRIVATE_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -93,6 +95,25 @@ class _RollbackReview:
         return self.issued_at <= now < self.issued_at + _REVIEW_LIFETIME
 
 
+@dataclass(frozen=True)
+class _ActivationGrant:
+    id: UUID
+    channel: UUID
+    generation: UUID
+    pin: SkillPackagePin
+    action: str
+    permits: tuple[ImportPermit, ...]
+    observed_at: float
+    expires_at: float
+
+    def is_current(self, now: float) -> bool:
+        return self.observed_at <= now < self.expires_at
+
+    def receipt(self, now: float) -> dict:
+        return {"activation_id": str(self.id), "generation": str(self.generation), "pin": asdict(self.pin),
+                "action": self.action, "expires_in": min(_ACTIVATION_LIFETIME, math.ceil(self.expires_at - now))}
+
+
 def _package_summary(package: VerifiedSkillPackage | SkillRevisionEvidence) -> dict:
     return {
         "pin": asdict(package.pin), "source": package.source, "source_revision": package.source_revision,
@@ -110,6 +131,8 @@ class LocalSkillOperator:
         self._pending: _ArchiveReview | None = None
         self._rollback_target: _RollbackTarget | None = None
         self._pending_rollback: _RollbackReview | None = None
+        self._pending_activation: _ActivationGrant | None = None
+        self._active_activation: _ActivationGrant | None = None
         self._attempted_installs = 0
         self._lock = Lock()
 
@@ -167,6 +190,7 @@ class LocalSkillOperator:
 
             updated = self._registry.install(review, permits, scope=self._scope, trusted_approvals=frozenset({approval}),
                                              authorize_publication=authorize_publication)
+            self._pending_activation = self._active_activation = None
             self._rollback_target = None
             previous = next((revision for revision in installed.revisions if revision.pin.name == pending.pin.name), None)
             permissions, _capabilities = updated.permissions_and_capabilities(pending.pin)
@@ -221,8 +245,111 @@ class LocalSkillOperator:
             approval = SkillInstallationApproval(self._scope, review_id)
             installed = self._registry.rollback(review, permit, scope=self._scope, trusted_approvals=frozenset({approval}),
                                                 authorize_publication=authorize_publication)
+            self._pending_activation = self._active_activation = None
             self._rollback_target = None
             return installed
+
+    def _activation_permits(self, installed: InstalledSkillSet, pin: SkillPackagePin) -> tuple[ImportPermit, ...]:
+        dependencies = {revision.pin: revision.dependencies for revision in installed.revisions}
+        closure: set[SkillPackagePin] = set()
+        remaining = [pin]
+        while remaining:
+            current = remaining.pop()
+            if current in closure:
+                continue
+            if current not in dependencies:
+                raise SkillExchangeRejected("activation requires installed dependency pins")
+            closure.add(current)
+            remaining.extend(dependencies[current])
+        return tuple(ImportPermit(self._scope, current, _PERMISSIONS) for current in dependencies if current in closure)
+
+    def _activation_package(self, generation: UUID, pin: SkillPackagePin, action: str
+                            ) -> tuple[VerifiedSkillPackage, tuple[ImportPermit, ...]]:
+        installed = self.installed
+        if installed.generation != generation:
+            raise SkillExchangeRejected("activation requires the current installed generation")
+        permits = self._activation_permits(installed, pin)
+        package = self._registry.resolve_installed(pin, permits, scope=self._scope, expected_generation=generation)
+        if action not in package.capabilities:
+            raise SkillExchangeRejected("activation action is not supported by the installed skill")
+        return package, permits
+
+    def review_activation(
+        self, generation: UUID, pin: SkillPackagePin, action: str, *, channel: UUID, authorize: Callable[[], None],
+    ) -> dict:
+        with self._lock:
+            now = self._clock()
+            package, permits = self._activation_package(generation, pin, action)
+            draft = _ActivationGrant(uuid4(), channel, generation, pin, action, permits, now, now + _REVIEW_LIFETIME)
+            preview = {"review_id": str(draft.id), "generation": str(generation), "package": _package_summary(package),
+                       "action": action, "guidance": package.guidance()}
+            authorize()
+            if not draft.is_current(self._clock()) or self.installed.generation != generation:
+                raise StaleSkillReview("skill activation review is no longer current")
+            self._pending_activation = draft
+            return preview
+
+    def _verify_activation(self, grant: _ActivationGrant, authorize: Callable[[], None]) -> float:
+        started = self._clock()
+        if not grant.is_current(started):
+            raise SkillExchangeRejected("skill activation grant is no longer current")
+        _, current_permits = self._activation_package(grant.generation, grant.pin, grant.action)
+        if current_permits != grant.permits:
+            raise SkillExchangeRejected("skill activation permits changed")
+        authorize()
+        now = self._clock()
+        if not started <= now < grant.expires_at or self.installed.generation != grant.generation:
+            raise SkillExchangeRejected("skill activation grant is no longer current")
+        return now
+
+    def activate(
+        self, review_id: UUID, generation: UUID, *, channel: UUID, pairing_deadline: float,
+        authorize: Callable[[], None],
+    ) -> dict:
+        with self._lock:
+            pending = self._pending_activation
+            if (pending is None or pending.id != review_id or pending.generation != generation
+                    or pending.channel != channel):
+                raise StaleSkillReview("skill activation review is no longer current")
+            self._pending_activation = None
+            if not pending.is_current(self._clock()):
+                raise StaleSkillReview("skill activation review is no longer current")
+            now = self._verify_activation(pending, authorize)
+            expires_at = min(now + _ACTIVATION_LIFETIME, pairing_deadline)
+            if expires_at <= now:
+                raise SkillPairingExpired
+            active = replace(pending, id=uuid4(), observed_at=now, expires_at=expires_at)
+            self._active_activation = active
+            return active.receipt(now)
+
+    def _verified_active(
+        self, activation_id: UUID, generation: UUID, channel: UUID, authorize: Callable[[], None],
+    ) -> tuple[_ActivationGrant, float]:
+        active = self._active_activation
+        if (active is None or active.id != activation_id or active.generation != generation
+                or active.channel != channel):
+            raise SkillExchangeRejected("skill activation grant is no longer current")
+        try:
+            return active, self._verify_activation(active, authorize)
+        except (SkillExchangeRejected, SkillPairingExpired):
+            self._active_activation = None
+            raise
+
+    def activation_status(
+        self, activation_id: UUID, generation: UUID, *, channel: UUID, authorize: Callable[[], None],
+    ) -> dict:
+        with self._lock:
+            active, now = self._verified_active(activation_id, generation, channel, authorize)
+            self._active_activation = replace(active, observed_at=now)
+            return active.receipt(now)
+
+    def deactivate(
+        self, activation_id: UUID, generation: UUID, *, channel: UUID, authorize: Callable[[], None],
+    ) -> dict:
+        with self._lock:
+            self._verified_active(activation_id, generation, channel, authorize)
+            self._active_activation = None
+            return {"revoked": True}
 
 
 def _install_input(raw: bytes) -> tuple[UUID, str]:
@@ -237,14 +364,33 @@ def _install_input(raw: bytes) -> tuple[UUID, str]:
     return review_id, digest
 
 
-def _rollback_ids(raw: bytes, *keys: str) -> tuple[UUID, ...]:
+def _canonical_id(text: str) -> UUID:
+    identifier = UUID(text)
+    if identifier.version != 4 or str(identifier) != text:
+        raise ValueError("invalid skill request identifier")
+    return identifier
+
+
+def _request_ids(raw: bytes, *keys: str) -> tuple[UUID, ...]:
     payload = _decode(raw)
     if type(payload) is not dict or payload.keys() != set(keys) or any(type(value) is not str for value in payload.values()):
-        raise ValueError("invalid skill rollback request")
-    ids = tuple(UUID(payload[key]) for key in keys)
-    if any(identifier.version != 4 or str(identifier) != payload[key] for key, identifier in zip(keys, ids, strict=True)):
-        raise ValueError("invalid skill rollback identifier")
-    return ids
+        raise ValueError("invalid skill request")
+    return tuple(_canonical_id(payload[key]) for key in keys)
+
+
+def _activation_input(raw: bytes) -> tuple[UUID, SkillPackagePin, str]:
+    payload = _decode(raw)
+    if type(payload) is not dict or payload.keys() != {"generation", "pin", "action"}:
+        raise ValueError("invalid skill activation request")
+    pin, action, generation = payload["pin"], payload["action"], payload["generation"]
+    if (type(generation) is not str or type(action) is not str or action not in _ACTIVATION_ACTIONS
+            or type(pin) is not dict or pin.keys() != {"name", "version", "digest"}
+            or any(type(value) is not str for value in pin.values())
+            or not 1 <= len(pin["name"]) <= 64 or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", pin["name"])
+            or not 1 <= len(pin["version"]) <= 32 or not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", pin["version"])
+            or not re.fullmatch(r"[a-f0-9]{64}", pin["digest"])):
+        raise ValueError("invalid skill activation request")
+    return _canonical_id(generation), SkillPackagePin(**pin), action
 
 
 def _json(payload: dict) -> JSONResponse:
@@ -263,6 +409,8 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
     operator = operator if operator is not None else LocalSkillOperator()
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
     pairing_closed = False
+    channel = uuid4()
+    pairing_deadline = pairing.expires_at if pairing is not None else math.inf
 
     def require_pairing() -> None:
         nonlocal pairing_closed
@@ -357,7 +505,7 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
         if isinstance(data, JSONResponse):
             return data
         try:
-            generation, = _rollback_ids(data, "generation")
+            generation, = _request_ids(data, "generation")
             review = operator.review_rollback(generation, authorize=require_pairing)
         except SkillPairingExpired:
             return _error(403, "policy_blocked")
@@ -373,7 +521,7 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
         if isinstance(data, JSONResponse):
             return data
         try:
-            review_id, generation = _rollback_ids(data, "review_id", "generation")
+            review_id, generation = _request_ids(data, "review_id", "generation")
             installed = operator.rollback(review_id, generation, authorize=require_pairing)
         except SkillPairingExpired:
             return _error(403, "policy_blocked")
@@ -384,6 +532,46 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
         except (ValueError, RecursionError):
             return _error(400, "invalid_request")
         return _receipt(installed)
+
+    async def activation_request(request: Request, act: Callable[[bytes], dict], limit: int = 256) -> JSONResponse:
+        data = await read(request, limit, "application/json")
+        if isinstance(data, JSONResponse):
+            return data
+        try:
+            return _json(act(data))
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        except StaleSkillReview:
+            return _error(409, "review_stale")
+        except SkillExchangeRejected:
+            return _error(409, "activation_unavailable")
+        except (ValueError, RecursionError):
+            return _error(400, "invalid_request")
+
+    @app.post("/v1/local-skills/activation-review")
+    async def activation_review(request: Request) -> JSONResponse:
+        return await activation_request(request, lambda data: operator.review_activation(
+            *_activation_input(data), channel=channel, authorize=require_pairing,
+        ), 512)
+
+    @app.post("/v1/local-skills/activate")
+    async def activate(request: Request) -> JSONResponse:
+        return await activation_request(request, lambda data: operator.activate(
+            *_request_ids(data, "review_id", "generation"),
+            channel=channel, pairing_deadline=pairing_deadline, authorize=require_pairing,
+        ))
+
+    @app.post("/v1/local-skills/activation-status")
+    async def activation_status(request: Request) -> JSONResponse:
+        return await activation_request(request, lambda data: operator.activation_status(
+            *_request_ids(data, "activation_id", "generation"), channel=channel, authorize=require_pairing,
+        ))
+
+    @app.post("/v1/local-skills/deactivate")
+    async def deactivate(request: Request) -> JSONResponse:
+        return await activation_request(request, lambda data: operator.deactivate(
+            *_request_ids(data, "activation_id", "generation"), channel=channel, authorize=require_pairing,
+        ))
 
     return app
 

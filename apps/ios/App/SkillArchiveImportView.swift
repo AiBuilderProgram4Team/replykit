@@ -4,12 +4,16 @@ import UniformTypeIdentifiers
 
 struct SkillArchiveImportView: View {
     let client: SkillOperatorClient
+    let onUseSkill: (SkillOperatorClient, SkillOperatorClient.ActivatedSkill) -> Void
+    @Environment(InstalledSkillSession.self) private var installedSkillSession: InstalledSkillSession?
 
     @State private var phase = Phase.idle
     @State private var catalogPhase = CatalogPhase.idle
+    @State private var activationPhase = ActivationPhase.idle
     @State private var isPickerPresented = false
     @State private var isConfirmationPresented = false
     @State private var isRollbackConfirmationPresented = false
+    @State private var isActivationConfirmationPresented = false
     @State private var operation: Task<Void, Never>?
 
     private enum Phase {
@@ -47,7 +51,26 @@ struct SkillArchiveImportView: View {
         }
     }
 
-    private var isBusy: Bool { phase.isBusy || catalogPhase.isBusy }
+    private enum ActivationPhase {
+        case idle
+        case reviewing
+        case reviewed(SkillOperatorClient.ActivationReview)
+        case activating
+        case enabled(SkillOperatorClient.ActivatedSkill)
+        case checking
+        case deactivating(SkillOperatorClient.ActivatedSkill)
+        case deactivated
+        case failed(String)
+
+        var isBusy: Bool {
+            switch self {
+            case .reviewing, .activating, .checking, .deactivating: true
+            default: false
+            }
+        }
+    }
+
+    private var isBusy: Bool { phase.isBusy || catalogPhase.isBusy || activationPhase.isBusy }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -104,6 +127,7 @@ struct SkillArchiveImportView: View {
 
             Divider().padding(.vertical, 6)
             catalogSection
+            activationSection
         }
         .fileImporter(isPresented: $isPickerPresented, allowedContentTypes: [.zip]) { result in
             switch result {
@@ -126,6 +150,12 @@ struct SkillArchiveImportView: View {
             operation = nil
             if phase.isBusy { phase = .idle }
             catalogPhase = .idle
+            if case .deactivating(let skill) = activationPhase {
+                activationPhase = .enabled(skill)
+            } else if activationPhase.isBusy {
+                activationPhase = .idle
+            }
+            discardActivationReview()
         }
     }
 
@@ -144,7 +174,7 @@ struct SkillArchiveImportView: View {
             case .loading:
                 ProgressView("正在讀取已安裝技能")
             case .loaded(let catalog):
-                catalogList(catalog)
+                catalogList(catalog, allowsActivation: true)
                 if catalog.rollback != nil {
                     Button("查看可回復的版本") { reviewRollback(catalog) }
                         .buttonStyle(.bordered)
@@ -188,19 +218,155 @@ struct SkillArchiveImportView: View {
         }
     }
 
-    private func catalogList(_ catalog: SkillOperatorClient.Catalog) -> some View {
+    private func catalogList(_ catalog: SkillOperatorClient.Catalog, allowsActivation: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if catalog.packages.isEmpty {
                 Text("目前沒有已安裝的技能。").foregroundStyle(.secondary)
             }
             ForEach(catalog.packages, id: \.pin.name) { package in
-                Label("\(package.pin.name) \(package.pin.version)", systemImage: "shippingbox")
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("skillCatalogPackage-\(package.pin.name)")
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("\(package.pin.name) \(package.pin.version)", systemImage: "shippingbox")
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("skillCatalogPackage-\(package.pin.name)")
+                    if allowsActivation {
+                        activationPicker(for: package, catalog: catalog)
+                    }
+                }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("skillCatalogList")
+    }
+
+    @ViewBuilder
+    private func activationPicker(for package: SkillOperatorClient.Package, catalog: SkillOperatorClient.Catalog) -> some View {
+        if package.capabilities.count == 1, let action = package.capabilities.first {
+            Button("審查啟用：\(actionTitle(action))") { reviewActivation(package.pin, action: action, in: catalog) }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+                .accessibilityIdentifier("skillActivationChoose-\(package.pin.name)")
+        } else {
+            Menu("審查啟用") {
+                ForEach(package.capabilities, id: \.self) { action in
+                    Button(actionTitle(action)) { reviewActivation(package.pin, action: action, in: catalog) }
+                        .accessibilityIdentifier("skillActivationAction-\(action.rawValue)")
+                }
+            }
+            .disabled(isBusy)
+            .accessibilityIdentifier("skillActivationChoose-\(package.pin.name)")
+        }
+    }
+
+    private var activationSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            switch activationPhase {
+            case .idle:
+                EmptyView()
+            case .reviewing:
+                ProgressView("正在審查技能啟用")
+            case .reviewed(let review):
+                activationPreview(review)
+                Button("啟用已審查的動作") { isActivationConfirmationPresented = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("skillActivationOpenConfirmation")
+            case .activating:
+                ProgressView("正在啟用技能")
+            case .enabled(let skill):
+                activatedSkill(skill)
+            case .checking:
+                ProgressView("正在確認技能啟用狀態")
+            case .deactivating:
+                ProgressView("正在停用技能")
+            case .deactivated:
+                Label("已停用技能", systemImage: "checkmark.circle")
+                    .accessibilityIdentifier("skillActivationStopped")
+            case .failed(let message):
+                Text(verbatim: message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skillActivationFailure")
+            }
+        }
+        .alert("確定啟用這個技能動作？", isPresented: $isActivationConfirmationPresented) {
+            Button("確認啟用") {
+                guard case .reviewed(let review) = activationPhase else { return }
+                activate(review)
+            }
+            .accessibilityIdentifier("skillActivationConfirm")
+            Button("取消", role: .cancel) {}
+        } message: {
+            if case .reviewed(let review) = activationPhase {
+                Text("短暫啟用 \(review.package.pin.name) \(review.package.pin.version) 的「\(actionTitle(review.action))」。")
+            }
+        }
+    }
+
+    private func activationPreview(_ review: SkillOperatorClient.ActivationReview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("審查技能啟用").font(.headline).accessibilityAddTraits(.isHeader)
+            detail("技能", review.package.pin.name)
+            detail("版本", review.package.pin.version)
+            detail("套件摘要", review.package.pin.digest)
+            detail("來源", review.package.source)
+            detail("來源版本", review.package.sourceRevision)
+            detail("授權條款", review.package.license)
+            detail("啟用動作", actionTitle(review.action))
+            detail("權限需求", listing(review.package.permissions.map(\.rawValue)))
+            detail("脈絡需求", listing(review.package.contextRequirements.map(\.rawValue)))
+            detail("技能指引", review.guidance)
+        }
+        .accessibilityIdentifier("skillActivationPreview")
+    }
+
+    private func activatedSkill(_ skill: SkillOperatorClient.ActivatedSkill) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            if let revocation = installedSkillSession?.revocation, revocation.skill == skill {
+                if revocation.confirmed {
+                    Label("已停用技能", systemImage: "checkmark.circle")
+                        .accessibilityIdentifier("skillActivationStopped")
+                } else if skill.isCurrent(at: context.date) {
+                    Button("重試撤銷技能授權") { deactivate(skill) }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("skillActivationDeactivate")
+                } else {
+                    Text("這次啟用已到期。").foregroundStyle(.secondary)
+                        .accessibilityIdentifier("skillActivationExpired")
+                }
+            } else if skill.isCurrent(at: context.date) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("已啟用 \(skill.pin.name) \(skill.pin.version) · \(actionTitle(skill.action))",
+                          systemImage: "bolt.badge.checkmark")
+                        .accessibilityIdentifier("skillActivationLease")
+                    Button("在助理使用") { checkActivation(skill, useInAssistant: true) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("skillActivationUse")
+                    Button("確認啟用狀態") { checkActivation(skill, useInAssistant: false) }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("skillActivationStatus")
+                    Button("停用技能") { deactivate(skill) }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("skillActivationDeactivate")
+                }
+            } else {
+                Text("這次啟用已到期。").foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skillActivationExpired")
+            }
+        }
+    }
+
+    private func actionTitle(_ action: SkillOperatorClient.Capability) -> String {
+        switch action {
+        case .reply: String(localized: "擬回覆")
+        case .understand: String(localized: "理解對話")
+        case .review: String(localized: "檢查草稿")
+        }
     }
 
     private func rollbackPreview(_ review: SkillOperatorClient.RollbackReview) -> some View {
@@ -268,6 +434,7 @@ struct SkillArchiveImportView: View {
     }
 
     private func review(_ file: URL) {
+        discardActivationReview()
         catalogPhase = .idle
         phase = .reviewing
         operation = Task {
@@ -292,6 +459,8 @@ struct SkillArchiveImportView: View {
     }
 
     private func install(_ reviewed: SkillOperatorClient.Review) {
+        installedSkillSession?.clearSelection(for: client)
+        activationPhase = .idle
         catalogPhase = .idle
         phase = .installing
         operation = Task {
@@ -307,11 +476,15 @@ struct SkillArchiveImportView: View {
     }
 
     private func loadCatalog() {
+        discardActivationReview()
         catalogPhase = .loading
         operation = Task {
             do {
                 let catalog = try await client.installed()
                 try Task.checkCancellation()
+                if case .enabled(let skill) = activationPhase, !skill.isInstalled(in: catalog) {
+                    activationPhase = .idle
+                }
                 catalogPhase = .loaded(catalog)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -321,6 +494,7 @@ struct SkillArchiveImportView: View {
     }
 
     private func reviewRollback(_ catalog: SkillOperatorClient.Catalog) {
+        discardActivationReview()
         phase = .idle
         catalogPhase = .reviewing
         operation = Task {
@@ -336,6 +510,8 @@ struct SkillArchiveImportView: View {
     }
 
     private func rollback(_ review: SkillOperatorClient.RollbackReview) {
+        installedSkillSession?.clearSelection(for: client)
+        activationPhase = .idle
         catalogPhase = .rollingBack
         operation = Task {
             do {
@@ -345,6 +521,77 @@ struct SkillArchiveImportView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 catalogPhase = .failed("無法確認回復結果。請重新讀取技能清單。")
+            }
+        }
+    }
+
+    private func discardActivationReview() {
+        if case .reviewed = activationPhase { activationPhase = .idle }
+    }
+
+    private func reviewActivation(_ pin: SkillOperatorClient.Pin, action: SkillOperatorClient.Capability,
+                                  in catalog: SkillOperatorClient.Catalog) {
+        phase = .idle
+        activationPhase = .reviewing
+        operation = Task {
+            do {
+                let review = try await client.reviewActivation(of: pin, action: action, in: catalog)
+                try Task.checkCancellation()
+                activationPhase = .reviewed(review)
+            } catch {
+                guard !Task.isCancelled else { return }
+                activationPhase = .failed("無法審查技能啟用。請重新讀取已安裝技能。")
+            }
+        }
+    }
+
+    private func activate(_ review: SkillOperatorClient.ActivationReview) {
+        installedSkillSession?.clearSelection(for: client)
+        activationPhase = .activating
+        operation = Task {
+            do {
+                let skill = try await client.activate(review)
+                try Task.checkCancellation()
+                activationPhase = .enabled(skill)
+            } catch {
+                guard !Task.isCancelled else { return }
+                activationPhase = .failed("無法確認技能啟用。請重新讀取已安裝技能。")
+            }
+        }
+    }
+
+    private func checkActivation(_ skill: SkillOperatorClient.ActivatedSkill, useInAssistant: Bool) {
+        guard installedSkillSession?.revocation?.skill != skill else { return }
+        activationPhase = .checking
+        operation = Task {
+            do {
+                try await client.validateActivation(skill)
+                try Task.checkCancellation()
+                activationPhase = .enabled(skill)
+                if useInAssistant { onUseSkill(client, skill) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                activationPhase = .failed("無法確認技能的啟用狀態。請重新審查啟用。")
+            }
+        }
+    }
+
+    private func deactivate(_ skill: SkillOperatorClient.ActivatedSkill) {
+        installedSkillSession?.stop(skill)
+        activationPhase = .deactivating(skill)
+        operation = Task {
+            do {
+                try await client.deactivate(skill)
+                try Task.checkCancellation()
+                installedSkillSession?.confirmRevocation(skill)
+                activationPhase = .deactivated
+            } catch {
+                guard !Task.isCancelled else { return }
+                if installedSkillSession != nil {
+                    activationPhase = .enabled(skill)
+                } else {
+                    activationPhase = .failed("無法確認停用結果。請檢查審查服務狀態。")
+                }
             }
         }
     }

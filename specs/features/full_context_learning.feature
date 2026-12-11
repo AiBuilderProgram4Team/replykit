@@ -479,6 +479,15 @@ Feature: Verified context, learning, decision routing, and skills
     And separate confirmation restores the prior revision in a new generation and preserves other installed pins
     And a stale, expired, consumed or permission-expanding restore cannot publish a generation
 
+  @FR-FULL-023
+  Scenario: A paired user explicitly activates one installed skill action
+    Given an exact installed pin with a compatible declared action and an active pairing
+    When the user reviews its guidance and separately confirms activation
+    Then the operator issues a short-lived lease for that exact pin, action and generation
+    And the user explicitly runs the action on a confirmed excerpt through the device-local model
+    And pairing requests carry identity and approval metadata only
+    And expiry, revocation, changed installation or changed context prevent publishing or copying a stale result
+
   @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports
