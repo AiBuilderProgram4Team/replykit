@@ -35,6 +35,12 @@ U13 remains the MVP release milestone. [U14–U49](units/index.json) cover the c
 
 Owner decisions still include the licensed distribution scope, pricing, public privacy policy, supported OS versions and authorized release channels. Paid runs, private-data access and public deployment require their own approvals.
 
+### Confirmed product direction · 2026-12-11
+
+- Skills start with the built-in catalog. Personal uploads or a marketplace are follow-up options.
+- ReplyKit manages the OpenRouter credential on the server. The managed UI shows monthly request usage. The self-hosted UI omits the managed usage display. The monthly allowance and self-hosted setup flow are still open.
+- A person can opt in to saving replies they copied to that person's history. Copying is recorded as a copy event. Each local memory entry needs individual confirmation.
+
 Phase 9 has three local [Communication Intelligence operations](evidence/U44.md), [scoped and revocable grants](evidence/U46.md), an opt-in [POSIX MCP fixture](evidence/U45.md), authenticated synthetic loopback with [Python and TypeScript clients](evidence/U48.md), and a separate [comparison rehearsal](evidence/U49.md). Run `./dev verify external-agents` to replay the local gates. The [Muse evidence](evidence/U47.md) records the official connector path, Taiwan iOS listing and the unverified account and retention gates. No connector is published. No measured external-agent comparison has run.
 
 ## Resume development
