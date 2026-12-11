@@ -177,6 +177,7 @@ struct LocalMemoryView: View {
                             clearExport()
                             clearSearches()
                             change { store, consent in try store.revoke(consent) }
+                            LocalMemoryPersistence.refreshScreenshotPeople()
                             clearEditor()
                         }
                         .accessibilityIdentifier("revokeLocalMemory")

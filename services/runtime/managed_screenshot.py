@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import ssl
 from collections.abc import Callable
 from dataclasses import replace
@@ -53,6 +54,8 @@ from starter.guards import ContextBinding
 
 
 _SESSION_LIFETIME = timedelta(minutes=15)
+_DEMO_ENROLLMENT_LIFETIME = timedelta(minutes=60)
+_DEMO_RENEWALS = 3
 _OWNER = "managed-screenshot-fixture"
 _LIMITS = AccountLimits(8, 30, 4, 0, 0)
 _BUDGET = Budget(max_request_bytes=4096, max_response_bytes=8192, timeout_seconds=5)
@@ -100,6 +103,24 @@ def _request_input(raw: bytes, *, follow_up: bool, image: bool) -> tuple[UUID, s
     return _request_uuid(request["request_id"]), content, request
 
 
+async def _read_demo_settings(request: Request, *, fields: set[str]) -> dict | JSONResponse:
+    try:
+        async with asyncio.timeout(3):
+            raw = await _read_json_wire(request, 64)
+        if isinstance(raw, Failure):
+            return _error(_HTTP_FAILURES[raw], raw.value)
+        body = _decode(raw)
+        if not isinstance(body, dict) or body.keys() != fields:
+            return _error(400, "invalid_request")
+        return body
+    except (RecursionError, ValueError):
+        return _error(400, "invalid_request")
+    except ClientDisconnect:
+        return _error(400, "disconnected")
+    except TimeoutError:
+        return _error(429, "timeout")
+
+
 def create_managed_screenshot_app(
     bearer_token: str,
     *,
@@ -109,6 +130,7 @@ def create_managed_screenshot_app(
     allow_confirmed_images: bool = False,
     live_dispatches: int = 1,
     demo_unlimited: bool = False,
+    renewal_token: str | None = None,
     transport: Transport = _request,
     report_usage: bool = False,
     clock: Callable[[], datetime] = _utc_now,
@@ -126,7 +148,13 @@ def create_managed_screenshot_app(
         raise ValueError("confirmed input requires one explicitly enabled live scope")
     if type(demo_unlimited) is not bool or (demo_unlimited and (not confirmed_pilot or live_dispatches != 1)):
         raise ValueError("unlimited demo requires a private live scope without a custom dispatch cap")
+    if renewal_token is not None and (
+        not demo_unlimited or not isinstance(renewal_token, str) or renewal_token == bearer_token
+        or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", renewal_token)
+    ):
+        raise ValueError("phone renewal requires a separate random credential and a private demo")
     token = bearer_token.encode("ascii")
+    enrollment_token = renewal_token.encode("ascii") if renewal_token is not None else None
     exchange = load_demo_exchange()
     fixture = exchange["request"]
     context = fixture["context"]
@@ -136,8 +164,12 @@ def create_managed_screenshot_app(
         owner = "managed-screenshot-private-pilot"
         context = context | {"conversation_id": str(uuid4()), "session_id": str(uuid4())}
     fixture_result = json.dumps({field: exchange["result"][field] for field in GENERATION_FIELDS}).encode()
-    expires_at = clock() + _SESSION_LIFETIME
-    session_deadline = monotonic() + _SESSION_LIFETIME.total_seconds()
+    started_at = clock().replace(microsecond=0)
+    started_elapsed = monotonic()
+    expires_at = started_at + _SESSION_LIFETIME
+    session_deadline = started_elapsed + _SESSION_LIFETIME.total_seconds()
+    enrollment_expiry = started_at + _DEMO_ENROLLMENT_LIFETIME
+    enrollment_deadline = started_elapsed + _DEMO_ENROLLMENT_LIFETIME.total_seconds()
     binding = ContextBinding(
         context["conversation_id"], context["session_id"], context["version"],
         context["draft_version"], context["recipient_verified"],
@@ -145,6 +177,9 @@ def create_managed_screenshot_app(
 
     def session_active() -> bool:
         return monotonic() < session_deadline and clock() < expires_at
+
+    def enrollment_active() -> bool:
+        return monotonic() < enrollment_deadline and clock() < enrollment_expiry
 
     async def generate_fixture(
         _prompt: GenerationInput, workspace: bool, _confirmed: ConfirmedModelInput | None,
@@ -181,9 +216,16 @@ def create_managed_screenshot_app(
 
     capacity = asyncio.Lock()
     usage = _AccountUsage(limits)
+    settings_usage = _AccountUsage(_LIMITS)
+    demo_dispatches = 0
+    demo_limit: int | None = None
+    renewal_ids: set[UUID] = set()
+    latest_renewal: UUID | None = None
     dispatched_ids: set[UUID] = set()
     workspace_digests: dict[UUID, bytes] = {}
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+    app.state.initial_session_expiry = expires_at
+    app.state.enrollment_expiry = enrollment_expiry
 
     async def managed(request: Request, *, workspace: bool, follow_up: bool = False, image: bool = False) -> JSONResponse:
         if not _authorized(request, token):
@@ -270,8 +312,13 @@ def create_managed_screenshot_app(
                     }
 
                     async def reserve_dispatch() -> Failure | None:
-                        failure = None
-                        if not (demo_unlimited and confirmed_scope):
+                        nonlocal demo_dispatches
+                        if demo_unlimited and confirmed_scope:
+                            if demo_limit is not None and demo_dispatches >= demo_limit:
+                                return Failure.QUOTA_EXCEEDED
+                            demo_dispatches += 1
+                            failure = None
+                        else:
                             failure = await usage.reserve_dispatch()
                         if failure is None:
                             dispatched_ids.add(identifier)
@@ -347,6 +394,94 @@ def create_managed_screenshot_app(
     async def follow_up(request: Request) -> JSONResponse:
         return await managed(request, workspace=False, follow_up=True)
 
+    @app.api_route("/v1/managed/usage", methods=["GET", "POST"])
+    async def demo_usage(request: Request) -> JSONResponse:
+        nonlocal demo_limit
+        if not _authorized(request, token):
+            return _error(401, "unauthorized")
+        if not session_active():
+            return _error(403, "expired")
+        if not demo_unlimited or request.scope["scheme"] != "https":
+            return _error(403, "policy_blocked")
+        if request.url.query:
+            return _error(400, "invalid_request")
+        if request.method == "POST":
+            if capacity.locked():
+                return _error(429, "busy")
+            if not settings_usage.admit_attempt(monotonic()):
+                return _error(429, "rate_limited")
+            body = await _read_demo_settings(request, fields={"limit"})
+            if isinstance(body, JSONResponse):
+                return body
+            requested = body["limit"]
+            if requested is not None and (type(requested) is not int or not 1 <= requested <= 999):
+                return _error(400, "invalid_request")
+            if not _authorized(request, token):
+                return _error(401, "unauthorized")
+            if not session_active():
+                return _error(403, "expired")
+            if capacity.locked():
+                return _error(429, "busy")
+            demo_limit = requested
+        return JSONResponse({"used": demo_dispatches, "limit": demo_limit}, headers={"Cache-Control": "no-store"})
+
+    def renewed_session() -> JSONResponse:
+        return JSONResponse(
+            {"token": token.decode("ascii"), "expires_at": expires_at.isoformat().replace("+00:00", "Z")},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/managed/renew")
+    async def renew_demo(request: Request) -> JSONResponse:
+        nonlocal token, expires_at, session_deadline, authority, latest_renewal
+        if enrollment_token is None or request.scope["scheme"] != "https":
+            return _error(403, "policy_blocked")
+        if not _authorized(request, enrollment_token):
+            return _error(401, "unauthorized")
+        if not enrollment_active():
+            return _error(403, "expired")
+        if request.url.query:
+            return _error(400, "invalid_request")
+        if not settings_usage.admit_attempt(monotonic()):
+            return _error(429, "rate_limited")
+        body = await _read_demo_settings(request, fields={"request_id"})
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            identifier = _request_uuid(body["request_id"])
+            if str(identifier) != body["request_id"]:
+                raise ValueError
+        except ValueError:
+            return _error(400, "invalid_request")
+        if not enrollment_active():
+            return _error(403, "expired")
+        if identifier == latest_renewal and session_active():
+            return renewed_session()
+        if identifier in renewal_ids:
+            return _error(409, "replayed_request")
+        if capacity.locked():
+            return _error(429, "busy")
+        if len(renewal_ids) >= _DEMO_RENEWALS:
+            return _error(429, "renewal_limit_reached")
+        now = clock()
+        elapsed = monotonic()
+        remaining = min(
+            _SESSION_LIFETIME.total_seconds(), enrollment_deadline - elapsed,
+            (enrollment_expiry - now).total_seconds(),
+        )
+        renewed_expiry = (now + timedelta(seconds=remaining)).replace(microsecond=0)
+        if renewed_expiry <= now:
+            return _error(403, "expired")
+        renewed_token = secrets.token_urlsafe(32)
+        token = renewed_token.encode("ascii")
+        expires_at = renewed_expiry
+        session_deadline = elapsed + (renewed_expiry - now).total_seconds()
+        authority = replace(authority, expires_at=renewed_expiry)
+        workspace_digests.clear()
+        renewal_ids.add(identifier)
+        latest_renewal = identifier
+        return renewed_session()
+
     return app
 
 
@@ -367,12 +502,16 @@ def _certificate_pin(cert: Path) -> str:
 def _write_session(
     path: Path, *, origin: str, token: str, mode: str, certificate: str | None, expires_at: datetime,
     authority: str | None = None, input_scope: str = "practice",
+    renewal_token: str | None = None, renewal_expiry: datetime | None = None,
 ) -> None:
     payload = {
         "origin": origin, "token": token, "mode": mode, "certificate": certificate, "certificateAuthority": authority,
         "revision": str(uuid4()), "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
         "inputScope": input_scope,
     }
+    if renewal_token is not None and renewal_expiry is not None:
+        payload["renewalToken"] = renewal_token
+        payload["renewalExpiresAt"] = renewal_expiry.isoformat().replace("+00:00", "Z")
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         os.fchmod(stream.fileno(), 0o600)
@@ -391,6 +530,8 @@ def main() -> None:
     dispatch.add_argument("--live-dispatches", type=int, default=1)
     dispatch.add_argument("--demo-unlimited", action="store_true",
                           help="omit the dispatch cap for confirmed input during this private demo session")
+    parser.add_argument("--demo-phone-renewal", action="store_true",
+                        help="allow up to three phone renewals in a 60-minute private demo enrollment")
     parser.add_argument("--lan-host", type=ipaddress.IPv4Address, help="bind to the specified RFC1918 IPv4 address")
     parser.add_argument("--tls-cert", type=Path, help="PEM certificate or chain with the server leaf first")
     parser.add_argument("--tls-key", type=Path, help="path to the corresponding PEM private key")
@@ -412,6 +553,8 @@ def main() -> None:
         parser.error("choose one confirmed input scope")
     if args.demo_unlimited and not (args.allow_confirmed_excerpts or args.allow_confirmed_images):
         parser.error("--demo-unlimited requires a confirmed live input scope")
+    if args.demo_phone_renewal and (not args.demo_unlimited or args.session_file is None):
+        parser.error("--demo-phone-renewal requires --demo-unlimited and --session-file")
     input_scope = "practice"
     if args.allow_confirmed_excerpts or args.allow_confirmed_images:
         if not (args.live and args.confirm_retention and tls):
@@ -428,10 +571,11 @@ def main() -> None:
             context.load_cert_chain(args.tls_cert, args.tls_key, password=lambda: "")
         certificate = _certificate_pin(args.tls_cert) if tls else None
         authority = _certificate_pin(args.tls_ca) if args.tls_ca is not None else None
-        expires_at = _utc_now().replace(microsecond=0) + _SESSION_LIFETIME
+        renewal_token = secrets.token_urlsafe(32) if args.demo_phone_renewal else None
         app = create_managed_screenshot_app(
             token, openrouter_key=_local_key() if args.live else None, live_dispatches=args.live_dispatches,
             demo_unlimited=args.demo_unlimited,
+            renewal_token=renewal_token,
             confirm_retention=args.confirm_retention, report_usage=args.live,
             allow_confirmed_excerpts=args.allow_confirmed_excerpts,
             allow_confirmed_images=args.allow_confirmed_images,
@@ -440,8 +584,9 @@ def main() -> None:
             scheme = "https" if tls else "http"
             _write_session(
                 args.session_file, origin=f"{scheme}://{host}:{port}", token=token, certificate=certificate,
-                mode="live" if args.live else "fixture", expires_at=expires_at, authority=authority,
+                mode="live" if args.live else "fixture", expires_at=app.state.initial_session_expiry, authority=authority,
                 input_scope=input_scope,
+                renewal_token=renewal_token, renewal_expiry=app.state.enrollment_expiry,
             )
     except (OSError, ValueError):
         raise SystemExit("check the token, port, TLS files, live provider and unused session path") from None

@@ -4,17 +4,57 @@ import UIKit
 import UniformTypeIdentifiers
 
 final class ActionViewController: UIViewController {
+    private static let maximumImages = 3
+
     private enum ImageImportError: Error {
         case tooLarge
     }
+
     private enum RecognizedContent: Sendable {
         case transcript(ScreenshotTranscript)
         #if DEBUG
-        case jpeg(Data)
+        case jpeg(Data, ManagedScreenshotSession.Authorization, count: Int)
         #endif
     }
 
+    private enum ImageBatch: Sendable {
+        case text([[ScreenshotTranscript.Line]])
+        #if DEBUG
+        case images(ManagedScreenshotSession.Authorization, [CGImage])
+        #endif
+
+        nonisolated func appending(_ url: URL) throws -> Self {
+            switch self {
+            case .text(let sections):
+                let transcript = try ActionViewController.recognizedTranscript(from: url)
+                guard !transcript.sections.isEmpty else { throw ContextParserError.recognitionFailed }
+                return .text(sections + transcript.sections)
+            #if DEBUG
+            case .images(let authorization, let images):
+                return .images(authorization, images + [try ActionViewController.thumbnail(from: url)])
+            #endif
+            }
+        }
+
+        nonisolated func preview() throws -> RecognizedContent {
+            switch self {
+            case .text(let sections):
+                .transcript(ScreenshotTranscript(sections: sections))
+            #if DEBUG
+            case .images(let authorization, let images):
+                .jpeg(try ActionViewController.managedJPEG(images), authorization, count: images.count)
+            #endif
+            }
+        }
+    }
+
+    private enum ImportStep: Sendable {
+        case next(ImageBatch)
+        case ready(RecognizedContent)
+    }
+
     private let panel = ScreenshotPanelModel()
+    private var imageSources: [(provider: NSItemProvider, type: String)] = []
     private var imageLoad: Progress?
     private var completed = false
 
@@ -24,7 +64,8 @@ final class ActionViewController: UIViewController {
         let content = ScreenshotPanel(
             model: panel,
             copy: { [weak self] text, expiry in self?.copyAndClose(text, expiresAt: expiry) ?? false },
-            cancel: { [weak self] in self?.cancel() }
+            cancel: { [weak self] in self?.cancel() },
+            reloadAfterRenewal: { [weak self] in self?.reloadAfterRenewal() }
         )
         let hosting = UIHostingController(rootView: content)
         addChild(hosting)
@@ -46,41 +87,67 @@ final class ActionViewController: UIViewController {
         releaseSession()
     }
 
+    private func reloadAfterRenewal() {
+        #if DEBUG
+        if panel.restartForManagedSession() { loadImage() }
+        #endif
+    }
+
     private func loadImage() {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
-        guard providers.count == 1, let provider = providers.first,
-              let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true })
-        else {
-            panel.showLoadError("請一次分享一張聊天截圖。")
+        guard (1...Self.maximumImages).contains(providers.count) else {
+            panel.showLoadError("請一次分享一至三張聊天截圖。")
             return
         }
+        let sources = providers.compactMap { provider -> (NSItemProvider, String)? in
+            provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true })
+                .map { (provider, $0) }
+        }
+        guard sources.count == providers.count else {
+            panel.showLoadError("請只選擇聊天截圖，再重新分享。")
+            return
+        }
+        imageSources = sources
 
         #if DEBUG
-        let imageAuthorization = panel.managedReviewAuthorization
+        if let authorization = panel.managedReviewAuthorization, authorization.inputScope == .confirmedImage {
+            loadImage(at: 0, into: .images(authorization, []))
+            return
+        }
         #endif
-        imageLoad = provider.loadFileRepresentation(forTypeIdentifier: type) { [weak self] url, _ in
-            let result = Result<RecognizedContent, Error> {
+        loadImage(at: 0, into: .text([]))
+    }
+
+    private func loadImage(at index: Int, into batch: ImageBatch) {
+        let source = imageSources[index]
+        let last = index == imageSources.count - 1
+        imageLoad = source.provider.loadFileRepresentation(forTypeIdentifier: source.type) { [weak self] url, _ in
+            let result = Result<ImportStep, Error> {
                 guard let url else { throw ContextParserError.invalidFrame }
-                #if DEBUG
-                if imageAuthorization?.inputScope == .confirmedImage { return .jpeg(try Self.managedJPEG(from: url)) }
-                #endif
-                return .transcript(try Self.recognizedTranscript(from: url))
+                let accumulated = try batch.appending(url)
+                return last ? .ready(try accumulated.preview()) : .next(accumulated)
             }
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, !completed else { return }
                 imageLoad = nil
                 switch result {
-                case let .success(.transcript(transcript)) where !transcript.sections.isEmpty:
+                case let .success(.next(accumulated)):
+                    loadImage(at: index + 1, into: accumulated)
+                case let .success(.ready(.transcript(transcript))):
+                    imageSources = []
                     panel.showTranscript(transcript)
                 #if DEBUG
-                case let .success(.jpeg(data)):
-                    panel.showManagedImage(data, authorization: imageAuthorization)
+                case let .success(.ready(.jpeg(data, authorization, count))):
+                    imageSources = []
+                    panel.showManagedImage(data, authorization: authorization, imageCount: count)
                 #endif
                 case .failure(ImageImportError.tooLarge):
-                    panel.showLoadError("這張圖片太大。請先裁切對話區，再分享給 ReplyKit。")
-                default:
-                    panel.showLoadError("這張圖未能辨識出對話。請分享較清楚的 PNG、JPEG 或 HEIC 截圖。")
+                    imageSources = []
+                    panel.showLoadError("截圖超過大小限制。請減少張數或裁切對話區後再分享。")
+                case .failure:
+                    imageSources = []
+                    panel.showLoadError("有截圖無法辨識。請重選較清楚的 PNG、JPEG 或 HEIC 截圖。")
                 }
             }
         }
@@ -109,14 +176,22 @@ final class ActionViewController: UIViewController {
     }
 
     #if DEBUG
-    private nonisolated static func managedJPEG(from url: URL) throws -> Data {
+    private nonisolated static let managedImageEdge = 1_500
+
+    private nonisolated static func thumbnail(from url: URL) throws -> CGImage {
         let input = try readImage(from: url)
         guard let source = CGImageSourceCreateWithData(input as CFData, nil), CGImageSourceGetCount(source) == 1,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 1_500
+                  kCGImageSourceThumbnailMaxPixelSize: managedImageEdge
               ] as CFDictionary) else { throw ContextParserError.invalidFrame }
+        return image
+    }
+
+    private nonisolated static func managedJPEG(_ images: [CGImage]) throws -> Data {
+        guard let first = images.first else { throw ContextParserError.invalidFrame }
+        let image = images.count == 1 ? first : try contactSheet(images)
         for quality in [0.82, 0.65, 0.48, 0.3] {
             let output = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
@@ -127,6 +202,40 @@ final class ActionViewController: UIViewController {
             }
         }
         throw ImageImportError.tooLarge
+    }
+
+    private nonisolated static func contactSheet(_ images: [CGImage]) throws -> CGImage {
+        let gap = 8
+        let gutters = gap * (images.count - 1)
+        let horizontalScale = min(1, Double(managedImageEdge - gutters) / Double(images.map(\.width).reduce(0, +)))
+        let verticalScale = min(1, Double(managedImageEdge - gutters) / Double(images.map(\.height).reduce(0, +)))
+        let horizontal = horizontalScale >= verticalScale
+        let scale = horizontal ? horizontalScale : verticalScale
+        let sizes = images.map { image in
+            (width: max(1, Int(Double(image.width) * scale)), height: max(1, Int(Double(image.height) * scale)))
+        }
+        let widths = sizes.map(\.width)
+        let heights = sizes.map(\.height)
+        let width = horizontal ? widths.reduce(0, +) + gutters : (widths.max() ?? 0)
+        let height = horizontal ? (heights.max() ?? 0) : heights.reduce(0, +) + gutters
+        guard width <= managedImageEdge, height <= managedImageEdge,
+              let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw ImageImportError.tooLarge
+        }
+        canvas.setFillColor(red: 0.16, green: 0.17, blue: 0.19, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        canvas.interpolationQuality = .high
+        var position = 0
+        for (image, size) in zip(images, sizes) {
+            let x = horizontal ? position : 0
+            let y = height - size.height - (horizontal ? 0 : position)
+            canvas.draw(image, in: CGRect(x: x, y: y, width: size.width, height: size.height))
+            position += (horizontal ? size.width : size.height) + gap
+        }
+        guard let image = canvas.makeImage() else { throw ContextParserError.invalidFrame }
+        return image
     }
     #endif
 
@@ -154,6 +263,7 @@ final class ActionViewController: UIViewController {
         completed = true
         imageLoad?.cancel()
         imageLoad = nil
+        imageSources = []
         panel.close()
     }
 }
@@ -211,6 +321,7 @@ final class ScreenshotPanelModel: ObservableObject {
     @Published private(set) var activeManagedMode: ManagedScreenshotSession.Mode?
     @Published private(set) var managedConversation: ManagedScreenshotConversation?
     @Published private(set) var managedImage: Data?
+    @Published private(set) var managedImageCount = 0
     @Published private(set) var isManagedImageResult = false
     @Published private var cloudTask: Task<Void, Never>?
     private var cloudTimeout: Task<Void, Never>?
@@ -440,6 +551,7 @@ final class ScreenshotPanelModel: ObservableObject {
         transcriptEdits.removeAll()
         #if DEBUG
         managedImage = nil
+        managedImageCount = 0
         isManagedImageResult = false
         imageReviewAuthorization = nil
         #endif
@@ -458,19 +570,30 @@ final class ScreenshotPanelModel: ObservableObject {
     }
 
     #if DEBUG
-    func showManagedImage(_ image: Data, authorization: ManagedScreenshotSession.Authorization?) {
-        guard case .loading = phase, activeTime() != nil, let authorization, managedReviewAuthorization == authorization
+    func restartForManagedSession() -> Bool {
+        guard activeTime() != nil else { return false }
+        clearDiscussion()
+        clearTranscript()
+        phase = .loading
+        return true
+    }
+
+    func showManagedImage(_ image: Data, authorization: ManagedScreenshotSession.Authorization?, imageCount: Int = 1) {
+        guard case .loading = phase, activeTime() != nil, let authorization, managedReviewAuthorization == authorization,
+              (1...3).contains(imageCount)
         else {
             showLoadError("代管工作階段已變更，請重新分享截圖。")
             return
         }
         managedImage = image
+        managedImageCount = imageCount
         imageReviewAuthorization = authorization
         phase = .review
     }
 
-    func analyzeManagedImage() {
+    func analyzeManagedImage(sameConversationConfirmed: Bool = false) {
         guard case .review = phase, let image = managedImage, let now = activeTime(), canStartModel,
+              managedImageCount == 1 || sameConversationConfirmed,
               let session = ManagedScreenshotSession.provisioned(at: now),
               session.authorization == imageReviewAuthorization else {
             notice = "代管工作階段已變更，請重新分享截圖。"
@@ -505,7 +628,7 @@ final class ScreenshotPanelModel: ObservableObject {
                 phase = .review
                 activeManagedMode = nil
                 if case .httpStatus(429)? = error as? ManagedScreenshotSession.Failure {
-                    notice = "代管 AI 目前無法接收更多請求。請稍候再試。若本次試用用完，需重新開啟工作階段。"
+                    notice = "代管 AI 目前無法接收更多請求。請查看「代管用量」或稍候再試。"
                 } else if case let .httpStatus(status)? = error as? ManagedScreenshotSession.Failure {
                     notice = "AI 沒有完成這次圖片分析（HTTP \(status)）。"
                 } else {

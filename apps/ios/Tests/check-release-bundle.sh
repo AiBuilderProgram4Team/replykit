@@ -39,8 +39,11 @@ fi
 xcodebuild -quiet -project "$ios/CommunicationSpike.xcodeproj" -scheme CommunicationSpike \
     -configuration Release -destination "$destination" -derivedDataPath "$build" \
     CODE_SIGNING_ALLOWED=NO "COMMUNICATION_PRIVACY_POLICY_URL=$policy" build
+xcodebuild -project "$ios/CommunicationSpike.xcodeproj" -configuration Release -sdk "${product#Release-}" \
+    -alltargets -showBuildSettings -json > "$build/target-settings.json"
 
-python3 - "$build/Build/Products/$product/CommunicationSpike.app" "$platform" "$policy" <<'PY'
+python3 - "$build/Build/Products/$product/CommunicationSpike.app" "$platform" "$policy" "$build/target-settings.json" <<'PY'
+import json
 import plistlib
 import subprocess
 import sys
@@ -53,7 +56,7 @@ def require(condition, reason):
 
 
 app = Path(sys.argv[1])
-platform, policy = sys.argv[2:]
+platform, policy, settings_path = sys.argv[2:]
 keyboard = app / "PlugIns/SpikeKeyboard.appex"
 screenshot = app / "PlugIns/ReplyKitScreenshot.appex"
 app_info = plistlib.loads((app / "Info.plist").read_bytes())
@@ -86,9 +89,22 @@ require(keyboard_info["NSExtension"]["NSExtensionAttributes"]["RequestsOpenAcces
 screenshot_extension = screenshot_info["NSExtension"]
 require(screenshot_extension["NSExtensionPointIdentifier"] == "com.apple.ui-services", "Missing screenshot action")
 require(screenshot_extension["NSExtensionAttributes"]["NSExtensionActivationRule"] == {
-    "NSExtensionActivationSupportsImageWithMaxCount": 1,
-}, "Screenshot action should accept one selected image")
+    "NSExtensionActivationSupportsImageWithMaxCount": 3,
+}, "Screenshot action should accept at most three selected images")
 require(screenshot_info["MinimumOSVersion"] == app_info["MinimumOSVersion"], "Screenshot action changed iOS support")
+keyboard_group = "group.local.communication.spike"
+people_group = "group.local.communication.spike.people"
+target_settings = {item["target"]: item["buildSettings"] for item in json.loads(Path(settings_path).read_text())}
+for target, groups in (
+    ("CommunicationSpike", {keyboard_group, people_group}),
+    ("SpikeKeyboard", {keyboard_group}),
+    ("ReplyKitScreenshot", {people_group}),
+):
+    settings = target_settings[target]
+    entitlements = plistlib.loads((Path(settings["SRCROOT"]) / settings["CODE_SIGN_ENTITLEMENTS"]).read_bytes())
+    group_key = "com.apple.security.application-groups"
+    require(set(entitlements) == {group_key} and set(entitlements[group_key]) == groups
+            and len(entitlements[group_key]) == len(groups), f"{target} App Group entitlements differ from policy")
 for bundle, info in ((app, app_info), (keyboard, keyboard_info), (screenshot, screenshot_info)):
     binary = (bundle / info["CFBundleExecutable"]).read_bytes()
     for marker in (b"/demo/reply", b"COMM_MODEL_DEMO_TOKEN", b"Generate practice replies"):
@@ -99,8 +115,10 @@ for bundle, info in ((app, app_info), (keyboard, keyboard_info), (screenshot, sc
         require(b"https://openrouter.ai" not in binary and b"kSecClassGenericPassword" not in binary,
                 f"{bundle.name} includes cloud model or credential access")
     if bundle == screenshot:
-        require(b"URLSession" not in binary and b"containerURLForSecurityApplicationGroupIdentifier" not in binary,
-                "Screenshot action includes network or App Group storage access")
+        require(b"URLSession" not in binary, "Screenshot action includes network access")
+        strings = subprocess.check_output(("strings", "-a", bundle / info["CFBundleExecutable"])).splitlines()
+        require({line for line in strings if line.startswith(keyboard_group.encode())} == {people_group.encode()},
+                "Screenshot action must address only the dedicated People App Group")
         loads = subprocess.check_output(("otool", "-l", bundle / info["CFBundleExecutable"]), text=True)
         require(any("LC_LOAD_WEAK_DYLIB" in section and "/FoundationModels.framework/" in section
                     for section in loads.split("Load command ")),

@@ -4,20 +4,44 @@ struct ScreenshotPanel: View {
     @ObservedObject var model: ScreenshotPanelModel
     let copy: (String, Date) -> Bool
     let cancel: () -> Void
+    let reloadAfterRenewal: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var isEditing: Bool
+    @StateObject private var sharePeople = ScreenshotPeopleMemory()
+    @State private var memoryTask: Task<Void, Never>?
     #if DEBUG
     @State private var showsCloudSettings = false
+    @State private var showsManagedUsage = false
+    @State private var sameConversationConfirmed = false
+    @State private var managedMemorySelection: ScreenshotPeopleMemory.Selection?
     #endif
 
     var body: some View {
+        workspace
+            .onChange(of: model.excerpt) { clearMemorySelection() }
+            .onDisappear { clearMemorySelection() }
+    }
+
+    @ViewBuilder
+    private var workspace: some View {
         #if DEBUG
         panel
+            .onChange(of: model.managedConversation?.id) { saveManagedMemory() }
             .sheet(isPresented: $showsCloudSettings) {
                 ScreenshotCloudSettings(model: model)
                     .presentationDetents([.large])
                     .presentationCompactAdaptation(.none)
+            }
+            .sheet(isPresented: $showsManagedUsage) {
+                ScreenshotManagedUsage {
+                    showsManagedUsage = false
+                    sameConversationConfirmed = false
+                    clearMemorySelection()
+                    reloadAfterRenewal()
+                }
+                .presentationDetents([.large])
+                .presentationCompactAdaptation(.none)
             }
             .sheet(item: Binding(
                 get: { model.cloudApproval },
@@ -45,7 +69,7 @@ struct ScreenshotPanel: View {
                     VStack(alignment: .leading, spacing: 18) {
                         #if DEBUG
                         if model.prefersManagedPath && model.managedReviewAuthorization == nil && !usesManagedWorkspace {
-                            Label("代管 AI 目前未連線。可以先用本機工具。若試用已結束，需重新開啟代管工作階段。", systemImage: "cloud.slash")
+                            Label("代管 AI 目前未連線。可從「代管用量」重新開啟場次，或先用本機工具。", systemImage: "cloud.slash")
                                 .font(.footnote).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("screenshotManagedUnavailable")
                         }
@@ -54,6 +78,11 @@ struct ScreenshotPanel: View {
                         if let notice = model.notice {
                             Text(notice).font(.footnote).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("screenshotNotice")
+                        }
+                        if let memoryNotice = sharePeople.notice {
+                            Text(memoryNotice).font(.footnote).foregroundStyle(.secondary)
+                                .privacySensitive()
+                                .accessibilityIdentifier("screenshotPeopleMemoryStatus")
                         }
                     }
                     .padding(.horizontal, 20)
@@ -88,6 +117,18 @@ struct ScreenshotPanel: View {
             }
             Spacer(minLength: 4)
             #if DEBUG
+            if model.prefersManagedPath {
+                Button {
+                    isEditing = false
+                    showsManagedUsage = true
+                } label: {
+                    Image(systemName: "gauge.with.dots.needle.67percent")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("代管用量")
+                .accessibilityIdentifier("screenshotManagedUsage")
+                .disabled(model.isCloudBusy || model.isAsking)
+            }
             if case .ready = model.phase, !usesManagedWorkspace, !model.prefersManagedPath, model.hasCloudCredential {
                 Button(action: openCloudSettings) {
                     Image(systemName: "gearshape")
@@ -174,6 +215,7 @@ struct ScreenshotPanel: View {
                 .accessibilityIdentifier("screenshotTranscriptRightIsMe")
             }
             editor("截圖文字", text: $model.excerpt, id: "screenshotExcerpt", height: 148)
+            ScreenshotPeoplePicker(memory: sharePeople)
             if model.excerpt.utf8.count > ManualSnapshot.maxTextBytes {
                 Text("文字太長，請只留下這次要討論的訊息。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -193,15 +235,43 @@ struct ScreenshotPanel: View {
                     Text("這個代管測試工作階段只接受測試聊天的截圖。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                confirmExcerptButton("確認並使用這段對話") { model.confirmManagedWorkspace(authorized: authorization) }
+                confirmExcerptButton("確認並使用這段對話") {
+                    managedMemorySelection = sharePeople.captureSelection()
+                    model.confirmManagedWorkspace(authorized: authorization)
+                }
                     .disabled(!canSend)
             } else {
-                confirmExcerptButton("使用這段對話", action: model.confirm)
+                confirmExcerptButton("使用這段對話", action: confirmLocalMemory)
             }
             #else
-            confirmExcerptButton("使用這段對話", action: model.confirm)
+            confirmExcerptButton("使用這段對話", action: confirmLocalMemory)
             #endif
         }
+    }
+
+    private func confirmLocalMemory() {
+        let selection = sharePeople.captureSelection()
+        model.confirm()
+        let now = Date()
+        guard case .ready = model.phase, let excerpt = model.discussion.confirmedText(at: now),
+              let id = model.discussion.confirmedRevision(at: now) else { return }
+        saveMemory(selection, excerpt: excerpt, id: id)
+    }
+
+    private func saveMemory(_ selection: ScreenshotPeopleMemory.Selection?, excerpt: String,
+                            id: UUID, summary: String? = nil) {
+        guard let selection else { return }
+        memoryTask?.cancel()
+        memoryTask = Task { await sharePeople.organize(for: selection, excerpt: excerpt, sourceID: id, managedSummary: summary) }
+    }
+
+    private func clearMemorySelection() {
+        memoryTask?.cancel()
+        memoryTask = nil
+        sharePeople.clear()
+        #if DEBUG
+        managedMemorySelection = nil
+        #endif
     }
 
     private func confirmExcerptButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -228,7 +298,10 @@ struct ScreenshotPanel: View {
                 }
                 Spacer(minLength: 0)
                 if !usesImageInput {
-                    Button("編輯", action: model.editExcerpt)
+                    Button("編輯") {
+                        clearMemorySelection()
+                        model.editExcerpt()
+                    }
                         .frame(minHeight: 44)
                         .accessibilityLabel("編輯截圖文字")
                         .accessibilityIdentifier("screenshotEditExcerpt")
@@ -267,6 +340,13 @@ struct ScreenshotPanel: View {
     }
 
     #if DEBUG
+    private func saveManagedMemory() {
+        guard let selection = managedMemorySelection, let conversation = model.managedConversation else { return }
+        managedMemorySelection = nil
+        let summary = model.activeManagedMode == .live ? conversation.workspace.understanding.summary : nil
+        saveMemory(selection, excerpt: conversation.excerpt, id: conversation.id, summary: summary)
+    }
+
     private func managedImageReview(_ data: Data) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("確認要分析的截圖")
@@ -277,12 +357,22 @@ struct ScreenshotPanel: View {
                     .frame(maxWidth: .infinity, maxHeight: 380)
                     .accessibilityLabel("將分享的聊天截圖")
                     .accessibilityIdentifier("screenshotImagePreview")
-                Text("確認後，ReplyKit 會將上方這張截圖透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini。")
+                ScreenshotPeoplePicker(memory: sharePeople)
+                Text(model.managedImageCount > 1
+                     ? "確認後，ReplyKit 會將上方合併預覽中的 \(model.managedImageCount) 張截圖透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini。"
+                     : "確認後，ReplyKit 會將上方這張截圖透過 OpenRouter 送給 Azure 的 GPT‑5.4 mini。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("確認並分析截圖", action: { model.analyzeManagedImage() })
+                if model.managedImageCount > 1 {
+                    Toggle("確認這些截圖來自同一段對話", isOn: $sameConversationConfirmed)
+                        .accessibilityIdentifier("screenshotConfirmSameConversation")
+                }
+                Button("確認並分析截圖") {
+                    managedMemorySelection = sharePeople.captureSelection()
+                    model.analyzeManagedImage(sameConversationConfirmed: sameConversationConfirmed)
+                }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(model.isCloudBusy)
+                    .disabled(model.isCloudBusy || (model.managedImageCount > 1 && !sameConversationConfirmed))
                     .accessibilityIdentifier("screenshotAnalyzeImage")
             } else {
                 Text("無法預覽這張截圖。請重新分享。")
@@ -722,6 +812,119 @@ struct ScreenshotPanel: View {
 }
 
 #if DEBUG
+private struct ScreenshotManagedUsage: View {
+    let renewed: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var usage: ManagedScreenshotSession.Usage?
+    @State private var unlimited = true
+    @State private var limit = ""
+    @State private var work: Task<Void, Never>?
+    @State private var status: String?
+
+    private var validLimit: Int? {
+        guard let value = Int(limit), (1...999).contains(value) else { return nil }
+        return value
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("本場用量") {
+                    if let usage {
+                        LabeledContent("已用", value: "\(usage.used) 次")
+                            .accessibilityIdentifier("screenshotManagedUsedCount")
+                        LabeledContent("目前上限", value: usage.limit.map { "\($0) 次" } ?? "不限")
+                        Text("已送往模型的分析與追問都會計入。重新開啟工作階段會保留用量。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if work != nil { ProgressView("正在更新…") }
+                    if let status { Text(status).accessibilityIdentifier("screenshotManagedUsageStatus") }
+                }
+                if usage != nil {
+                    Section("使用上限") {
+                        Toggle("不限次數", isOn: $unlimited)
+                            .accessibilityIdentifier("screenshotManagedUnlimited")
+                        if !unlimited {
+                            TextField("最多使用次數", text: $limit)
+                                .keyboardType(.numberPad)
+                                .accessibilityIdentifier("screenshotManagedLimit")
+                        }
+                        Button("儲存上限") {
+                            refresh(change: .limit(unlimited ? nil : validLimit))
+                        }
+                        .disabled(work != nil || (!unlimited && validLimit == nil))
+                        .accessibilityIdentifier("screenshotSaveManagedLimit")
+                    }
+                }
+                Section {
+                    if (try? ManagedScreenshotSession.renewalRequest(at: Date())) != nil {
+                        Button("重新開啟代管場次", action: renew)
+                            .disabled(work != nil)
+                            .accessibilityIdentifier("screenshotRenewManagedSession")
+                        Text("重新取得最多 15 分鐘的工作階段。場次更新後請再次確認要分析的內容。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button("重新整理用量") { refresh() }
+                        .disabled(work != nil)
+                }
+            }
+            .navigationTitle("代管用量")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .disabled(work != nil)
+                }
+            }
+        }
+        .interactiveDismissDisabled(work != nil)
+        .onAppear { refresh() }
+        .onDisappear { work?.cancel() }
+    }
+
+    private func refresh(change: ManagedScreenshotSession.UsageChange? = nil) {
+        guard work == nil else { return }
+        guard let session = ManagedScreenshotSession.provisioned(at: Date()) else {
+            usage = nil
+            status = "目前沒有有效的代管場次。"
+            return
+        }
+        status = nil
+        work = Task {
+            defer { work = nil }
+            do {
+                let result = try await session.usage(change: change) {
+                    ManagedScreenshotSession.provisioned(at: Date())?.authorization == session.authorization
+                }
+                guard !Task.isCancelled else { return }
+                usage = result
+                unlimited = result.limit == nil
+                limit = result.limit.map(String.init) ?? ""
+                if change != nil { status = "已儲存上限。" }
+            } catch {
+                guard !Task.isCancelled else { return }
+                status = "無法更新代管用量，請確認場次仍有效後再試。"
+            }
+        }
+    }
+
+    private func renew() {
+        guard work == nil else { return }
+        status = nil
+        work = Task {
+            defer { work = nil }
+            do {
+                try await ManagedScreenshotSession.renew()
+                guard !Task.isCancelled else { return }
+                renewed()
+            } catch {
+                guard !Task.isCancelled else { return }
+                status = "目前無法重新開啟場次，請稍候再試或取得新的 Demo 授權。"
+            }
+        }
+    }
+}
+
 private struct ScreenshotCloudSettings: View {
     @ObservedObject var model: ScreenshotPanelModel
     @Environment(\.dismiss) private var dismiss

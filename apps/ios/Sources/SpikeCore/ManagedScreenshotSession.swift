@@ -4,12 +4,12 @@ import Network
 import Security
 
 struct ManagedScreenshotSession: Sendable {
-    enum Mode: String, Decodable, Sendable {
+    enum Mode: String, Codable, Sendable {
         case fixture
         case live
     }
 
-    enum InputScope: String, Decodable, Sendable {
+    enum InputScope: String, Codable, Sendable {
         case practice
         case confirmedExcerpt
         case confirmedImage
@@ -59,6 +59,15 @@ struct ManagedScreenshotSession: Sendable {
         let answer: String
     }
 
+    struct Usage: Decodable, Equatable, Sendable {
+        let used: Int
+        let limit: Int?
+    }
+
+    enum UsageChange: Sendable {
+        case limit(Int?)
+    }
+
     static let maxQuestionBytes = 480
     static let maxJPEGBytes = 204_800
     private static let providerWireBytes = 4_096
@@ -70,15 +79,17 @@ struct ManagedScreenshotSession: Sendable {
         let history: [Turn]
     }
 
-    private struct Configuration: Decodable {
+    private struct Configuration: Codable {
         let origin: String
-        let token: String
-        let revision: UUID
-        let expiresAt: Date
+        var token: String
+        var revision: UUID
+        var expiresAt: Date
         let certificate: Data?
         let certificateAuthority: Data?
         let mode: Mode?
         let inputScope: InputScope?
+        let renewalToken: String?
+        let renewalExpiresAt: Date?
     }
 
     private let endpoint: URL
@@ -126,12 +137,7 @@ struct ManagedScreenshotSession: Sendable {
         let simulator = false
         #endif
         let file = directory.appending(path: "replykit-managed-test.json")
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-        defer { try? handle.close() }
-        guard let bytes = try? handle.read(upToCount: 16_385), bytes.count <= 16_384,
-              let fixture = try? decoder.decode(Configuration.self, from: bytes) else { return nil }
+        guard let (_, fixture) = try? readConfiguration(file) else { return nil }
         let expired = fixture.expiresAt <= now
         let session = Self(origin: fixture.origin, token: fixture.token, revision: fixture.revision,
                            expiresAt: fixture.expiresAt, certificate: fixture.certificate,
@@ -143,10 +149,90 @@ struct ManagedScreenshotSession: Sendable {
             try? Data().write(to: preferenceDirectory.appending(path: "replykit-prefers-managed"), options: .atomic)
         }
         if expired {
-            try? FileManager.default.removeItem(at: file)
+            if renewalTransport(fixture, at: now) == nil {
+                try? FileManager.default.removeItem(at: file)
+            }
             return nil
         }
         return session
+    }
+
+    private static func readConfiguration(_ file: URL) throws -> (Data, Configuration) {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        guard let bytes = try handle.read(upToCount: 16_385), bytes.count <= 16_384 else {
+            throw Failure.invalidResult
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (bytes, try decoder.decode(Configuration.self, from: bytes))
+    }
+
+    private static func renewalTransport(_ fixture: Configuration, at now: Date) -> Self? {
+        guard fixture.mode == .live, let scope = fixture.inputScope, scope != .practice,
+              fixture.certificate != nil,
+              let token = fixture.renewalToken, token != fixture.token,
+              let expires = fixture.renewalExpiresAt, fixture.expiresAt <= expires,
+              expires > now, expires <= now.addingTimeInterval(3_600) else { return nil }
+        return Self(origin: fixture.origin, token: token, revision: fixture.revision,
+                    expiresAt: min(expires, now.addingTimeInterval(60)), certificate: fixture.certificate,
+                    certificateAuthority: fixture.certificateAuthority, mode: .live, inputScope: scope,
+                    allowLoopback: false, now: now)
+    }
+
+    static func renewalRequest(at now: Date, in directory: URL = .cachesDirectory) throws -> URLRequest {
+        let file = directory.appending(path: "replykit-managed-test.json")
+        let (_, config) = try readConfiguration(file)
+        guard let transport = renewalTransport(config, at: now) else { throw Failure.invalidScope }
+        return try transport.renewalRequest()
+    }
+
+    static func renew(in directory: URL = .cachesDirectory) async throws {
+        let file = directory.appending(path: "replykit-managed-test.json")
+        let (before, config) = try readConfiguration(file)
+        guard let transport = renewalTransport(config, at: Date()) else { throw Failure.invalidScope }
+        let data: Data
+        do {
+            data = try await transport.send(transport.renewalRequest()) {
+                (try? readConfiguration(file).0) == before
+            }
+        } catch Failure.httpStatus(409) {
+            if (try? readConfiguration(file).0) == before {
+                var retry = config
+                retry.revision = UUID()
+                try writeConfiguration(retry, to: file)
+            }
+            throw Failure.httpStatus(409)
+        }
+        guard let response = try JSONSerialization.jsonObject(with: data) as? [String: String],
+              Set(response.keys) == ["token", "expires_at"], let token = response["token"],
+              token != config.token, token != config.renewalToken,
+              let expiry = response["expires_at"].flatMap({ try? Date.ISO8601FormatStyle().parse($0) }),
+              let enrollmentExpiry = config.renewalExpiresAt, expiry <= enrollmentExpiry,
+              Self(origin: config.origin, token: token, expiresAt: expiry,
+                   certificate: config.certificate, certificateAuthority: config.certificateAuthority,
+                   mode: .live, inputScope: transport.authorization.inputScope, allowLoopback: false, now: Date()) != nil,
+              (try? readConfiguration(file).0) == before else { throw Failure.invalidResult }
+        var updated = config
+        updated.token = token
+        updated.revision = UUID()
+        updated.expiresAt = expiry
+        try writeConfiguration(updated, to: file)
+    }
+
+    private static func writeConfiguration(_ config: Configuration, to file: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        #if os(iOS)
+        try encoder.encode(config).write(to: file, options: [.atomic, .completeFileProtection])
+        #else
+        try encoder.encode(config).write(to: file, options: .atomic)
+        #endif
+    }
+
+    private func renewalRequest() throws -> URLRequest {
+        let body = try JSONEncoder().encode(["request_id": revision.uuidString.lowercased()])
+        return request(to: endpoint.deletingLastPathComponent().appending(path: "renew"), body: body)
     }
 
     private static func supportsPracticeExcerpt(_ excerpt: String) -> Bool {
@@ -246,14 +332,14 @@ struct ManagedScreenshotSession: Sendable {
         return request
     }
 
-    func workspace(id: UUID, excerpt: String, allowDispatch: @Sendable () async -> Bool)
+    func workspace(id: UUID, excerpt: String, allowDispatch: @escaping @Sendable () async -> Bool)
         async throws -> (Workspace, [OfflineReply]) {
         let request = try request(id: id, excerpt: excerpt, at: Date())
         let data = try await send(request, allowDispatch: allowDispatch)
         return try Self.workspace(from: data, for: id, mode: mode, inputScope: authorization.inputScope)
     }
 
-    func imageWorkspace(id: UUID, jpeg: Data, allowDispatch: @Sendable () async -> Bool)
+    func imageWorkspace(id: UUID, jpeg: Data, allowDispatch: @escaping @Sendable () async -> Bool)
         async throws -> (Workspace, [OfflineReply]) {
         let request = try imageRequest(id: id, jpeg: jpeg, at: Date())
         let data = try await send(request, allowDispatch: allowDispatch)
@@ -261,7 +347,7 @@ struct ManagedScreenshotSession: Sendable {
     }
 
     func followUp(id: UUID, workspaceID: UUID, excerpt: String, question: String, previous: Turn?,
-                  allowDispatch: @Sendable () async -> Bool) async throws -> String {
+                  allowDispatch: @escaping @Sendable () async -> Bool) async throws -> String {
         let request = try followUpRequest(id: id, workspaceID: workspaceID, excerpt: excerpt, question: question,
                                           previous: previous, at: Date())
         let data = try await send(request, allowDispatch: allowDispatch)
@@ -273,15 +359,62 @@ struct ManagedScreenshotSession: Sendable {
         return answer
     }
 
-    private func send(_ request: URLRequest, allowDispatch: @Sendable () async -> Bool) async throws -> Data {
+    func usageRequest(change: UsageChange? = nil, at now: Date) throws -> URLRequest {
+        guard mode == .live, authorization.inputScope != .practice, now < expiresAt,
+              endpoint.scheme == "https" else { throw Failure.invalidScope }
+        let url = endpoint.deletingLastPathComponent().appending(path: "usage")
+        switch change {
+        case nil:
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            return request
+        case let .limit(limit):
+            guard limit.map({ (1...999).contains($0) }) ?? true else { throw Failure.invalidResult }
+            let body = try JSONSerialization.data(withJSONObject: ["limit": limit.map { $0 as Any } ?? NSNull()])
+            return request(to: url, body: body)
+        }
+    }
+
+    func usage(change: UsageChange? = nil, allowDispatch: @escaping @Sendable () async -> Bool) async throws -> Usage {
+        let request = try usageRequest(change: change, at: Date())
+        return try Self.usage(from: await send(request, allowDispatch: allowDispatch))
+    }
+
+    static func usage(from data: Data) throws -> Usage {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == ["used", "limit"],
+              let usage = try? JSONDecoder().decode(Usage.self, from: data),
+              (0...10_000).contains(usage.used), usage.limit.map({ (1...999).contains($0) }) ?? true
+        else { throw Failure.invalidResult }
+        return usage
+    }
+
+    private func send(_ request: URLRequest, allowDispatch: @escaping @Sendable () async -> Bool) async throws -> Data {
         guard await allowDispatch() else { throw Failure.invalidScope }
         try Task.checkCancellation()
         let data: Data
         if let certificate {
-            data = try await ManagedPinnedGateway.response(
-                to: request, leaf: certificate, authority: certificateAuthority ?? certificate, limit: Self.responseLimit,
-                allowDispatch: { await allowDispatch() && Date() < expiresAt }
-            )
+            let seconds = switch request.url?.lastPathComponent {
+            case "image-workspace": 34
+            case "renew", "usage": 10
+            default: 18
+            }
+            data = try await withThrowingTaskGroup(of: Data.self) { group in
+                group.addTask {
+                    try await ManagedPinnedGateway.response(
+                        to: request, leaf: certificate, authority: certificateAuthority ?? certificate,
+                        limit: Self.responseLimit, allowDispatch: { await allowDispatch() && Date() < expiresAt }
+                    )
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(seconds))
+                    throw Failure.unavailable
+                }
+                defer { group.cancelAll() }
+                guard let result = try await group.next() else { throw Failure.unavailable }
+                return result
+            }
         } else {
             data = try await load(request)
         }
@@ -388,7 +521,10 @@ enum ManagedPinnedGateway {
         guard let url = request.url, url.scheme == "https", let host = url.host,
               let address = IPv4Address(host), let port = NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)),
               let authentication = request.value(forHTTPHeaderField: "Authorization"),
-              let body = request.httpBody else { throw Failure.unavailable }
+              let method = request.httpMethod, ["GET", "POST"].contains(method),
+              (method == "GET") == (request.httpBody == nil),
+              url.query == nil, url.fragment == nil else { throw Failure.unavailable }
+        let body = request.httpBody ?? Data()
         let queue = DispatchQueue(label: "local.communication.managed-test-tls")
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, host)
@@ -404,9 +540,12 @@ enum ManagedPinnedGateway {
             try await waitForTLS(connection, queue: queue)
             guard await allowDispatch() else { throw Failure.invalidScope }
             try Task.checkCancellation()
-            let lines = ["POST \(url.path) HTTP/1.1", "Host: \(host):\(port.rawValue)",
-                         "Authorization: \(authentication)", "Content-Type: application/json",
-                         "Content-Length: \(body.count)", "Connection: close", "", ""]
+            var lines = ["\(method) \(url.path) HTTP/1.1", "Host: \(host):\(port.rawValue)",
+                         "Authorization: \(authentication)", "Connection: close"]
+            if method == "POST" {
+                lines += ["Content-Type: application/json", "Content-Length: \(body.count)"]
+            }
+            lines += ["", ""]
             let wire = Data(lines.joined(separator: "\r\n").utf8) + body
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 connection.send(content: wire, completion: .contentProcessed { error in

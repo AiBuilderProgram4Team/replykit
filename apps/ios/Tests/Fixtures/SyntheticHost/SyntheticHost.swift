@@ -5,11 +5,12 @@ import UIKit
 struct SyntheticHost: App {
     @State private var message = ""
     @State private var otherMessage = ""
-    @State private var screenshotToShare: URL?
+    @State private var screenshotsToShare: [URL] = []
     @State private var screenshotShareFinished = false
 
     private let screenshotShareFixture = ProcessInfo.processInfo.arguments.contains("--prepare-share-reply-fixture")
     private let multiSectionScreenshot = ProcessInfo.processInfo.arguments.contains("--multi-section-screenshot")
+    private let multipleScreenshots = ProcessInfo.processInfo.arguments.contains("--multiple-screenshots")
 
     init() {
         if ProcessInfo.processInfo.arguments.contains("--prepare-import-fixture") {
@@ -64,7 +65,10 @@ struct SyntheticHost: App {
                 }
                 if screenshotShareFixture {
                     ScreenshotReplyComposer().frame(height: 44)
-                    Button("分享聊天截圖") { screenshotToShare = makeScreenshot() }
+                    Button("分享聊天截圖") {
+                        screenshotsToShare = [makeScreenshot()]
+                        if multipleScreenshots { screenshotsToShare.append(makeScreenshot(followUp: true)) }
+                    }
                         .accessibilityIdentifier("shareChatScreenshot")
                     if screenshotShareFinished {
                         Text("已回到同一則對話").accessibilityIdentifier("sameChatAfterShare")
@@ -80,20 +84,20 @@ struct SyntheticHost: App {
             }
             .padding(26)
             .sheet(isPresented: Binding(
-                get: { screenshotToShare != nil },
-                set: { if !$0 { screenshotToShare = nil } }
+                get: { !screenshotsToShare.isEmpty },
+                set: { if !$0 { screenshotsToShare = [] } }
             )) {
-                if let screenshotToShare {
-                    ScreenshotActivity(url: screenshotToShare) { completed in
+                if !screenshotsToShare.isEmpty {
+                    ScreenshotActivity(urls: screenshotsToShare) { completed in
                         screenshotShareFinished = completed
-                        self.screenshotToShare = nil
+                        screenshotsToShare = []
                     }
                 }
             }
         }
     }
 
-    private func makeScreenshot() -> URL {
+    private func makeScreenshot(followUp: Bool = false) -> URL {
         let size = multiSectionScreenshot ? CGSize(width: 760, height: 780) : CGSize(width: 640, height: 260)
         let format = UIGraphicsImageRendererFormat.default()
         if multiSectionScreenshot { format.scale = 1 }
@@ -111,13 +115,14 @@ struct SyntheticHost: App {
                     incoming.draw(at: CGPoint(x: 700 - width, y: top + 50), withAttributes: attributes)
                 }
             } else {
-                ("MEET AT THREE?" as NSString).draw(
+                ((followUp ? "FOLLOW UP TOMORROW?" : "MEET AT THREE?") as NSString).draw(
                     at: CGPoint(x: 40, y: 40),
                     withAttributes: [.font: UIFont.boldSystemFont(ofSize: 44), .foregroundColor: UIColor.black]
                 )
             }
         }
-        let url = URL.temporaryDirectory.appending(path: "Screenshot Reply Context.png")
+        let filename = followUp ? "Screenshot Reply Follow Up.png" : "Screenshot Reply Context.png"
+        let url = URL.temporaryDirectory.appending(path: filename)
         do {
             try png.write(to: url, options: .atomic)
             return url
@@ -151,11 +156,11 @@ private struct ScreenshotReplyComposer: UIViewRepresentable {
 }
 
 private struct ScreenshotActivity: UIViewControllerRepresentable {
-    let url: URL
+    let urls: [URL]
     let onCompletion: (Bool) -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: urls, applicationActivities: nil)
         controller.completionWithItemsHandler = { _, completed, _, _ in onCompletion(completed) }
         return controller
     }

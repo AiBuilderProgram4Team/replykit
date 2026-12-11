@@ -5,6 +5,58 @@ final class ManagedScreenshotReplyTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 1_000)
     private let token = String(repeating: "A", count: 43)
 
+    func testUsageOnlyUsesConfirmedPrivateOriginAndValidatesServerCounters() throws {
+        let session = try XCTUnwrap(ManagedScreenshotSession(
+            origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(30),
+            mode: .live, inputScope: .confirmedImage, allowLoopback: false, now: now
+        ))
+        let read = try session.usageRequest(at: now)
+        XCTAssertEqual(read.httpMethod, "GET")
+        XCTAssertEqual(read.url?.path, "/v1/managed/usage")
+        XCTAssertEqual(read.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        XCTAssertNil(read.httpBody)
+        let update = try session.usageRequest(change: .limit(nil), at: now)
+        XCTAssertEqual(update.httpMethod, "POST")
+        let body = try XCTUnwrap(update.httpBody)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), #"{"limit":null}"#)
+        XCTAssertThrowsError(try session.usageRequest(change: .limit(0), at: now))
+        XCTAssertThrowsError(try session.usageRequest(at: now.addingTimeInterval(30)))
+        XCTAssertEqual(try ManagedScreenshotSession.usage(from: Data(#"{"used":3,"limit":null}"#.utf8)).used, 3)
+        for invalid in [#"{"used":-1,"limit":1}"#, #"{"used":1}"#, #"{"used":1,"limit":false}"#,
+                        #"{"used":1,"limit":0}"#, #"{"used":1,"limit":1000}"#, #"{"used":1,"limit":1,"token":"x"}"#] {
+            XCTAssertThrowsError(try ManagedScreenshotSession.usage(from: Data(invalid.utf8)))
+        }
+    }
+
+    func testPhoneRenewalSurvivesExpiredSessionOnlyWithinExplicitEnrollment() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appending(path: "replykit-managed-test.json")
+        let renewal = String(repeating: "B", count: 43)
+        let revision = UUID()
+        let settings: [String: String] = [
+            "origin": "https://gateway.example", "token": token, "revision": revision.uuidString,
+            "expiresAt": now.addingTimeInterval(10).ISO8601Format(), "mode": "live", "inputScope": "confirmedImage",
+            "renewalToken": renewal, "renewalExpiresAt": now.addingTimeInterval(600).ISO8601Format(),
+            "certificate": Data([0]).base64EncodedString(),
+        ]
+        try JSONEncoder().encode(settings).write(to: config)
+        let afterSession = now.addingTimeInterval(11)
+        XCTAssertNil(ManagedScreenshotSession.provisioned(at: afterSession, in: directory, rememberIn: directory))
+        let request = try ManagedScreenshotSession.renewalRequest(at: afterSession, in: directory)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/v1/managed/renew")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(renewal)")
+        let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+        XCTAssertEqual(body, ["request_id": revision.uuidString.lowercased()])
+        XCTAssertEqual(try ManagedScreenshotSession.renewalRequest(at: afterSession, in: directory).httpBody, request.httpBody)
+        let afterEnrollment = now.addingTimeInterval(600)
+        XCTAssertThrowsError(try ManagedScreenshotSession.renewalRequest(at: afterEnrollment, in: directory))
+        XCTAssertNil(ManagedScreenshotSession.provisioned(at: afterEnrollment, in: directory, rememberIn: directory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+    }
+
     func testExpiredImageProvisionRemembersManagedChoiceWithoutKeepingToken() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

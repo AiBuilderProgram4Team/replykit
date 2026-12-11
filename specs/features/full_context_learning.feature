@@ -109,6 +109,14 @@ Feature: Verified context, learning, decision routing, and skills
     And removing the person's authorization removes the retained evidence
 
   @FR-FULL-015
+  Scenario: Screenshot sharing offers recent authorized people
+    Given ReplyKit has a recent person with authorized local memory
+    When the user shares a screenshot and chooses that person before confirming
+    Then the screenshot panel can queue encrypted summaries and their quotations without opening ReplyKit
+    And the next authorized import checks the person's exact consent and revision before saving the record
+    And a revoked or replaced selection does not receive the record
+
+  @FR-FULL-015
   Scenario: Forgetting evidence invalidates retrieval and export
     Given a preference derived from a locally indexed observation
     When that evidence is deleted or corrected

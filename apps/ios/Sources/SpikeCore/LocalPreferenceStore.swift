@@ -29,16 +29,6 @@ struct LocalPerson: Identifiable, Equatable {
     var id: UUID { scope.conversationID }
 }
 
-struct MemoryObservation: Codable, Equatable, Sendable {
-    enum Category: String, Codable, CaseIterable, Sendable {
-        case plan, preference, boundary, other, copiedReply
-    }
-
-    let category: Category
-    let summary: String
-    let quotation: String
-}
-
 struct PersonMemory: Identifiable, Equatable {
     enum Source: String, Codable, Sendable { case text, imageText, copiedReply }
 
@@ -293,6 +283,22 @@ final class LocalPreferenceStore {
         return consent
     }
 
+    func screenshotMemoryGrant(for person: LocalPerson, label: String, at now: Date) throws -> ScreenshotPersonGrant? {
+        try requirePerson(person)
+        guard person.organizesMemory, let consent = try personConsent(for: person, at: now) else { return nil }
+        return .init(id: person.id, revision: person.revision, label: label, expiresAt: consent.expiresAt)
+    }
+
+    func importScreenshotMemory(_ update: ScreenshotPersonUpdate, for person: LocalPerson, at now: Date) throws {
+        guard let grant = try screenshotMemoryGrant(for: person, label: person.name, at: now),
+              update.matches(grant, at: now),
+              let consent = try personConsent(for: person, at: now), consent.grantedAt <= update.recordedAt
+        else { throw StoreError.inactiveConsent }
+        let evidence = update.observations.map(\.quotation).joined(separator: "\n")
+        try saveOrganizedMemory(update.id, source: .imageText, text: evidence, observations: update.observations,
+                                for: person, consent: consent, at: now)
+    }
+
     func removePerson(_ current: LocalPerson) throws {
         try database.transaction {
             try requirePerson(current)
@@ -319,15 +325,16 @@ final class LocalPreferenceStore {
         try savePersonMemory(id, .init(source: .copiedReply, observations: [observation]), for: person, consent: consent, at: now)
     }
 
-    func personMemory(for person: LocalPerson, at now: Date) throws -> [PersonMemory] {
-        try database.transaction {
+    func personMemory(for person: LocalPerson, at now: Date, limit: Int = 100) throws -> [PersonMemory] {
+        guard (1...100).contains(limit) else { throw StoreError.invalidInput }
+        return try database.transaction {
             try requirePerson(person)
             guard let consent = try activeConsent(for: person.scope, at: now) else { return [] }
             return try database.query(
                 """
                 SELECT id, created_at, expires_at, payload FROM person_memory
                 WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
-                ORDER BY created_at DESC, id DESC LIMIT 100
+                ORDER BY created_at DESC, id DESC LIMIT \(limit)
                 """, person.scope.bindings + [.date(now), .date(now)]
             ) { row in
                 try openPersonMemory(PreferenceRecord(row: row, firstColumn: 0), consent: consent)

@@ -35,6 +35,7 @@ private struct ReplyKitWorkspace: View {
     private enum Section: Hashable { case agent, people, skills, settings }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selection = Section.agent
     @State private var showsGuide = false
     @State private var practice = ""
@@ -67,6 +68,9 @@ private struct ReplyKitWorkspace: View {
             .tag(Section.settings)
         }
         .tint(WorkspacePalette(colorScheme).accent)
+        .onChange(of: scenePhase, initial: true) {
+            if scenePhase == .active { LocalMemoryPersistence.refreshScreenshotPeople() }
+        }
         .sheet(isPresented: $showsGuide) {
             WorkspaceGuide(practice: $practice) { showsGuide = false }
         }

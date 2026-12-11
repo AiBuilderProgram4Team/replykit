@@ -41,6 +41,7 @@ enum LocalMemoryPersistence {
     }
 
     static func reset() throws {
+        try ScreenshotPeopleInbox()?.clear()
         do {
             try FileManager.default.removeItem(at: directory)
         } catch CocoaError.fileNoSuchFile {}
@@ -48,6 +49,47 @@ enum LocalMemoryPersistence {
         switch SecItemDelete(keyQuery as CFDictionary) {
         case errSecSuccess, errSecItemNotFound: break
         default: throw Failure.keyUnavailable
+        }
+    }
+
+    static func refreshScreenshotPeople() {
+        guard let inbox = ScreenshotPeopleInbox() else { return }
+        do {
+            guard let rawOwner = UserDefaults.standard.string(forKey: "localMemoryOwner"),
+                  let owner = UUID(uuidString: rawOwner), let store = try open() else {
+                try inbox.clear()
+                return
+            }
+            let material = HKDF<SHA256>.deriveKey(
+                inputKeyMaterial: try key(creating: false),
+                info: Data("replykit-screenshot-people-key-v1".utf8), outputByteCount: 32
+            )
+            let receiver = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: material.withUnsafeBytes { Data($0) })
+            let now = Date()
+            let people = try store.people(ownerID: owner)
+            let grants = try people.compactMap { person in
+                try store.screenshotMemoryGrant(for: person, label: person.label(in: people), at: now)
+            }
+            let recent = try grants.map { grant in
+                guard let person = people.first(where: { $0.id == grant.id }) else {
+                    throw LocalPreferenceStore.StoreError.inactiveConsent
+                }
+                return (grant, try store.personMemory(for: person, at: now, limit: 1).first?.recordedAt ?? .distantPast)
+            }.sorted {
+                if $0.1 == $1.1 { return $0.0.label.localizedStandardCompare($1.0.label) == .orderedAscending }
+                return $0.1 > $1.1
+            }
+            try inbox.publish(.init(receiverKey: receiver.publicKey.rawRepresentation, people: recent.prefix(20).map(\.0)))
+            try inbox.consume(with: receiver, at: now) { update in
+                guard let person = people.first(where: { $0.id == update.personID }) else { return }
+                do {
+                    try store.importScreenshotMemory(update, for: person, at: Date())
+                } catch LocalPreferenceStore.StoreError.inactiveConsent {
+                } catch LocalPreferenceStore.StoreError.invalidInput {
+                }
+            }
+        } catch {
+            try? inbox.clearDirectory()
         }
     }
 
