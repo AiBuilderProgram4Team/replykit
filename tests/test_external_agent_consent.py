@@ -65,6 +65,75 @@ class LocalAgentConsentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.registry.revoke(reissued))
         self.assertIsNone(read())
 
+    def test_operator_review_is_owner_scoped_and_returns_only_grant_metadata(self):
+        self.registry = LocalAgentConsent(OWNER, max_grants=2, clock=lambda: self.now)
+        first = self.registry.issue(self.template)
+        second = self.registry.issue(replace(self.template, contact_id="earlier-contact"))
+        self.assertIsNone(self.registry.review_grants(owner_id="another-owner"))
+        reviewed = self.registry.review_grants(owner_id=OWNER)
+        self.assertEqual([asdict(entry) for entry in reviewed], [
+            {"agent_id": "synthetic-agent", "contact_id": "earlier-contact",
+             "tools": (ExternalTool.GENERATE_REPLY,), "expires_at": second.expires_at,
+             "generation": second.generation},
+            {"agent_id": "synthetic-agent", "contact_id": "synthetic-contact",
+             "tools": (ExternalTool.GENERATE_REPLY,), "expires_at": first.expires_at,
+             "generation": first.generation},
+        ])
+        for identifier in (OWNER, first.identity.agent_id, first.contact_id, str(first.generation)):
+            self.assertNotIn(identifier, repr(reviewed))
+
+    def test_operator_revokes_only_the_current_selected_generation(self):
+        self.registry.issue(self.template)
+        selected, = self.registry.review_grants(owner_id=OWNER)
+        reissued = self.registry.issue(self.template)
+        self.assertFalse(self.registry.revoke_reviewed(selected.generation, owner_id=OWNER))
+        current, = self.registry.review_grants(owner_id=OWNER)
+        self.assertFalse(self.registry.revoke_reviewed(current.generation, owner_id="another-owner"))
+        self.assertFalse(self.registry.revoke_reviewed(str(current.generation), owner_id=OWNER))
+        self.assertEqual(self.reader(self.template)(), reissued)
+        self.assertTrue(self.registry.revoke_reviewed(current.generation, owner_id=OWNER))
+        self.assertFalse(self.registry.revoke_reviewed(current.generation, owner_id=OWNER))
+        self.assertIsNone(self.reader(self.template)())
+        self.assertEqual(self.registry.review_grants(owner_id=OWNER), ())
+        self.assertEqual(asdict(self.registry.audit_snapshot()[-1]), {"action": "revoked", "at": NOW})
+
+    def test_operator_denies_expired_selection_and_can_revoke_during_clock_rollback(self):
+        self.registry = LocalAgentConsent(OWNER, max_grants=2, clock=lambda: self.now)
+        first = self.registry.issue(self.template)
+        second = self.registry.issue(replace(
+            self.template, contact_id="second-contact", expires_at=NOW + timedelta(seconds=30),
+        ))
+        self.now = first.expires_at
+        selected, = self.registry.review_grants(owner_id=OWNER)
+        self.assertEqual(selected.generation, second.generation)
+        self.assertFalse(self.registry.revoke_reviewed(first.generation, owner_id=OWNER))
+        self.now -= timedelta(seconds=1)
+        self.assertIsNone(self.registry.review_grants(owner_id=OWNER))
+        self.assertFalse(self.registry.revoke_reviewed(first.generation, owner_id=OWNER))
+        self.assertTrue(self.registry.revoke_reviewed(selected.generation, owner_id=OWNER))
+        self.assertEqual(asdict(self.registry.audit_snapshot()[-1]), {"action": "revoked", "at": None})
+
+    async def test_operator_revocation_withholds_an_in_flight_external_result(self):
+        self.registry.issue(self.template)
+        selected, = self.registry.review_grants(owner_id=OWNER)
+        read = self.reader(self.template)
+        calls = []
+
+        async def generate(prompt):
+            calls.append(prompt.task)
+            self.assertTrue(self.registry.revoke_reviewed(selected.generation, owner_id=OWNER))
+            return wire(self.output)
+
+        raw = wire({"version": API_VERSION, "operation": ExternalTool.GENERATE_REPLY, "request": self.request})
+        options = {
+            "identity": self.template.identity, "contact_id": self.template.contact_id, "grant_reader": read,
+            "authority_reader": lambda: self.scope, "provider": Provider("synthetic", "fixture", generate),
+            "clock": lambda: self.now,
+        }
+        self.assertEqual(await execute_external(raw, **options), Failure.POLICY_BLOCKED)
+        self.assertEqual(await execute_external(raw, **options), Failure.POLICY_BLOCKED)
+        self.assertEqual(calls, ["reply"])
+
     def test_capacity_fails_closed_and_expired_entries_release_capacity(self):
         first = self.registry.issue(self.template)
         second = replace(self.template, identity=replace(self.template.identity, agent_id="second-agent"))
@@ -172,6 +241,21 @@ class LocalAgentConsentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConsentAuditUnavailable):
             self.registry.audit_snapshot()
         self.assertIsNone(self.registry.issue(self.template))
+
+    def test_operator_revocation_survives_an_unavailable_durable_audit(self):
+        from services.runtime.external_agent_consent_audit import ConsentAuditUnavailable
+
+        path, _ = self.durable_audit()
+        self.registry.issue(self.template)
+        selected, = self.registry.review_grants(owner_id=OWNER)
+        path.rename(path.with_suffix(".unavailable"))
+
+        self.assertTrue(self.registry.revoke_reviewed(selected.generation, owner_id=OWNER))
+        self.assertEqual(self.registry.review_grants(owner_id=OWNER), ())
+        self.assertIsNone(self.reader(self.template)())
+        self.assertIsNone(self.registry.issue(self.template))
+        with self.assertRaises(ConsentAuditUnavailable):
+            self.registry.audit_snapshot()
 
     def test_durable_audit_rejects_wrong_owner_replacement_and_malformed_data(self):
         from services.runtime.external_agent_consent_audit import ConsentAuditUnavailable, SQLiteConsentAudit

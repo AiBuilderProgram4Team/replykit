@@ -33,6 +33,14 @@ Feature: Scoped communication help for external agents
     Then a new grant is denied
     And revocation still removes active authority and marks the live audit incomplete
 
+  @FR-FULL-046
+  Scenario: An owner revokes the exact generation selected in the current grant review
+    Given the trusted local owner reviews active grants for the selected agent and contact
+    When the owner revokes the selected grant generation
+    Then any in-flight result for that generation is withheld
+    And an expired or reissued grant cannot be revoked by the old selection
+    And reviewing grants reveals no raw chat, capsule digest or credential
+
   Scenario: A connector cannot use a region or account without verified support
     Given synthetic connector replay works and real account eligibility remains unknown
     When the route is considered for release

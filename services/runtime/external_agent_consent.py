@@ -1,10 +1,10 @@
 from collections import deque
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from hmac import compare_digest
 from threading import Lock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from services.runtime.external_agent_consent_audit import ConsentAuditEvent, ConsentAuditUnavailable, SQLiteConsentAudit
 from services.runtime.external_agent_permissions import (
@@ -12,6 +12,15 @@ from services.runtime.external_agent_permissions import (
 )
 from services.runtime.harness import _utc_now
 from starter.guards import ContextBinding
+
+
+@dataclass(frozen=True)
+class ExternalAgentGrantReview:
+    agent_id: str = field(repr=False)
+    contact_id: str = field(repr=False)
+    tools: tuple[ExternalTool, ...]
+    expires_at: datetime
+    generation: UUID = field(repr=False)
 
 
 def _identifier(value: object) -> bool:
@@ -148,6 +157,36 @@ class LocalAgentConsent:
 
         return read
 
+    def review_grants(self, *, owner_id: str) -> tuple[ExternalAgentGrantReview, ...] | None:
+        if type(owner_id) is not str or owner_id != self._owner_id:
+            return None
+        with self._lock:
+            now = self._observe_clock()
+            if now is None:
+                return None
+            active = (grant for grant in self._grants.values() if now < grant.expires_at)
+            return tuple(
+                ExternalAgentGrantReview(grant.identity.agent_id, grant.contact_id, tuple(sorted(grant.tools)),
+                                         grant.expires_at, grant.generation)
+                for grant in sorted(active, key=lambda grant: (grant.identity.agent_id, grant.contact_id))
+            )
+
+    def revoke_reviewed(self, generation: UUID, *, owner_id: str) -> bool:
+        if (type(owner_id) is not str or owner_id != self._owner_id
+                or type(generation) is not UUID or generation.version != 4):
+            return False
+        with self._lock:
+            match = next(((key, grant) for key, grant in self._grants.items() if grant.generation == generation), None)
+            if match is None:
+                return False
+            key, grant = match
+            now = self._observe_clock()
+            latest = self._latest_observed_at
+            if latest is not None and latest >= grant.expires_at:
+                return False
+            self._revoke_locked(key, now)
+            return True
+
     def revoke(self, grant: ExternalAgentGrant) -> bool:
         if not isinstance(grant, ExternalAgentGrant):
             return False
@@ -157,12 +196,15 @@ class LocalAgentConsent:
         with self._lock:
             if self._grants.get(key) != grant:
                 return False
-            del self._grants[key]
-            try:
-                self._record_audit(ConsentAuditEvent("revoked", self._observe_clock()))
-            except ConsentAuditUnavailable:
-                self._audit_incomplete = True
+            self._revoke_locked(key, self._observe_clock())
             return True
+
+    def _revoke_locked(self, key: tuple[ExternalAgentIdentity, str], now: datetime | None) -> None:
+        del self._grants[key]
+        try:
+            self._record_audit(ConsentAuditEvent("revoked", now))
+        except ConsentAuditUnavailable:
+            self._audit_incomplete = True
 
     def audit_snapshot(self) -> tuple[ConsentAuditEvent, ...]:
         with self._lock:
