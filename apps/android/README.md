@@ -52,4 +52,4 @@ An operator can provision the Debug app with an unexpired `live` / `confirmedExc
 adb shell -T 'run-as app.replykit.android sh -c "set -C; umask 077; cat > cache/replykit-managed-test.json"' < "$managed_session_file"
 ```
 
-Confirm the current excerpt, then use **Analyze confirmed text with managed AI** after reviewing the disclosure. The app consumes the enrollment file and holds it in memory for that short session. Editing or leaving the workspace discards the result. The Release APK omits the private preview.
+Confirm the current excerpt, then use **Analyze confirmed text with managed AI** after reviewing the disclosure. **Discuss with managed AI** accepts explicitly sent questions in the same workspace. A question can include up to one previous exchange. The app consumes the enrollment file and holds it in memory for that short session. Editing or leaving the workspace discards the result. The Release APK omits the private preview.

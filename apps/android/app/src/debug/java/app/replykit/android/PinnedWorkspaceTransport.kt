@@ -8,6 +8,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
 import java.net.Proxy
 import java.net.URL
 import java.security.KeyStore
@@ -19,6 +20,10 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.EmptyCoroutineContext
+
+internal const val CONFIRMED_WORKSPACE_FOLLOW_UP_PATH = "/v1/managed/follow-up"
+
+internal class FollowUpUnanswered : IOException()
 
 internal class PinnedWorkspaceTransport(leaf: X509Certificate, authority: X509Certificate) {
     private val tls = SSLContext.getInstance("TLS").apply {
@@ -85,6 +90,14 @@ internal class PinnedWorkspaceTransport(leaf: X509Certificate, authority: X509Ce
         require(authorized())
         currentCoroutineContext().ensureActive()
         connection.outputStream.use { it.write(body) }
+        if (connection.url.path == CONFIRMED_WORKSPACE_FOLLOW_UP_PATH &&
+            connection.responseCode == 502 &&
+            connection.contentType?.substringBefore(";")?.trim() == "application/json" &&
+            connection.contentLengthLong <= 128
+        ) {
+            val error = connection.errorStream?.use { readGatewayBody(it, 128) }
+            if (error == """{"error":"follow_up_unanswered"}""") throw FollowUpUnanswered()
+        }
         return readGatewayResponse(connection)
     }
 }

@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
@@ -64,15 +65,17 @@ internal fun readGatewayResponse(connection: HttpURLConnection): String {
     require(connection.responseCode == 200)
     require(connection.contentType?.substringBefore(";")?.trim() == "application/json")
     require(connection.contentLengthLong <= MAX_WIRE_BYTES)
-    return connection.inputStream.use { input ->
-        val bytes = ByteArray(MAX_WIRE_BYTES + 1)
-        var size = 0
-        while (size < bytes.size) {
-            val count = input.read(bytes, size, bytes.size - size)
-            if (count < 0) break
-            size += count
-        }
-        require(size in 1..MAX_WIRE_BYTES)
-        bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true)
+    return connection.inputStream.use { readGatewayBody(it, MAX_WIRE_BYTES) }
+}
+
+internal fun readGatewayBody(input: InputStream, limit: Int): String {
+    val bytes = ByteArray(limit + 1)
+    var size = 0
+    while (size < bytes.size) {
+        val count = input.read(bytes, size, bytes.size - size)
+        if (count < 0) break
+        size += count
     }
+    require(size in 1..limit)
+    return bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true)
 }

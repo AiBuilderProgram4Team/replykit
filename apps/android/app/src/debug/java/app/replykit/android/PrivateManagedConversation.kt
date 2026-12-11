@@ -1,9 +1,12 @@
 package app.replykit.android
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +15,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -94,17 +100,12 @@ internal fun PrivateManagedConversation(
         }
     }
 
-    Text(stringResource(R.string.private_managed_disclosure, session.origin), style = MaterialTheme.typography.bodySmall)
-    Button(enabled = request == null, onClick = {
-        if (request != null || !current()) return@Button
-        workspace = null
+    fun dispatch(work: suspend () -> Unit) {
+        if (request != null || !current()) return
         failed = false
         val attempt = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val result = session.generateConfirmed(transcript.text) {
-                    withContext(Dispatchers.Main.immediate) { current() }
-                }
-                if (current()) workspace = result
+                work()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -115,9 +116,20 @@ internal fun PrivateManagedConversation(
         }
         request = attempt
         attempt.start()
+    }
+
+    Text(stringResource(R.string.private_managed_disclosure, session.origin), style = MaterialTheme.typography.bodySmall)
+    Button(enabled = request == null, onClick = {
+        dispatch {
+            workspace = null
+            val result = session.generateConfirmed(transcript.text) {
+                withContext(Dispatchers.Main.immediate) { current() }
+            }
+            if (current()) workspace = result
+        }
     }) { Text(stringResource(R.string.private_managed_action)) }
-    if (request != null) Text(stringResource(R.string.private_managed_waiting))
-    if (failed) Text(stringResource(R.string.private_managed_failed))
+    if (workspace == null && request != null) Text(stringResource(R.string.private_managed_waiting))
+    if (workspace == null && failed) Text(stringResource(R.string.private_managed_failed))
     workspace?.let { result ->
         Text(stringResource(R.string.private_managed_reply), style = MaterialTheme.typography.titleMedium)
         for (candidate in result.candidates) {
@@ -142,7 +154,65 @@ internal fun PrivateManagedConversation(
         Text(result.draft.text)
         Text(result.draft.note)
         Text(stringResource(R.string.private_managed_followup), style = MaterialTheme.typography.titleMedium)
-        Text(result.followUp.question)
-        Text(result.followUp.answer)
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        var question by remember(result.requestId) { mutableStateOf("") }
+        var questionOverflow by remember(result.requestId) { mutableStateOf(false) }
+        val questionFits = !questionOverflow && session.allowsFollowUp(transcript.text, question)
+        var turns by remember(result.requestId) { mutableStateOf(emptyList<FollowUpTurn>()) }
+        for (turn in turns) {
+            Text(turn.question, style = MaterialTheme.typography.titleSmall)
+            Text(turn.answer)
+        }
+        if (turns.size < 4) {
+            Text(stringResource(R.string.private_managed_followup_disclosure), style = MaterialTheme.typography.bodySmall)
+            if (session.allowsFollowUp(transcript.text, result.followUp.question)) {
+                TextButton(enabled = request == null, onClick = {
+                    questionOverflow = false
+                    question = result.followUp.question
+                }) {
+                    Text(result.followUp.question)
+                }
+            }
+            OutlinedTextField(
+                value = question,
+                onValueChange = { edited ->
+                    if (edited.length > 480) {
+                        questionOverflow = true
+                    } else if (edited != question) {
+                        question = edited
+                        questionOverflow = false
+                    }
+                },
+                enabled = request == null,
+                label = { Text(stringResource(R.string.private_managed_question)) },
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 3,
+            )
+            if (questionOverflow || (question.isNotBlank() && !questionFits)) {
+                Text(stringResource(R.string.private_managed_followup_scope))
+            }
+            Button(enabled = request == null && questionFits, onClick = {
+                if (workspace !== result || !current() || questionOverflow ||
+                    !session.allowsFollowUp(transcript.text, question)
+                ) return@Button
+                val asked = question
+                focus.clearFocus()
+                keyboard?.hide()
+                dispatch {
+                    val answer = session.askFollowUp(result.requestId, transcript.text, asked, turns.lastOrNull()) {
+                        withContext(Dispatchers.Main.immediate) { workspace === result && current() }
+                    }
+                    if (workspace === result && current()) {
+                        turns = turns + FollowUpTurn(asked, answer)
+                        question = ""
+                    }
+                }
+            }) { Text(stringResource(R.string.private_managed_send_question)) }
+        } else {
+            Text(stringResource(R.string.private_managed_followup_limit))
+        }
+        if (request != null) Text(stringResource(R.string.private_managed_followup_waiting))
+        if (failed) Text(stringResource(R.string.private_managed_failed))
     }
 }

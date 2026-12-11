@@ -39,14 +39,40 @@ internal class ConfirmedWorkspaceSession private constructor(
         require(exactExcerpt.none { it.isISOControl() && it !in "\r\n\t" })
         val requestId = UUID.randomUUID()
         val body = JSONObject().put("request_id", requestId.toString()).put("excerpt", exactExcerpt).toString().toByteArray()
-        val authorization: suspend () -> Boolean = {
-            currentCoroutineContext().ensureActive()
-            isCurrent() && stillAuthorized()
-        }
+        val authorization = authorization(stillAuthorized)
         val response = transport.post(endpoint, token, body, authorization)
         val workspace = ManagedWorkspaceGateway.parseConfirmed(response, requestId)
         require(authorization())
         return workspace
+    }
+
+    fun allowsFollowUp(exactExcerpt: String, question: String): Boolean =
+        ConfirmedWorkspaceFollowUp.allows(exactExcerpt, question)
+
+    suspend fun askFollowUp(
+        workspaceId: UUID,
+        exactExcerpt: String,
+        question: String,
+        previous: FollowUpTurn?,
+        stillAuthorized: suspend () -> Boolean,
+    ): String {
+        val requestId = UUID.randomUUID()
+        val body = ConfirmedWorkspaceFollowUp.request(requestId, workspaceId, exactExcerpt, question, previous)
+        val followUpEndpoint = endpoint.toURI().resolve(CONFIRMED_WORKSPACE_FOLLOW_UP_PATH).toURL()
+        val authorization = authorization(stillAuthorized)
+        val response = try {
+            transport.post(followUpEndpoint, token, body.toByteArray(), authorization)
+        } catch (failure: FollowUpUnanswered) {
+            require(authorization())
+            throw failure
+        }
+        require(authorization())
+        return ConfirmedWorkspaceFollowUp.answer(response, requestId, question)
+    }
+
+    private fun authorization(stillAuthorized: suspend () -> Boolean): suspend () -> Boolean = {
+        currentCoroutineContext().ensureActive()
+        isCurrent() && stillAuthorized()
     }
 
     companion object {

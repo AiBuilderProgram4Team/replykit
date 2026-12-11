@@ -7,5 +7,11 @@
     <string name="private_managed_reply">Managed reply choices</string>
     <string name="private_managed_understanding">Understanding</string>
     <string name="private_managed_draft">Draft</string>
-    <string name="private_managed_followup">Follow-up preview</string>
+    <string name="private_managed_followup">Discuss with managed AI</string>
+    <string name="private_managed_followup_disclosure">The same provider receives your question, the confirmed excerpt and up to one previous AI exchange.</string>
+    <string name="private_managed_question">Ask about this conversation</string>
+    <string name="private_managed_send_question">Send question to AI</string>
+    <string name="private_managed_followup_waiting">Waiting for an answer…</string>
+    <string name="private_managed_followup_scope">Shorten or edit the excerpt or question before sending.</string>
+    <string name="private_managed_followup_limit">Start a new analysis to ask more questions.</string>
 </resources>

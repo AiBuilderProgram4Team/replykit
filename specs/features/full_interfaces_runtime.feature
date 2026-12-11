@@ -113,6 +113,14 @@ Feature: Product interfaces and runtime deployment
     And editing or leaving the active workspace prevents its outstanding result from appearing
     And copying a current reply still requires a separate tap
 
+  @FR-FULL-028
+  Scenario: Android follow-up stays bound to the current managed conversation
+    Given a confirmed Android excerpt has a current managed workspace result
+    When the user sends a follow-up question explicitly
+    Then the request uses the same approved excerpt and workspace ID
+    And the only previous context it can include is the last completed question and answer
+    And an answer for an expired or replaced workspace is withheld
+
   @FR-FULL-029
   Scenario: macOS optical fallback requires separate authorization
     Given a selected synthetic macOS window exposes incomplete accessibility text

@@ -7,5 +7,11 @@
     <string name="private_managed_reply">代管 AI 回覆選項</string>
     <string name="private_managed_understanding">理解</string>
     <string name="private_managed_draft">草稿</string>
-    <string name="private_managed_followup">追問預覽</string>
+    <string name="private_managed_followup">和代管 AI 討論</string>
+    <string name="private_managed_followup_disclosure">同一個代管服務會收到你的問題、已確認的摘錄，以及最多一輪先前的 AI 問答。</string>
+    <string name="private_managed_question">想問這段對話的什麼？</string>
+    <string name="private_managed_send_question">向 AI 提問</string>
+    <string name="private_managed_followup_waiting">等待 AI 回答…</string>
+    <string name="private_managed_followup_scope">請縮短或調整摘錄或問題，再送出。</string>
+    <string name="private_managed_followup_limit">重新分析後可繼續提問。</string>
 </resources>

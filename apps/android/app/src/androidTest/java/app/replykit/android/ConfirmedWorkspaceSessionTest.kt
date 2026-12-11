@@ -90,6 +90,80 @@ class ConfirmedWorkspaceSessionTest {
         }
     }
 
+
+    @Test fun sendsTheExactFollowUpAndAtMostOneBoundedPriorTurn() {
+        val question = "  SYNTHETIC: 幾點？\n"
+        val excerpt = "  先問「星期五」？\r\n\t我想再確認。 "
+        val family = "👩‍👩‍👧‍👧"
+        val previous = FollowUpTurn(family.repeat(12), "字".repeat(162))
+        val workspaceId = UUID.randomUUID()
+        val request = JSONObject(ConfirmedWorkspaceFollowUp.request(revision, workspaceId, excerpt, question, previous))
+
+        assertEquals(setOf("request_id", "workspace_id", "excerpt", "question", "history"), request.keys().asSequence().toSet())
+        assertEquals(revision.toString(), request.getString("request_id"))
+        assertEquals(workspaceId.toString(), request.getString("workspace_id"))
+        assertEquals(excerpt, request.getString("excerpt"))
+        assertEquals(question, request.getString("question"))
+        val history = request.getJSONArray("history")
+        assertEquals(1, history.length())
+        assertEquals(family.repeat(11), history.getJSONObject(0).getString("question"))
+        assertEquals("字".repeat(160), history.getJSONObject(0).getString("answer"))
+
+        val constrained = JSONObject(ConfirmedWorkspaceFollowUp.request(
+            revision, workspaceId, "x".repeat(1_980), "y".repeat(400), previous,
+        ))
+        assertEquals(0, constrained.getJSONArray("history").length())
+        assertThrows(IllegalArgumentException::class.java) {
+            ConfirmedWorkspaceFollowUp.request(revision, workspaceId, "\\".repeat(1_000), question, null)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ConfirmedWorkspaceFollowUp.request(revision, workspaceId, excerpt, "字".repeat(161), null)
+        }
+    }
+
+    @Test fun acceptsOnlyABoundLiveAnswerAndWithholdsNormalizedQuestionEchoes() {
+        fun response(id: UUID, mode: String, answer: String) = JSONObject()
+            .put("request_id", id.toString()).put("mode", mode).put("answer", answer).toString()
+        assertEquals(
+            "先確認時區。\n再問地點。",
+            ConfirmedWorkspaceFollowUp.answer(response(revision, "live", "先確認時區。\n再問地點。"), revision, "Which time?"),
+        )
+        assertEquals("yes", ConfirmedWorkspaceFollowUp.answer(response(revision, "live", "yes"), revision, "yes"))
+
+        for (raw in listOf(
+            response(UUID.randomUUID(), "live", "Different request."),
+            response(revision, "fixture", "Synthetic reply."),
+            response(revision, "live", "字".repeat(501)),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ConfirmedWorkspaceFollowUp.answer(raw, revision, "Which time?")
+            }
+        }
+        assertThrows(FollowUpUnanswered::class.java) {
+            ConfirmedWorkspaceFollowUp.answer(response(revision, "live", "“ｗｈｉｃｈ   time？”"), revision, "Which TIME？")
+        }
+    }
+
+    @Test fun followUpRequiresCurrentApprovalBeforeTheFirstDial() {
+        val current = Instant.now()
+        val session = ConfirmedWorkspaceSession.fromJson(
+            configuration().put("expiresAt", current.plusSeconds(60).toString()).toString(),
+            current,
+        )
+        assertEquals(true, session.allowsFollowUp("SYNTHETIC Friday?", "Which day?"))
+        assertFalse(session.allowsFollowUp("SYNTHETIC Friday?", "字".repeat(161)))
+        var approvals = 0
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                session.askFollowUp(UUID.randomUUID(), "SYNTHETIC Friday?", "Which day?", null) {
+                    approvals += 1
+                    false
+                }
+            }
+        }
+        assertEquals(1, approvals)
+    }
+
     private fun configuration(): JSONObject = JSONObject()
         .put("origin", "https://127.0.0.1:8766")
         .put("token", "x".repeat(32))
