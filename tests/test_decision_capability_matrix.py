@@ -19,6 +19,7 @@ BINDINGS = (
     "openrouter-jev",
     "typesafe-choice",
     "typesafe-numeric",
+    "local-structured-evaluation",
 )
 
 
@@ -51,7 +52,10 @@ class DecisionCapabilityMatrixTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decider["model_revision"], "synthetic-decider-v1")
         self.assertEqual(decider["endpoint"], "anyjev.Decider.decide@1ffa57b5287572cd173e1dc83d8a8f2e8dedca00")
         self.assertEqual({name for name, supported in decider["operations"].items() if supported}, {"batch"})
-        for name in BINDINGS[2:]:
+        evaluator = rows["local-structured-evaluation"]
+        self.assertFalse(evaluator["cloud"])
+        self.assertEqual({name for name, supported in evaluator["operations"].items() if supported}, {"structured_evaluation"})
+        for name in ("openrouter-choice", "openrouter-jev", "typesafe-choice", "typesafe-numeric"):
             self.assertTrue(rows[name]["cloud"])
             self.assertTrue(rows[name]["endpoint"])
 
@@ -108,7 +112,17 @@ class DecisionCapabilityMatrixTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call["require"], "L0")
             self.assertEqual([(question["kind"], question["name"]) for question in call["questions"]],
                              [("choice", "choice"), ("score", "score"), ("noul", "noul")])
-        self.assertEqual(report["summary"]["dispatched"], 9)
+
+    async def test_grounding_evaluation_invokes_only_its_declared_local_endpoint(self):
+        report = await evaluate_bindings(self.bindings, self.transport)
+        evaluator = self.bindings[-1]
+        self.assertEqual(evaluator.name, "local-structured-evaluation")
+        calls = [payload for endpoint, payload in self.transport.calls if endpoint == evaluator.capabilities.pin.endpoint]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], {
+            "claim": "The time is explicit.", "evidence": (("line-1", "See you at eight."),),
+        })
+        self.assertEqual(report["summary"]["dispatched"], 10)
 
     def test_cli_rejects_wrong_result_pin(self):
         def defective_bindings(transport):

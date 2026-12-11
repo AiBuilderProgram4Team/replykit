@@ -20,7 +20,7 @@
   "U15": {"state": "IN_PROGRESS", "reason": "The native Simulator verified screenshot import and scoped search of retained records after switching off automatic saving. Agent retrieval, broader memory types and consolidation remain open.", "external_blockers": ["Apple provisioning must assign the dedicated People App Group to the containing app and screenshot extension.", "Encrypted store availability across device lock and unlock requires a signed iPhone replay."]},
   "U16": {"state": "NOT_STARTED"},
   "U17": {"state": "NOT_STARTED"},
-  "U18": {"state": "IN_PROGRESS", "reason": "The shared contract matrix covers six pinned bindings, including synthetic AnyJev Decider Batch, with unsupported-operation, revision and spend-gate checks.", "external_blockers": ["Live provider comparisons require verified route, retention and cost bounds plus separate authorization."]},
+  "U18": {"state": "IN_PROGRESS", "reason": "Seven pinned bindings pass the common contract matrix, including synthetic AnyJev Decider Batch and local structured grounding with exact evidence references and abstention.", "external_blockers": ["Live provider comparisons require verified route, retention and cost bounds plus separate authorization."]},
   "U19": {"state": "NOT_STARTED"},
   "U20": {"state": "NOT_STARTED"},
   "U21": {"state": "NOT_STARTED"},

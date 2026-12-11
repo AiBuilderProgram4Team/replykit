@@ -259,6 +259,14 @@ Feature: Verified context, learning, decision routing, and skills
     And a second authorized Batch cannot dispatch after the reservation is spent
 
   @FR-FULL-018
+  Scenario: A local grounding evaluation is bound to the supplied evidence
+    Given an exact local model lease for a claim and selected evidence
+    When the pinned model evaluates whether the evidence supports the claim
+    Then a supported verdict cites at least one of the supplied evidence IDs
+    And an unknown evidence ID, a different model revision or uncertainty yields abstention
+    And withdrawal of the lease before completion withholds the verdict
+
+  @FR-FULL-018
   Scenario: Malformed, late or ambiguous decisions fail closed
     Given a decision request with pinned option identities, a deadline and a budget
     When a provider returns mismatched options, misses the deadline or cannot be verified

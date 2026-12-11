@@ -21,6 +21,7 @@ from evaluations.typesafe_decision import (
 )
 from services.runtime.anyjev import AnyJevExperiment
 from services.runtime.anyjev_decider import ANYJEV_DECIDER_CAPABILITIES, execute_anyjev_decider_batch
+from services.runtime.decision_evaluation import execute_local_evaluation, local_evaluation_capabilities
 from services.runtime.decision_gateway import (
     DecisionAccountBudget, DecisionCapabilities, DecisionLease, DecisionOperation, DecisionPin,
     DecisionSpendGrant, anyjev_choice_route, execute_decision,
@@ -31,6 +32,7 @@ from starter.guards import ContextBinding
 
 ANYJEV_FIXTURE_REVISION = "synthetic-tacit-v1"
 TYPESAFE_FIXTURE_REVISION = "jev-1.14.0"
+LOCAL_EVALUATION_FIXTURE_PIN = DecisionPin("local-structured-model", "synthetic-grounding-v1", "local:grounding")
 SYNTHETIC_STATE = "Synthetic conversation"
 OWNER_ID = "owner"
 MAXIMUM_USD = Decimal("0.006")
@@ -97,6 +99,9 @@ def build_bindings(
             "state": state, "questions": typed_questions, "level": level, "require": require,
         })
 
+    async def evaluate(pin: DecisionPin, claim: str, evidence: tuple[tuple[str, str], ...]) -> tuple[str, bytes]:
+        return await transport(pin.endpoint, {"claim": claim, "evidence": evidence})
+
     return (
         DecisionBinding(
             "anyjev-tacit", anyjev.capabilities,
@@ -134,6 +139,13 @@ def build_bindings(
             lambda raw, lease: execute_typesafe_structured(
                 raw, owner_id=OWNER_ID, authorized_lease=lease, model_revision=typesafe_revision,
                 transport=transport, clock=_clock,
+            ),
+        ),
+        DecisionBinding(
+            "local-structured-evaluation", local_evaluation_capabilities(LOCAL_EVALUATION_FIXTURE_PIN),
+            lambda raw, lease: execute_local_evaluation(
+                raw, owner_id=OWNER_ID, authorized_lease=lease, pin=LOCAL_EVALUATION_FIXTURE_PIN,
+                transport=evaluate, clock=_clock,
             ),
         ),
     )
@@ -188,7 +200,10 @@ def _request(operation: DecisionOperation) -> dict[str, Any]:
                 "noul": {"kind": "noul", "question": "Is the time explicit?"},
             },
         }
-    return {"kind": "structured_evaluation", "question": "Review the context", "state": SYNTHETIC_STATE}
+    return {
+        "kind": "structured_evaluation", "claim": "The time is explicit.",
+        "evidence": [{"id": "line-1", "text": "See you at eight."}],
+    }
 
 
 def _encode(operation: DecisionOperation) -> bytes:

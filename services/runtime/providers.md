@@ -36,10 +36,14 @@ Each synthetic adapter binding exposes an immutable `DecisionCapabilities` value
 | Binding | Provider pin | Revision | Endpoint | Cloud | Circuit | Supported operations |
 | --- | --- | --- | --- | --- | --- | --- |
 | `anyjev-tacit` | `anyjev-experiment` | `synthetic-tacit-v1` (fixture) | `/v1/decide` | no | yes | Choice |
+| `anyjev-decider` | `anyjev-decider` | `synthetic-decider-v1` (fixture) | `anyjev.Decider.decide` | no | yes | Batch |
 | `openrouter-choice` | `openrouter-jev` | `typesafe/jev-1.14` | `/api/alpha/decisions:typesafe/zdr` | yes | no | Choice |
 | `openrouter-jev` | `openrouter-jev` | `typesafe/jev-1.14-20261014` | `/api/alpha/decisions:typesafe/zdr` | yes | yes | Score, Noul, Batch |
 | `typesafe-choice` | `typesafe-system-one` | `jev-1.14.0` (fixture) | `https://api.typesafe.ai/v1/systemone` | yes | yes | Choice |
 | `typesafe-numeric` | `typesafe-system-one` | `jev-1.14.0` (fixture) | `https://api.typesafe.ai/v1/systemone` | yes | yes | Score, Noul |
+| `local-structured-evaluation` | `local-structured-model` | `synthetic-grounding-v1` (fixture) | `local:grounding` | no | yes | Structured Evaluation |
+
+The local grounding adapter accepts one claim and a finite set of evidence lines. Supported verdicts must cite the supplied evidence. Uncertainty yields abstention. The verdict contributes a grounding check and conveys no authorization to send, alter a draft or promote a skill. The synthetic binding verifies the contract with an injected transport.
 
 TypeSafe exposes its Choice and numeric entry points on one pinned endpoint. The report checks each supported OpenRouter operation for `allow_fallbacks: false`, `zdr: true`, `data_collection: deny` and the exclusive `typesafe/zdr` route. The probe's single-dispatch ceiling covers retry or fallback inside these adapters.
 
