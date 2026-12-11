@@ -240,6 +240,18 @@ Feature: Verified context, learning, decision routing, and skills
     And editing, deleting or revoking it prevents further evaluation with the stale selection
     And the review still requires observed send and reply evidence to determine an outcome
 
+  @FR-FULL-015
+  Scenario: A People review covers the selected saved interaction evidence
+    Given one authorized person has complete saved excerpts, confirmed quotations, pending observations and copied drafts
+    And another person has similarly worded records
+    When the user explicitly requests a review of all saved evidence, one category or one record
+    Then the on-device model receives all eligible evidence in that scope with its source and save time
+    And a category includes only its individually confirmed literal quotations
+    And pending observations, copied drafts and the other person's records are excluded
+    And retrospective findings link to the saved sources and never offer a new reply
+    And oversized selections fail before presenting a partial review
+    And expired, revoked or changed evidence cannot be published
+
   @FR-FULL-016
   Scenario: One observation cannot classify a new contact
     Given a new contact with one authorized response

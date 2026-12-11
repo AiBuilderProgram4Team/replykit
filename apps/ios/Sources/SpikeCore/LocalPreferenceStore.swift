@@ -110,6 +110,30 @@ struct PersonMemoryMatch: Identifiable {
     let observations: [Observation]
 }
 
+struct PersonMemoryReviewSnapshot {
+    enum Selection: Equatable {
+        case all
+        case category(MemoryObservation.Category)
+        case record(UUID)
+    }
+
+    struct Evidence: Equatable {
+        let recordID: UUID
+        let observationPosition: Int?
+        let source: PersonMemory.Source
+        let recordedAt: Date
+        let text: String
+        fileprivate let revision: SHA256.Digest
+    }
+
+    let selection: Selection
+    let evidence: [Evidence]
+    let expiresAt: Date
+    fileprivate let preparedAt: Date
+    fileprivate let personRevision: UUID
+    fileprivate let consent: PreferenceConsent
+}
+
 struct PersonMemoryPage {
     struct Cursor {
         fileprivate let scope: PreferenceScope
@@ -291,6 +315,7 @@ final class LocalPreferenceStore {
         case missingPreference
         case stalePreference
         case stalePersonMemory
+        case personMemoryReviewTooLarge
         case exportTooLarge
         case staleConflict
         case missingGoal
@@ -498,6 +523,57 @@ final class LocalPreferenceStore {
                 try openPersonMemory($0, consent: consent)
             }
         }
+    }
+
+    func preparePersonMemoryReview(_ selection: PersonMemoryReviewSnapshot.Selection, for person: LocalPerson,
+                                   at now: Date) throws -> PersonMemoryReviewSnapshot {
+        try database.transaction {
+            try requirePerson(person)
+            guard let consent = try activeConsent(for: person.scope, at: now) else { throw StoreError.inactiveConsent }
+
+            let records: [PreferenceRecord]
+            if case .record(let id) = selection {
+                guard let record = try personMemoryRecord(id, in: person.scope),
+                      record.createdAt <= now, now < record.expiresAt else { throw StoreError.stalePersonMemory }
+                records = [record]
+            } else {
+                let limit = 500
+                records = try activePersonRecords(for: person.scope, at: now, limit: limit + 1)
+                guard records.count <= limit else { throw StoreError.personMemoryReviewTooLarge }
+            }
+
+            let category: MemoryObservation.Category?
+            if case .category(let selected) = selection { category = selected } else { category = nil }
+            var expiresAt = consent.expiresAt
+            var evidence: [PersonMemoryReviewSnapshot.Evidence] = []
+            for record in records.reversed() {
+                let memory = try openPersonMemory(record, consent: consent)
+                let revision = SHA256.hash(data: record.payload)
+                if memory.source == .confirmedScreenshot, category == nil, let excerpt = memory.observations.first {
+                    evidence.append(.init(recordID: record.id, observationPosition: nil, source: memory.source,
+                                          recordedAt: memory.recordedAt, text: excerpt.summary, revision: revision))
+                    expiresAt = min(expiresAt, record.expiresAt)
+                } else if memory.source.needsObservationReview {
+                    for (position, observation) in memory.observations.enumerated() {
+                        guard let confirmedAt = memory.content.confirmations?[position], confirmedAt <= now,
+                              category == nil || category == observation.category else { continue }
+                        evidence.append(.init(recordID: record.id, observationPosition: position, source: memory.source,
+                                              recordedAt: memory.recordedAt, text: observation.quotation, revision: revision))
+                        expiresAt = min(expiresAt, record.expiresAt)
+                    }
+                }
+            }
+            return .init(selection: selection, evidence: evidence, expiresAt: expiresAt, preparedAt: now,
+                         personRevision: person.revision, consent: consent)
+        }
+    }
+
+    func validatePersonMemoryReview(_ review: PersonMemoryReviewSnapshot, for person: LocalPerson, at now: Date) throws {
+        guard review.consent.scope == person.scope, review.personRevision == person.revision,
+              review.preparedAt <= now, now < review.expiresAt else { throw StoreError.stalePersonMemory }
+        let current = try preparePersonMemoryReview(review.selection, for: person, at: now)
+        guard current.consent == review.consent, current.evidence == review.evidence, current.expiresAt == review.expiresAt
+        else { throw StoreError.stalePersonMemory }
     }
 
     func searchPersonMemory(_ query: PersonMemoryQuery, for person: LocalPerson, at now: Date,
