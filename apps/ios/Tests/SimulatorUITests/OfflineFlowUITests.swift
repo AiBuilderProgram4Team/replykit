@@ -510,6 +510,61 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(excerpt.exists)
     }
 
+    func testPeopleExportRequiresTheNamedPersonAndAnExplicitDestination() {
+        let app = XCUIApplication()
+        app.launch()
+        let personName = "Synthetic Export " + UUID().uuidString.prefix(6)
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-share-reply-fixture"]
+        host.launch()
+        openScreenshotAction(in: host)
+
+        let add = host.buttons["screenshotAddPerson"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8), "The share panel must offer creation with an empty People roster.")
+        scrollTo(add, in: host, upwards: true)
+        add.tap()
+        let name = host.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(personName)
+        host.alerts.buttons["新增並選取"].tap()
+
+        let confirm = host.buttons["screenshotConfirm"]
+        scrollTo(confirm, in: host, upwards: true)
+        tapVisible(confirm, in: host)
+        let status = host.staticTexts["screenshotPeopleMemoryStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 8))
+        XCTAssertTrue(status.label.contains("已加密暫存") && status.label.contains(personName), status.label)
+        XCTAssertNotEqual(app.state, .runningForeground)
+        host.buttons["screenshotCancel"].tap()
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["對象"].tap()
+        let person = app.staticTexts[personName]
+        XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
+        person.tap()
+        let export = app.buttons["exportPersonMemory"]
+        scrollTo(export, in: app, upwards: true)
+        let confirmation = app.alerts["匯出 \(personName) 的對話紀錄？"]
+        let done = app.staticTexts["personMemoryExportComplete"]
+        export.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        let disclosure = confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "所有仍可存取的紀錄")).firstMatch
+        XCTAssertTrue(disclosure.exists)
+        XCTAssertTrue(disclosure.label.contains("已複製的回覆"))
+        XCTAssertTrue(disclosure.label.contains("待確認的整理內容"))
+        XCTAssertTrue(disclosure.label.contains("對話及引用可直接讀取"))
+        confirmation.buttons["取消"].tap()
+        XCTAssertFalse(done.exists)
+
+        export.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["選擇儲存資料夾"].tap()
+        saveExportInLocalFiles(app)
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+    }
+
     func testPeopleSearchFindsOnlyMatchingSavedScreenshotText() {
         let app = XCUIApplication()
         app.launch()

@@ -222,6 +222,27 @@ final class LocalPreferenceStore {
         let preferences: [LocalPreference]
     }
 
+    private struct PersonMemoryExport: Encodable {
+        struct Record: Encodable {
+            struct Observation: Encodable {
+                let category: MemoryObservation.Category
+                let summary: String
+                let quotation: String
+                let confirmedAt: Date?
+            }
+
+            let id: UUID
+            let source: PersonMemory.Source
+            let recordedAt: Date
+            let expiresAt: Date
+            let observations: [Observation]
+        }
+
+        let format = "replykit-person-memory/v1"
+        let personID: UUID
+        let records: [Record]
+    }
+
     private struct CommunicationGoalExport: Encodable {
         struct Entry: Encodable {
             let id: UUID
@@ -270,6 +291,7 @@ final class LocalPreferenceStore {
         case missingPreference
         case stalePreference
         case stalePersonMemory
+        case exportTooLarge
         case staleConflict
         case missingGoal
         case staleGoal
@@ -542,6 +564,42 @@ final class LocalPreferenceStore {
             ORDER BY created_at DESC, id DESC LIMIT \(limit)
             """, scope.bindings + [.date(now), .date(now)] + cursorBindings
         ) { try PreferenceRecord(row: $0, firstColumn: 0) }
+    }
+
+    func withPersonMemoryExport<T>(for person: LocalPerson, consent: PreferenceConsent, clock: () -> Date,
+                                    publish: (Data) throws -> T) throws -> T {
+        guard person.scope == consent.scope else { throw StoreError.inactiveConsent }
+        return try database.transaction {
+            let now = clock()
+            try requirePerson(person)
+            try requireActive(consent, at: now)
+            let recordLimit = 100
+            let records = try activePersonRecords(for: person.scope, at: now, limit: recordLimit + 1)
+            guard records.count <= recordLimit else { throw StoreError.exportTooLarge }
+            let entries = try records.map { record in
+                let memory = try openPersonMemory(record, consent: consent)
+                let observations = try memory.observations.enumerated().map { index, observation in
+                    let confirmedAt = memory.content.confirmations?[index]
+                    guard confirmedAt.map({ $0 <= now }) != false else { throw StoreError.inactiveConsent }
+                    return PersonMemoryExport.Record.Observation(category: observation.category, summary: observation.summary,
+                                                                 quotation: observation.quotation, confirmedAt: confirmedAt)
+                }
+                return PersonMemoryExport.Record(id: memory.id, source: memory.source, recordedAt: memory.recordedAt,
+                                                 expiresAt: record.expiresAt, observations: observations)
+            }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .secondsSince1970
+            encoder.outputFormatting = .sortedKeys
+            let data = try encoder.encode(PersonMemoryExport(personID: person.id, records: entries))
+            guard data.count <= 512 * 1024 else { throw StoreError.exportTooLarge }
+
+            let publishedAt = clock()
+            guard publishedAt >= now, records.allSatisfy({ publishedAt < $0.expiresAt }) else {
+                throw StoreError.inactiveConsent
+            }
+            try requireActive(consent, at: publishedAt)
+            return try publish(data)
+        }
     }
 
     func forgetPersonMemory(_ id: UUID, for person: LocalPerson, at now: Date) throws {

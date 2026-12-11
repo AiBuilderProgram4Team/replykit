@@ -216,6 +216,7 @@ private struct PersonMemoryView: View {
     @State private var organizing: Task<Void, Never>?
     @State private var status: String?
     @State private var confirmRemove = false
+    @State private var fileExport = MemoryFileExportState()
     @State private var filter: MemoryObservation.Category?
     @State private var confirmedMemoryOnly = false
     @FocusState private var editing: Bool
@@ -247,6 +248,7 @@ private struct PersonMemoryView: View {
                     Button("從檔案匯入截圖", systemImage: "folder") { importing = true }
                         .disabled(reading != nil || organizing != nil)
                         .accessibilityIdentifier("personMemoryImportImage")
+                        .fileImporter(isPresented: $importing, allowedContentTypes: [.image], onCompletion: importImage)
                     Button("帶入助理已確認的片段", action: useStagedText)
                         .disabled(reading != nil || organizing != nil)
                     TextField("貼上或核對聊天文字", text: $input, axis: .vertical)
@@ -267,6 +269,14 @@ private struct PersonMemoryView: View {
             }
             if let status { Text(status).accessibilityIdentifier("personMemoryStatus") }
             memorySection
+            if memoryExpiry != nil {
+                Section("匯出") {
+                    Button("匯出此對象的對話紀錄", action: requestExport)
+                        .disabled(fileExport.isBusy)
+                        .accessibilityIdentifier("exportPersonMemory")
+                    fileExport.statusView
+                }
+            }
             Button("移除此對象及其記憶", role: .destructive) { confirmRemove = true }
         }
         .navigationTitle(displayName)
@@ -280,12 +290,22 @@ private struct PersonMemoryView: View {
                 }
             }
         }
+        .modifier(MemoryFileExport(state: $fileExport, canConfirm: canConfirmExport, inScope: isExportInScope))
         .onAppear(perform: reload)
-        .onDisappear(perform: clearPrivateViewState)
+        .onDisappear {
+            fileExport.clear()
+            clearPrivateViewState()
+        }
         .onChange(of: scenePhase) {
-            if scenePhase == .active { reload() } else { clearPrivateViewState() }
+            if scenePhase == .active {
+                reload()
+            } else {
+                if scenePhase == .background { fileExport.clear() }
+                clearPrivateViewState()
+            }
         }
         .onChange(of: ownerID) {
+            fileExport.clear()
             clearPrivateViewState()
             reload()
         }
@@ -295,10 +315,10 @@ private struct PersonMemoryView: View {
             guard let memoryExpiry else { return }
             do { try await Task.sleep(for: .seconds(max(0, memoryExpiry.timeIntervalSinceNow))) }
             catch { return }
+            fileExport.clear()
             clearPrivateViewState()
             reload()
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.image], onCompletion: importImage)
         .onChange(of: photo) {
             guard let selected = photo else { return }
             photo = nil
@@ -312,6 +332,26 @@ private struct PersonMemoryView: View {
         .confirmationDialog("移除此對象及其記憶？", isPresented: $confirmRemove) {
             Button("移除", role: .destructive, action: remove)
         }
+    }
+
+    private func requestExport() {
+        guard scenePhase == .active, UUID(uuidString: ownerID) == person.scope.ownerID else { return }
+        do {
+            guard let store = try LocalMemoryPersistence.open(),
+                  let consent = try store.activeConsent(for: person.scope, at: Date()) else { return }
+            fileExport.prepare(.person(person, consent, displayName: displayName))
+        } catch {
+            status = "目前無法讀取本機記憶。"
+        }
+    }
+
+    private func isExportInScope(_ contents: MemoryFileExportState.Contents) -> Bool {
+        guard case .person(let selected, _, _) = contents else { return false }
+        return selected == person && selected.scope.ownerID == UUID(uuidString: ownerID)
+    }
+
+    private func canConfirmExport(_ contents: MemoryFileExportState.Contents) -> Bool {
+        isExportInScope(contents) && memoryExpiry == contents.consent.expiresAt
     }
 
     private var validInput: Bool {

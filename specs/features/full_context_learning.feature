@@ -178,6 +178,14 @@ Feature: Verified context, learning, decision routing, and skills
     And expiry, deletion or retraction blocks a later copy
 
   @FR-FULL-015
+  Scenario: Exporting one person's memory requires a confirmed scope and destination
+    Given the user is viewing a person with authorized local memory
+    When the user confirms export for that person and chooses a Files folder
+    Then one complete JSON file contains the active records, sources, dates, quotations and confirmation states for that person
+    And the folder receives no conversation data if the consent expires before publication begins
+    And a failed write leaves no incomplete file at the final export path
+
+  @FR-FULL-015
   Scenario: Screenshot sharing offers recent authorized people
     Given ReplyKit has a recent person with authorized local memory
     When the user shares a screenshot and chooses that person before confirming

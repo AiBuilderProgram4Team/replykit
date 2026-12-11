@@ -601,6 +601,127 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.retrievePreferences(matching: "plan", for: consent, at: now))
     }
 
+    func testPersonMemoryExportPreservesSourceAndIndividualReviewWithoutOtherPeople() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic Sam", ownerID: scope.ownerID),
+                                            organizesMemory: true, savesCopies: true, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        for owner in [scope.ownerID, UUID()] {
+            let other = try store.updatePerson(store.createPerson(person.name, ownerID: owner),
+                                                organizesMemory: false, savesCopies: true, at: now)
+            try store.saveCopiedReply(UUID(), text: "Synthetic different contact", for: other, at: now)
+        }
+        let id = UUID()
+        let observations = [
+            MemoryObservation(category: .plan, summary: "Meet at the station", quotation: "At the station?"),
+            MemoryObservation(category: .preference, summary: "Send a text", quotation: "Text me first."),
+        ]
+        try store.saveOrganizedMemory(id, source: .imageText, text: "At the station? Text me first.",
+                                      observations: observations, for: person, consent: consent, at: now)
+        let query = try XCTUnwrap(PersonMemoryQuery(keyword: "", category: .plan))
+        let selected = try XCTUnwrap(store.searchPersonMemory(query, for: person, at: now).entries.first?.observations.first?.review)
+        let confirmedAt = now.addingTimeInterval(0.125)
+        try store.setPersonObservationConfirmation(true, reviewing: selected, for: person, at: confirmedAt)
+        let copy = UUID()
+        try store.saveCopiedReply(copy, text: "Synthetic copied reply", for: person, at: confirmedAt)
+        let retained = try store.updatePerson(person, organizesMemory: false, savesCopies: false, at: confirmedAt)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+
+        XCTAssertThrowsError(try reopened.withPersonMemoryExport(for: retained, consent: consent, clock: { now }) { _ in
+            XCTFail("A confirmation recorded after the current wall-clock time reached publication.")
+        })
+        let data = try reopened.withPersonMemoryExport(for: retained, consent: consent, clock: { confirmedAt }) { $0 }
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(payload.keys), ["format", "personID", "records"])
+        XCTAssertEqual(payload["format"] as? String, "replykit-person-memory/v1")
+        XCTAssertEqual(payload["personID"] as? String, person.id.uuidString)
+        let records = try XCTUnwrap(payload["records"] as? [[String: Any]])
+        XCTAssertEqual(records.compactMap { $0["id"] as? String }, [copy.uuidString, id.uuidString])
+        XCTAssertEqual(records[0]["source"] as? String, "copiedReply")
+        XCTAssertEqual(records[1]["source"] as? String, "imageText")
+        XCTAssertEqual(records[1]["recordedAt"] as? Double, now.timeIntervalSince1970)
+        XCTAssertEqual(records[1]["expiresAt"] as? Double, consent.expiresAt.timeIntervalSince1970)
+        let entries = try XCTUnwrap(records[1]["observations"] as? [[String: Any]])
+        XCTAssertEqual(entries.compactMap { $0["category"] as? String }, ["plan", "preference"])
+        XCTAssertEqual(entries.compactMap { $0["summary"] as? String }, observations.map { $0.summary })
+        XCTAssertEqual(entries.compactMap { $0["quotation"] as? String }, observations.map { $0.quotation })
+        XCTAssertEqual(entries[0]["confirmedAt"] as? Double, confirmedAt.timeIntervalSince1970)
+        XCTAssertNil(entries[1]["confirmedAt"])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(person.name))
+    }
+
+    func testPersonMemoryExportDeniesStalePersonConsentAndClockBeforePublishing() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic", ownerID: scope.ownerID),
+                                            organizesMemory: false, savesCopies: true, at: now)
+        let other = try store.updatePerson(store.createPerson(person.name, ownerID: scope.ownerID),
+                                            organizesMemory: false, savesCopies: true, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        let id = UUID()
+        try store.saveCopiedReply(id, text: "Synthetic reply", for: person, at: now)
+        let reviewed = try store.updatePerson(person, organizesMemory: false, savesCopies: false, at: now)
+
+        for candidate in [other, person] {
+            XCTAssertThrowsError(try store.withPersonMemoryExport(for: candidate, consent: consent, clock: { now }) { _ in
+                XCTFail("An out-of-scope or stale profile reached publication.")
+            })
+        }
+        let unapprovedFile = directory.appending(path: "unapproved-export.json")
+        for changedClock in [consent.expiresAt, now.addingTimeInterval(-1)] {
+            var clock = [now, changedClock].makeIterator()
+            XCTAssertThrowsError(try store.withPersonMemoryExport(
+                for: reviewed, consent: consent, clock: { clock.next() ?? changedClock }
+            ) { data in try data.write(to: unapprovedFile) })
+            XCTAssertFalse(FileManager.default.fileExists(atPath: unapprovedFile.path))
+        }
+        try withDatabase { connection in
+            try store.withPersonMemoryExport(for: reviewed, consent: consent, clock: { now }) { _ in
+                XCTAssertEqual(sqlite3_exec(connection, "DELETE FROM person_memory", nil, nil, nil), SQLITE_BUSY)
+                XCTAssertEqual(sqlite3_exec(connection, "DELETE FROM local_person", nil, nil, nil), SQLITE_BUSY)
+                XCTAssertEqual(sqlite3_exec(connection, "DELETE FROM memory_consent", nil, nil, nil), SQLITE_BUSY)
+            }
+        }
+        try store.revoke(consent)
+        _ = try store.optIn(for: reviewed.scope, until: end, at: now)
+        XCTAssertThrowsError(try store.withPersonMemoryExport(for: reviewed, consent: consent, clock: { now }) { _ in
+            XCTFail("Revoked consent reached publication.")
+        })
+    }
+
+    func testPersonMemoryExportRejectsRecordAndEncodedSizeLimitsWithoutPartialSuccess() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic", ownerID: scope.ownerID),
+                                            organizesMemory: true, savesCopies: true, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        let quote = String(repeating: "\\", count: 300)
+        let summary = String(repeating: "\\", count: 420)
+        let observations = [MemoryObservation.Category.plan, .preference, .boundary, .other].map {
+            MemoryObservation(category: $0, summary: summary, quotation: quote)
+        }
+        for _ in 0..<100 {
+            try store.saveOrganizedMemory(UUID(), source: .text, text: quote, observations: observations,
+                                          for: person, consent: consent, at: now)
+        }
+        XCTAssertThrowsError(try store.withPersonMemoryExport(for: person, consent: consent, clock: { now }) { _ in
+            XCTFail("An oversized JSON payload reached publication.")
+        }) { XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .exportTooLarge) }
+
+        for record in try store.personMemory(for: person, at: now) {
+            try store.forgetPersonMemory(record.id, for: person, at: now)
+        }
+        for _ in 0..<100 {
+            try store.saveCopiedReply(UUID(), text: "Synthetic record", for: person, at: now)
+        }
+        let data = try store.withPersonMemoryExport(for: person, consent: consent, clock: { now }) { $0 }
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual((payload["records"] as? [Any])?.count, 100)
+
+        try store.saveCopiedReply(UUID(), text: "Synthetic extra record", for: person, at: now)
+        XCTAssertThrowsError(try store.withPersonMemoryExport(for: person, consent: consent, clock: { now }) { _ in
+            XCTFail("An oversized batch reached publication.")
+        }) { XCTAssertEqual($0 as? LocalPreferenceStore.StoreError, .exportTooLarge) }
+    }
+
     func testPreferenceExportContainsOnlyCurrentEvidenceFromTheRequestedScope() throws {
         let store = try LocalPreferenceStore(url: url, key: key)
         let consent = try store.optIn(for: scope, until: end, at: now)
