@@ -1184,8 +1184,14 @@ private struct PersonMemoryReviewView: View {
         switch error {
         case ManagedScreenshotSession.Failure.invalidScope:
             "代管授權已失效，或記憶內容已變更。請重新核對後再送出。"
-        case ManagedScreenshotSession.Failure.unavailable, ManagedScreenshotSession.Failure.httpStatus:
-            "OpenRouter 目前無法完成這次請求。請檢查連線或模型設定。"
+        case ManagedScreenshotSession.Failure.httpStatus(401), ManagedScreenshotSession.Failure.httpStatus(403):
+            "代管授權被拒絕。請重新開啟此頁並核對授權。"
+        case ManagedScreenshotSession.Failure.httpStatus(429):
+            "代管服務目前限制這次請求。請確認用量，或稍後再試。"
+        case ManagedScreenshotSession.Failure.unavailable:
+            "目前未收到 ReplyKit 代管服務回應。請確認 iPhone 和 Mac 在同一個網路。"
+        case ManagedScreenshotSession.Failure.httpStatus:
+            "代管服務沒有取得可用的模型回覆。可以重試，或在設定選擇其他模型。"
         case PersonMemoryReviewInput.Failure.inputTooLarge, LocalPreferenceStore.StoreError.personMemoryReviewTooLarge:
             "這個範圍超過代管模型可完整處理的長度。可選擇單一分類或紀錄。"
         default:

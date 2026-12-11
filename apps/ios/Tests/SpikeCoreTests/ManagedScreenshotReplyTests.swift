@@ -5,6 +5,136 @@ final class ManagedScreenshotReplyTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 1_000)
     private let token = String(repeating: "A", count: 43)
 
+    func testOptedInEnrollmentUsesSameFileForBothSurfacesAndFailsClosed() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let appCache = folder.appending(path: "app-cache")
+        let shareCache = folder.appending(path: "share-cache")
+        let group = folder.appending(path: "app-group")
+        for directory in [appCache, shareCache, group] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let fileName = "replykit-managed-test.json"
+        XCTAssertEqual(try ManagedScreenshotSession.enrollmentFile(in: appCache, sharedContainer: group),
+                       appCache.appending(path: fileName))
+        XCTAssertEqual(try ManagedScreenshotSession.enrollmentFile(in: shareCache, sharedContainer: group),
+                       shareCache.appending(path: fileName))
+        try JSONSerialization.data(withJSONObject: enrollment(at: now)).write(to: appCache.appending(path: fileName))
+        XCTAssertNotNil(ManagedScreenshotSession.provisioned(at: now, in: appCache, rememberIn: appCache))
+
+        let shared = group.appending(path: "ReplyKitManagedEnrollment")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: false)
+        let appFile = try ManagedScreenshotSession.enrollmentFile(in: appCache, sharedContainer: group)
+        let shareFile = try ManagedScreenshotSession.enrollmentFile(in: shareCache, sharedContainer: group)
+        XCTAssertEqual(appFile, shared.appending(path: fileName))
+        XCTAssertEqual(shareFile, appFile)
+        XCTAssertTrue(ManagedScreenshotSession.provisioned(at: now, in: appFile.deletingLastPathComponent(), rememberIn: appCache) == nil)
+        try Data("invalid".utf8).write(to: appFile)
+        XCTAssertEqual(try ManagedScreenshotSession.enrollmentFile(in: appCache, sharedContainer: group), appFile)
+        XCTAssertTrue(ManagedScreenshotSession.provisioned(at: now, in: appFile.deletingLastPathComponent(), rememberIn: appCache) == nil)
+        try FileManager.default.removeItem(at: appFile)
+        XCTAssertEqual(try ManagedScreenshotSession.enrollmentFile(in: appCache, sharedContainer: group), appFile)
+        XCTAssertTrue(ManagedScreenshotSession.provisioned(at: now, in: appFile.deletingLastPathComponent(), rememberIn: appCache) == nil)
+
+        try FileManager.default.removeItem(at: shared)
+        try Data().write(to: shared)
+        XCTAssertThrowsError(try ManagedScreenshotSession.enrollmentFile(in: appCache, sharedContainer: group))
+    }
+
+    func testTwoInFlightRenewalsKeepTheSamePublishedCredentialAndRevision() async throws {
+        try await verifyOverlappingRenewals(startingSequence: 3)
+    }
+
+    func testTwoInFlightFiniteRenewalsKeepTheSamePublishedCredentialAndRevision() async throws {
+        try await verifyOverlappingRenewals(startingSequence: nil)
+    }
+
+    private func verifyOverlappingRenewals(startingSequence: Int?) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let timestamp = Date()
+        let renewedToken = String(repeating: "C", count: 43)
+        let response = try JSONSerialization.data(withJSONObject: [
+            "token": renewedToken, "expires_at": timestamp.addingTimeInterval(120).ISO8601Format(),
+        ])
+        let sharedFile = folder.appending(path: "replykit-managed-test.json")
+        try JSONSerialization.data(withJSONObject: enrollment(at: timestamp, sequence: startingSequence)).write(to: sharedFile)
+
+        let (followerStarted, started) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (leaderFinished, finished) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { finished.finish() }
+        async let follower: Void = ManagedScreenshotSession.renew(in: folder) { _, _, stillAuthorized in
+            guard await stillAuthorized() else { throw ManagedScreenshotSession.Failure.invalidScope }
+            started.yield(())
+            started.finish()
+            var iterator = leaderFinished.makeAsyncIterator()
+            _ = await iterator.next()
+            guard await stillAuthorized() else { throw ManagedScreenshotSession.Failure.invalidScope }
+            return response
+        }
+        var iterator = followerStarted.makeAsyncIterator()
+        _ = await iterator.next()
+        try await ManagedScreenshotSession.renew(in: folder) { _, _, stillAuthorized in
+            guard await stillAuthorized() else { throw ManagedScreenshotSession.Failure.invalidScope }
+            return response
+        }
+        let firstRevision = try XCTUnwrap(ManagedScreenshotSession.provisioned(at: Date(), in: folder, rememberIn: folder)).revision
+        finished.yield(())
+        finished.finish()
+        try await follower
+        let second = try XCTUnwrap(ManagedScreenshotSession.provisioned(at: Date(), in: folder, rememberIn: folder))
+        XCTAssertEqual(second.revision, firstRevision)
+        XCTAssertEqual(try second.usageRequest(at: Date()).value(forHTTPHeaderField: "Authorization"), "Bearer \(renewedToken)")
+        let request = try ManagedScreenshotSession.renewalRequest(at: Date(), in: folder)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["sequence"] as? Int, startingSequence.map { $0 + 2 })
+    }
+
+    func testLateRenewalCannotReplaceADifferentCredentialForTheSameSequence() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let timestamp = Date()
+        let firstToken = String(repeating: "C", count: 43)
+        let expiry = timestamp.addingTimeInterval(120).ISO8601Format()
+        let first = try JSONSerialization.data(withJSONObject: ["token": firstToken, "expires_at": expiry])
+        let conflicting = try JSONSerialization.data(withJSONObject: [
+            "token": String(repeating: "D", count: 43), "expires_at": expiry,
+        ])
+        try JSONSerialization.data(withJSONObject: enrollment(at: timestamp))
+            .write(to: folder.appending(path: "replykit-managed-test.json"))
+
+        do {
+            try await ManagedScreenshotSession.renew(in: folder) { _, _, stillAuthorized in
+                try await ManagedScreenshotSession.renew(in: folder) { _, _, _ in first }
+                guard await stillAuthorized() else { throw ManagedScreenshotSession.Failure.invalidScope }
+                return conflicting
+            }
+            XCTFail("Expected a conflicting token to be rejected")
+        } catch ManagedScreenshotSession.Failure.invalidResult {
+        }
+        let saved = try XCTUnwrap(ManagedScreenshotSession.provisioned(at: Date(), in: folder, rememberIn: folder))
+        XCTAssertEqual(try saved.usageRequest(at: Date()).value(forHTTPHeaderField: "Authorization"), "Bearer \(firstToken)")
+    }
+
+    private func enrollment(at time: Date, sequence: Int? = 3) -> [String: Any] {
+        var fields: [String: Any] = [
+            "origin": "https://192.168.1.50:8766", "token": token, "revision": UUID().uuidString,
+            "expiresAt": time.addingTimeInterval(30).ISO8601Format(), "mode": "live", "inputScope": "confirmedImage",
+            "renewalToken": String(repeating: "B", count: 43),
+            "certificate": Data([0]).base64EncodedString(),
+        ]
+        if let sequence {
+            fields["renewalWithoutExpiry"] = true
+            fields["renewalSequence"] = sequence
+        } else {
+            fields["renewalExpiresAt"] = time.addingTimeInterval(300).ISO8601Format()
+        }
+        return fields
+    }
+
     func testUsageOnlyUsesConfirmedPrivateOriginAndValidatesServerCounters() throws {
         let session = try XCTUnwrap(ManagedScreenshotSession(
             origin: "https://gateway.example", token: token, expiresAt: now.addingTimeInterval(30),

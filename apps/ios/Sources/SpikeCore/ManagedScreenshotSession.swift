@@ -87,7 +87,7 @@ struct ManagedScreenshotSession: Sendable {
         let history: [Turn]
     }
 
-    private struct Configuration: Codable {
+    private struct Configuration: Codable, Equatable, Sendable {
         let origin: String
         var token: String
         var revision: UUID
@@ -102,6 +102,22 @@ struct ManagedScreenshotSession: Sendable {
         var renewalSequence: Int?
         let memoryReview: Bool?
         let memoryReply: Bool?
+
+        func refreshed(token: String, expiry: Date, sequence: Int?, revision: UUID) -> Self {
+            var updated = self
+            updated.token = token
+            updated.revision = revision
+            updated.expiresAt = expiry
+            updated.renewalSequence = sequence
+            return updated
+        }
+
+        func isRefresh(of prior: Self, at now: Date, sequence: Int?) -> Bool {
+            guard revision != prior.revision, token != prior.token, token != prior.renewalToken,
+                  now < expiresAt, expiresAt <= now.addingTimeInterval(900),
+                  prior.renewalExpiresAt.map({ expiresAt <= $0 }) ?? true else { return false }
+            return self == prior.refreshed(token: token, expiry: expiresAt, sequence: sequence, revision: revision)
+        }
     }
 
     private struct Renewal {
@@ -127,6 +143,7 @@ struct ManagedScreenshotSession: Sendable {
     private let certificateAuthority: Data?
     private static let responseLimit = 16_384
     private static let memoryReplyResponseLimit = 32_768
+    private static let enrollmentName = "replykit-managed-test.json"
 
     init?(origin: String, token: String, revision: UUID = UUID(), expiresAt: Date,
           certificate: Data? = nil, certificateAuthority: Data? = nil, mode: Mode = .fixture,
@@ -159,15 +176,39 @@ struct ManagedScreenshotSession: Sendable {
         FileManager.default.fileExists(atPath: directory.appending(path: "replykit-prefers-managed").path)
     }
 
-    static func provisioned(at now: Date, in directory: URL = .cachesDirectory,
+    static func enrollmentFile(in privateDirectory: URL, sharedContainer: URL?) throws -> URL {
+        guard let sharedContainer else { return privateDirectory.appending(path: enrollmentName) }
+        let shared = sharedContainer.appending(path: "ReplyKitManagedEnrollment", directoryHint: .isDirectory)
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: shared.path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return privateDirectory.appending(path: enrollmentName)
+        }
+        guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw Failure.invalidScope }
+        return shared.appending(path: enrollmentName)
+    }
+
+    private static func enrollmentFile(in directory: URL?) throws -> URL {
+        if let directory { return directory.appending(path: enrollmentName) }
+        #if DEBUG && os(iOS) && !targetEnvironment(simulator) && !SWIFT_PACKAGE
+        guard let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.local.communication.spike.people")
+        else { throw Failure.invalidScope }
+        return try enrollmentFile(in: .cachesDirectory, sharedContainer: shared)
+        #else
+        return URL.cachesDirectory.appending(path: enrollmentName)
+        #endif
+    }
+
+    static func provisioned(at now: Date, in directory: URL? = nil,
                             rememberIn preferenceDirectory: URL = .applicationSupportDirectory) -> Self? {
         #if targetEnvironment(simulator)
         let simulator = true
         #else
         let simulator = false
         #endif
-        let file = directory.appending(path: "replykit-managed-test.json")
-        guard let (_, fixture) = try? readConfiguration(file) else { return nil }
+        guard let file = try? enrollmentFile(in: directory), let (before, fixture) = try? readConfiguration(file)
+        else { return nil }
         let expired = fixture.expiresAt <= now
         let session = Self(origin: fixture.origin, token: fixture.token, revision: fixture.revision,
                            expiresAt: fixture.expiresAt, certificate: fixture.certificate,
@@ -182,7 +223,10 @@ struct ManagedScreenshotSession: Sendable {
         }
         if expired {
             if renewal(fixture, at: now) == nil {
-                try? FileManager.default.removeItem(at: file)
+                try? coordinateEnrollment(file) {
+                    guard (try? readConfiguration(file).0) == before else { return }
+                    try FileManager.default.removeItem(at: file)
+                }
             }
             return nil
         }
@@ -190,6 +234,8 @@ struct ManagedScreenshotSession: Sendable {
     }
 
     private static func readConfiguration(_ file: URL) throws -> (Data, Configuration) {
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else { throw Failure.invalidScope }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         guard let bytes = try handle.read(upToCount: 16_385), bytes.count <= 16_384 else {
@@ -228,34 +274,45 @@ struct ManagedScreenshotSession: Sendable {
         return Renewal(transport: transport, enrollmentExpiry: enrollmentExpiry, sequence: sequence)
     }
 
-    static func renewalRequest(at now: Date, in directory: URL = .cachesDirectory) throws -> URLRequest {
-        let file = directory.appending(path: "replykit-managed-test.json")
+    static func renewalRequest(at now: Date, in directory: URL? = nil) throws -> URLRequest {
+        let file = try enrollmentFile(in: directory)
         let (_, config) = try readConfiguration(file)
         guard let renewal = renewal(config, at: now) else { throw Failure.invalidScope }
         return try renewal.request()
     }
 
-    static func shouldRenewOnShare(at now: Date, in directory: URL = .cachesDirectory) -> Bool {
-        let file = directory.appending(path: "replykit-managed-test.json")
-        guard let (_, config) = try? readConfiguration(file),
+    static func shouldRenewOnShare(at now: Date, in directory: URL? = nil) -> Bool {
+        guard let file = try? enrollmentFile(in: directory), let (_, config) = try? readConfiguration(file),
               config.expiresAt < now.addingTimeInterval(ManualSnapshot.lifetime) else { return false }
         return renewal(config, at: now)?.sequence != nil
     }
 
-    static func renew(in directory: URL = .cachesDirectory) async throws {
-        let file = directory.appending(path: "replykit-managed-test.json")
+    typealias RenewalExchange = @Sendable (Self, URLRequest, @escaping @Sendable () async -> Bool) async throws -> Data
+
+    static func renew(in directory: URL? = nil,
+                      exchange: RenewalExchange = { session, request, authorize in
+                          try await session.send(request, allowDispatch: authorize)
+                      }) async throws {
+        let file = try enrollmentFile(in: directory)
         let (before, config) = try readConfiguration(file)
         guard let renewal = renewal(config, at: Date()) else { throw Failure.invalidScope }
+        let sequence = renewal.sequence
         let data: Data
         do {
-            data = try await renewal.transport.send(renewal.request()) {
-                (try? readConfiguration(file).0) == before
+            data = try await exchange(renewal.transport, renewal.request()) {
+                guard (try? enrollmentFile(in: directory)) == file,
+                      let (currentBytes, current) = try? readConfiguration(file) else { return false }
+                return currentBytes == before || current.isRefresh(of: config, at: Date(), sequence: sequence)
             }
         } catch Failure.httpStatus(409) {
-            if renewal.sequence == nil, (try? readConfiguration(file).0) == before {
-                var retry = config
-                retry.revision = UUID()
-                try writeConfiguration(retry, to: file)
+            if sequence == nil {
+                try coordinateEnrollment(file) {
+                    guard (try? enrollmentFile(in: directory)) == file,
+                          (try? readConfiguration(file).0) == before else { return }
+                    var retry = config
+                    retry.revision = UUID()
+                    try writeConfiguration(retry, to: file)
+                }
             }
             throw Failure.httpStatus(409)
         }
@@ -267,14 +324,29 @@ struct ManagedScreenshotSession: Sendable {
               Self(origin: config.origin, token: token, expiresAt: expiry,
                    certificate: config.certificate, certificateAuthority: config.certificateAuthority,
                    mode: .live, inputScope: renewal.transport.authorization.inputScope,
-                   allowLoopback: false, now: Date()) != nil,
-              (try? readConfiguration(file).0) == before else { throw Failure.invalidResult }
-        var updated = config
-        updated.token = token
-        updated.revision = UUID()
-        updated.expiresAt = expiry
-        updated.renewalSequence = renewal.sequence
-        try writeConfiguration(updated, to: file)
+                   allowLoopback: false, now: Date()) != nil else { throw Failure.invalidResult }
+        try coordinateEnrollment(file) {
+            guard (try? enrollmentFile(in: directory)) == file else { throw Failure.invalidScope }
+            let (currentBytes, current) = try readConfiguration(file)
+            if currentBytes == before {
+                try writeConfiguration(config.refreshed(token: token, expiry: expiry, sequence: sequence, revision: UUID()), to: file)
+                return
+            }
+            guard current.revision != config.revision,
+                  current == config.refreshed(token: token, expiry: expiry, sequence: sequence, revision: current.revision)
+            else { throw Failure.invalidResult }
+        }
+    }
+
+    private static func coordinateEnrollment(_ file: URL, operation: () throws -> Void) throws {
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &coordinationError) { _ in
+            result = Result(catching: operation)
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw Failure.unavailable }
+        try result.get()
     }
 
     private static func writeConfiguration(_ config: Configuration, to file: URL) throws {
@@ -435,17 +507,17 @@ struct ManagedScreenshotSession: Sendable {
             && expiresAt == other.expiresAt
     }
 
-    static func supportsMemoryReviewRenewal(at now: Date, in directory: URL = .cachesDirectory) -> Bool {
+    static func supportsMemoryReviewRenewal(at now: Date, in directory: URL? = nil) -> Bool {
         renewalAuthorization(at: now, in: directory)?.memoryReview == true
     }
 
-    static func supportsMemoryReplyRenewal(at now: Date, in directory: URL = .cachesDirectory) -> Bool {
+    static func supportsMemoryReplyRenewal(at now: Date, in directory: URL? = nil) -> Bool {
         renewalAuthorization(at: now, in: directory)?.memoryReply == true
     }
 
-    private static func renewalAuthorization(at now: Date, in directory: URL) -> Authorization? {
-        let file = directory.appending(path: "replykit-managed-test.json")
-        guard let (_, config) = try? readConfiguration(file) else { return nil }
+    private static func renewalAuthorization(at now: Date, in directory: URL?) -> Authorization? {
+        guard let file = try? enrollmentFile(in: directory), let (_, config) = try? readConfiguration(file)
+        else { return nil }
         return renewal(config, at: now)?.transport.authorization
     }
 
