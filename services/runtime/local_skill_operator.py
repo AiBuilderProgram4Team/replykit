@@ -26,13 +26,16 @@ from starlette.types import Lifespan
 
 from services.runtime.gateway import _HTTP_FAILURES, _authorized, _error, _read_wire
 from services.runtime.harness import Failure, _decode
+from services.runtime.local_skill_marketplace import (
+    MARKETPLACE_LIMIT, MARKETPLACE_REVIEW_LIMIT, SkillMarketplace, package_summary as _package_summary,
+)
 from services.runtime.skill_checkpoint import (
     _REVISION_LIMIT, ArchiveRevisionGrant, CheckpointDurabilityUncertain, reopen_installed_checkpoint,
     write_installed_checkpoint,
 )
 from services.runtime.skill_exchange import (
     _ARCHIVE_LIMIT, ImportPermit, InstalledSkillSet, SkillExchangeRejected, SkillInstallationApproval, SkillQuarantine,
-    SkillRevisionEvidence, SkillRollbackReview,
+    SkillRollbackReview,
 )
 from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 
@@ -119,15 +122,6 @@ class _ActivationGrant:
     def receipt(self, now: float) -> dict:
         return {"activation_id": str(self.id), "generation": str(self.generation), "pin": asdict(self.pin),
                 "action": self.action, "expires_in": min(_ACTIVATION_LIFETIME, math.ceil(self.expires_at - now))}
-
-
-def _package_summary(package: VerifiedSkillPackage | SkillRevisionEvidence) -> dict:
-    return {
-        "pin": asdict(package.pin), "source": package.source, "source_revision": package.source_revision,
-        "license": package.license, "permissions": sorted(package.permissions),
-        "capabilities": sorted(package.capabilities), "context_requirements": sorted(package.context_requirements),
-        "dependencies": [asdict(pin) for pin in package.dependencies],
-    }
 
 
 class LocalSkillOperator:
@@ -434,7 +428,7 @@ def _receipt(installed: InstalledSkillSet) -> JSONResponse:
 
 def create_app(token: str, operator: LocalSkillOperator | None = None, *,
                pairing: PrivateSkillPairing | None = None, clock: Callable[[], float] = monotonic,
-               lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
+               lifespan: Lifespan[FastAPI] | None = None, marketplace: SkillMarketplace | None = None) -> FastAPI:
     if type(token) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
         raise ValueError("configure a distinct local skill operator bearer")
     expected = token.encode("ascii")
@@ -488,11 +482,7 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             return _error(429, "timeout")
         return _error(_HTTP_FAILURES[raw], raw.value) if isinstance(raw, Failure) else raw
 
-    @app.post("/v1/local-skills/review")
-    async def review_archive(request: Request) -> JSONResponse:
-        data = await read(request, _ARCHIVE_LIMIT, "application/zip")
-        if isinstance(data, JSONResponse):
-            return data
+    def preview_archive(data: bytes) -> JSONResponse:
         try:
             review = operator.review(data, authorize=require_pairing)
         except SkillPairingExpired:
@@ -500,6 +490,37 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
         except SkillExchangeRejected:
             return _error(400, "archive_rejected")
         return _json(review)
+
+    @app.post("/v1/local-skills/review")
+    async def review_archive(request: Request) -> JSONResponse:
+        data = await read(request, _ARCHIVE_LIMIT, "application/zip")
+        return data if isinstance(data, JSONResponse) else preview_archive(data)
+
+    @app.get("/v1/local-skills/marketplace")
+    async def marketplace_catalog(request: Request) -> JSONResponse:
+        denial = request_denial(request)
+        if denial is not None:
+            return denial
+        catalog = marketplace.catalog() if marketplace is not None else {"entries": []}
+        try:
+            require_pairing()
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        return _json(catalog)
+
+    @app.post("/v1/local-skills/marketplace-review")
+    async def marketplace_review(request: Request) -> JSONResponse:
+        if marketplace is None:
+            denial = request_denial(request)
+            return denial if denial is not None else _error(409, "marketplace_entry_unavailable")
+        data = await read(request, MARKETPLACE_REVIEW_LIMIT, "application/json")
+        if isinstance(data, JSONResponse):
+            return data
+        try:
+            archive = marketplace.approved_archive(data)
+        except SkillExchangeRejected:
+            return _error(409, "marketplace_entry_unavailable")
+        return preview_archive(archive)
 
     @app.post("/v1/local-skills/install")
     async def install_archive(request: Request) -> JSONResponse:
@@ -675,6 +696,7 @@ def main() -> None:
     parser.add_argument("--restore-scope", type=UUID)
     parser.add_argument("--approved-revision", action="append", nargs=4, default=[], metavar=("NAME", "VERSION", "SHA256", "ARCHIVE"))
     parser.add_argument("--rollback-revision", nargs=3, metavar=("NAME", "VERSION", "SHA256"))
+    parser.add_argument("--marketplace-revision", action="append", nargs=4, default=[], metavar=("NAME", "VERSION", "SHA256", "ARCHIVE"))
     args = parser.parse_args()
     port_value = os.environ.get("REPLYKIT_SKILL_OPERATOR_PORT", "")
     if re.fullmatch(r"[0-9]{1,5}", port_value) is None or not 1 <= (port := int(port_value)) <= 65535:
@@ -686,6 +708,15 @@ def main() -> None:
         operator = _operator_from_args(args)
     except (OSError, ValueError):
         parser.error("restore requires a verified installed checkpoint and exact approved revision archives")
+    if len(args.marketplace_revision) > MARKETPLACE_LIMIT:
+        parser.error("too many curated marketplace revisions")
+    try:
+        marketplace = SkillMarketplace(tuple(
+            (SkillPackagePin(name, version, digest), _read_approved_archive(Path(filename)))
+            for name, version, digest, filename in args.marketplace_revision
+        ), permission_ceiling=_PERMISSIONS) if args.marketplace_revision else None
+    except (OSError, ValueError):
+        parser.error("marketplace requires bounded, verified archives for exact approved pins")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -712,7 +743,7 @@ def main() -> None:
             issued_at = datetime.now(timezone.utc).replace(microsecond=0)
             pairing = PrivateSkillPairing(args.lan_host, port, args.peer, now, now + _PAIRING_LIFETIME)
             token = secrets.token_urlsafe(32)
-            app = create_app(token, operator=operator, pairing=pairing, lifespan=lifespan)
+            app = create_app(token, operator=operator, pairing=pairing, lifespan=lifespan, marketplace=marketplace)
             _write_pairing(args.pairing_file, pairing, token=token, leaf=leaf, authority=authority, issued_at=issued_at)
         except (OSError, ValueError):
             parser.error("provide valid private addresses, TLS files and a new pairing path")
@@ -720,7 +751,8 @@ def main() -> None:
                                 ssl_certfile=str(args.tls_cert), ssl_keyfile=str(args.tls_key), ssl_keyfile_password="")
     else:
         try:
-            app = create_app(os.environ.get("REPLYKIT_SKILL_OPERATOR_TOKEN", ""), operator=operator, lifespan=lifespan)
+            app = create_app(os.environ.get("REPLYKIT_SKILL_OPERATOR_TOKEN", ""), operator=operator,
+                             lifespan=lifespan, marketplace=marketplace)
         except ValueError:
             parser.error("configure a distinct local skill operator bearer")
         config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, proxy_headers=False)

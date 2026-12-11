@@ -155,6 +155,17 @@ struct SkillOperatorClient: Sendable {
         fileprivate var pairingDigest: SHA256.Digest?
     }
 
+    struct MarketplaceEntry: Decodable, Equatable, Sendable {
+        let package: Package
+        let archiveDigest: String
+        fileprivate var authorization: Data?
+
+        private enum CodingKeys: String, CodingKey {
+            case package
+            case archiveDigest = "archive_digest"
+        }
+    }
+
     struct RollbackReview: Sendable {
         let reviewID: UUID
         let generation: UUID
@@ -208,6 +219,15 @@ struct SkillOperatorClient: Sendable {
         let generation: String
         let packages: [Package]
         let rollback: Pin?
+    }
+
+    private struct MarketplaceResponse: Decodable {
+        let entries: [MarketplaceEntry]
+    }
+
+    private struct MarketplaceReviewRequest: Encodable {
+        let pin: Pin
+        let archive_digest: String
     }
 
     private struct RollbackReviewResponse: Decodable {
@@ -264,6 +284,12 @@ struct SkillOperatorClient: Sendable {
     var usesPrivatePairing: Bool { pairing != nil }
     var identity: Data? {
         pairing.map { Data(HMAC<SHA256>.authenticationCode(for: Data($0.digest), using: Self.identityKey)) }
+    }
+
+    private var marketplaceAuthorization: Data {
+        identity ?? Data(HMAC<SHA256>.authenticationCode(
+            for: Data("\(endpoint.absoluteString)\n\(bearer)".utf8), using: Self.identityKey
+        ))
     }
 
     #if SWIFT_PACKAGE || targetEnvironment(simulator)
@@ -381,6 +407,14 @@ struct SkillOperatorClient: Sendable {
         return catalog
     }
 
+    func marketplace() async throws -> [MarketplaceEntry] {
+        try await decodeMarketplace(send(marketplaceRequest(), limit: Self.catalogResponseLimit))
+    }
+
+    func reviewMarketplace(_ entry: MarketplaceEntry) async throws -> Review {
+        try await decodeMarketplaceReview(send(marketplaceReviewRequest(entry)), entry: entry)
+    }
+
     func reviewRollback(of catalog: Catalog) async throws -> RollbackReview {
         try await Self.decodeRollbackReview(send(rollbackReviewRequest(catalog)), catalog: catalog)
     }
@@ -413,6 +447,18 @@ struct SkillOperatorClient: Sendable {
 
     func installedRequest() -> URLRequest {
         request("installed")
+    }
+
+    func marketplaceRequest() -> URLRequest {
+        request("marketplace")
+    }
+
+    func marketplaceReviewRequest(_ entry: MarketplaceEntry, at now: Date = Date()) throws -> URLRequest {
+        guard authorizesDispatch(at: now), entry.authorization == marketplaceAuthorization else {
+            throw Failure.pairingUnavailable
+        }
+        let body = try JSONEncoder().encode(MarketplaceReviewRequest(pin: entry.package.pin, archive_digest: entry.archiveDigest))
+        return request("marketplace-review", type: "application/json", body: body)
     }
 
     func rollbackReviewRequest(_ catalog: Catalog) throws -> URLRequest {
@@ -482,13 +528,72 @@ struct SkillOperatorClient: Sendable {
     }
 
     static func decodeReview(_ data: Data, archive: Data) throws -> Review {
+        let archiveDigest = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+        return try decodeReview(data, expectedArchiveDigest: archiveDigest)
+    }
+
+    private static func decodeReview(_ data: Data, expectedArchiveDigest: String) throws -> Review {
         guard data.count <= responseLimit else { throw Failure.invalidResponse }
         let review = try JSONDecoder().decode(Review.self, from: data)
-        let archiveDigest = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
-        guard review.archiveDigest == archiveDigest, review.package.isValid,
+        guard review.archiveDigest == expectedArchiveDigest, review.package.isValid,
               review.guidance.utf8.count <= 16_384, review.guidance.hasVisibleText,
               review.isValidInstalledBaseline else { throw Failure.invalidResponse }
         return review
+    }
+
+    func decodeMarketplace(_ data: Data) throws -> [MarketplaceEntry] {
+        guard data.count <= Self.catalogResponseLimit,
+              let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              Set(fields.keys) == ["entries"], let rawEntries = fields["entries"] as? [[String: Any]],
+              rawEntries.count <= 32, rawEntries.allSatisfy({ entry in
+                  Set(entry.keys) == ["package", "archive_digest"] && Self.hasMarketplacePackageShape(entry["package"])
+              }) else { throw Failure.invalidResponse }
+        let decoded = try JSONDecoder().decode(MarketplaceResponse.self, from: data)
+        guard decoded.entries.allSatisfy({ $0.package.isValid && $0.archiveDigest.matchesEntire("[a-f0-9]{64}") }),
+              Set(decoded.entries.map { "\($0.package.pin.name)@\($0.package.pin.version)" }).count == decoded.entries.count
+        else { throw Failure.invalidResponse }
+        let authorization = marketplaceAuthorization
+        return decoded.entries.map { entry in
+            var entry = entry
+            entry.authorization = authorization
+            return entry
+        }
+    }
+
+    func decodeMarketplaceReview(_ data: Data, entry: MarketplaceEntry) throws -> Review {
+        guard entry.authorization == marketplaceAuthorization else { throw Failure.pairingUnavailable }
+        guard data.count <= Self.responseLimit,
+              let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              Set(fields.keys) == ["review_id", "archive_digest", "package", "guidance", "previous_version", "previous_package"],
+              let reviewID = fields["review_id"] as? String, Self.canonicalUUID(reviewID) != nil,
+              Self.hasMarketplacePackageShape(fields["package"]),
+              Self.hasMarketplaceBaselineShape(fields["previous_package"]) else { throw Failure.invalidResponse }
+        var review = try Self.decodeReview(data, expectedArchiveDigest: entry.archiveDigest)
+        guard review.package == entry.package else { throw Failure.invalidResponse }
+        review.pairingDigest = pairing?.digest
+        return review
+    }
+
+    private static func hasMarketplacePackageShape(_ value: Any?) -> Bool {
+        guard let package = value as? [String: Any],
+              Set(package.keys) == ["pin", "source", "source_revision", "license", "permissions",
+                                    "capabilities", "context_requirements", "dependencies"],
+              let dependencies = package["dependencies"] as? [[String: Any]], dependencies.count <= 16
+        else { return false }
+        return hasMarketplacePinShape(package["pin"]) && dependencies.allSatisfy { hasMarketplacePinShape($0) }
+    }
+
+    private static func hasMarketplaceBaselineShape(_ value: Any?) -> Bool {
+        if value is NSNull { return true }
+        guard let package = value as? [String: Any], Set(package.keys) == ["pin", "permissions", "capabilities"] else {
+            return false
+        }
+        return hasMarketplacePinShape(package["pin"])
+    }
+
+    private static func hasMarketplacePinShape(_ value: Any?) -> Bool {
+        guard let pin = value as? [String: Any] else { return false }
+        return Set(pin.keys) == ["name", "version", "digest"]
     }
 
     static func decodeInstallation(_ data: Data, review: Review) throws -> Installation {

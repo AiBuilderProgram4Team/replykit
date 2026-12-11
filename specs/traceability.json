@@ -179,7 +179,9 @@
   },
   "FR-FULL-024": {
     "unit": "U24",
-    "feature": "specs/features/full_context_learning.feature"
+    "feature": "specs/features/full_context_learning.feature",
+    "contracts": ["skill.schema.json"],
+    "evidence": "evidence/U24.md"
   },
   "FR-FULL-025": {
     "unit": "U25",

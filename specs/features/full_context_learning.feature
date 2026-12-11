@@ -530,6 +530,15 @@ Feature: Verified context, learning, decision routing, and skills
     And an offered historical revision still requires a separate rollback confirmation
 
   @FR-FULL-024
+  Scenario: A controlled catalog entry can be reviewed and installed through the existing confirmation
+    Given a private development operator has pinned compatible standalone archives
+    When a paired user looks up a skill and selects its exact listed version
+    Then the catalog shows verified package metadata and does not transmit the archive body
+    And a changed archive digest or unlisted pin cannot begin a review
+    And browsing or reviewing does not install or activate the skill
+    And the user can install the reviewed version through separate confirmation
+
+  @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports
     When a user selects a compatible skill by context, capability or publisher

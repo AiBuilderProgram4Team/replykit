@@ -38,6 +38,90 @@ final class SkillOperatorClientTests: XCTestCase {
         XCTAssertThrowsError(try client.reviewRequest(Data(repeating: 0, count: SkillOperatorClient.archiveLimit + 1)))
     }
 
+    func testMarketplaceListsBoundedExactPackagesAndReviewsTheChosenArchive() throws {
+        let client = try makeClient()
+        let request = client.marketplaceRequest()
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/marketplace")
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.httpBody)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+
+        let wireEntry = marketplaceEntryWire()
+        let catalog = try client.decodeMarketplace(json(["entries": [wireEntry]]))
+        let entry = try XCTUnwrap(catalog.first)
+        XCTAssertEqual(catalog.count, 1)
+        XCTAssertEqual(entry.package.pin.name, "synthetic-pacing")
+        XCTAssertEqual(entry.archiveDigest, wireEntry["archive_digest"] as? String)
+
+        let reviewRequest = try client.marketplaceReviewRequest(entry)
+        XCTAssertEqual(reviewRequest.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/marketplace-review")
+        XCTAssertEqual(reviewRequest.httpMethod, "POST")
+        XCTAssertEqual(reviewRequest.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(reviewRequest.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(reviewRequest.httpBody)) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["pin", "archive_digest"])
+        XCTAssertEqual(body["pin"] as? [String: String], wirePin())
+        XCTAssertEqual(body["archive_digest"] as? String, entry.archiveDigest)
+
+        let reviewWire = wireReview().merging(["review_id": reviewID.uuidString.lowercased()]) { _, new in new }
+        let review = try client.decodeMarketplaceReview(json(reviewWire), entry: entry)
+        XCTAssertEqual(review.package, entry.package)
+        XCTAssertEqual(review.archiveDigest, entry.archiveDigest)
+        XCTAssertEqual(try client.installRequest(review).url?.lastPathComponent, "install")
+
+        let changedLicense = wirePackage().merging(["license": "Apache-2.0"]) { _, new in new }
+        for changedReview in [
+            ["archive_digest": String(repeating: "a", count: 64)], ["package": changedLicense],
+            ["review_id": reviewID.uuidString.uppercased()], ["unexpected": "extra"],
+        ] {
+            XCTAssertThrowsError(try client.decodeMarketplaceReview(
+                json(reviewWire.merging(changedReview) { _, new in new }), entry: entry
+            ))
+        }
+    }
+
+    func testMarketplaceRejectsMalformedOversizedAndAmbiguousListings() throws {
+        let client = try makeClient()
+        let wireEntry = marketplaceEntryWire()
+        let changedDigest = wirePackage().merging(["pin": wirePin(digest: String(repeating: "a", count: 64))]) { _, new in new }
+        let invalidPackage = wirePackage().merging(["unexpected": "extra"]) { _, new in new }
+        let manyEntries = (1...33).map { index in
+            let package = wirePackage().merging(["pin": wirePin(version: "1.0.\(index)")]) { _, new in new }
+            return wireEntry.merging(["package": package]) { _, new in new }
+        }
+        for entries in [
+            [wireEntry, wireEntry], [wireEntry, wireEntry.merging(["package": changedDigest]) { _, new in new }],
+            [wireEntry.merging(["archive_digest": "invalid"]) { _, new in new }],
+            [wireEntry.merging(["package": invalidPackage]) { _, new in new }], manyEntries,
+        ] {
+            XCTAssertThrowsError(try client.decodeMarketplace(json(["entries": entries])))
+        }
+        XCTAssertThrowsError(try client.decodeMarketplace(json(["entries": [], "unexpected": "extra"])))
+        XCTAssertThrowsError(try client.decodeMarketplace(Data(repeating: 32, count: 2_097_153)))
+        XCTAssertTrue(try client.decodeMarketplace(json(["entries": []])).isEmpty)
+    }
+
+    func testMarketplaceReviewRequiresTheSameCurrentPairing() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: SkillOperatorClient.pairingFilename)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let bytes = try json(pairing())
+        try bytes.write(to: file)
+        let client = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        let entry = try XCTUnwrap(client.decodeMarketplace(json(["entries": [marketplaceEntryWire()]])).first)
+        XCTAssertNoThrow(try client.marketplaceReviewRequest(entry, at: now))
+        try (bytes + Data("\n".utf8)).write(to: file)
+        let replacement = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        for contender in [client, replacement, try makeClient()] {
+            XCTAssertThrowsError(try contender.marketplaceReviewRequest(entry, at: now)) {
+                guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else {
+                    return XCTFail("Expected a stale or different pairing to block marketplace review")
+                }
+            }
+        }
+    }
+
     func testPairedReviewUsesOnlyPrivateHTTPSAndExpiresWithTheExactPairingFile() throws {
         let directory = try pairingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -516,6 +600,10 @@ final class SkillOperatorClientTests: XCTestCase {
             "previous_version": NSNull(),
             "previous_package": NSNull(),
         ]
+    }
+
+    private func marketplaceEntryWire() -> [String: Any] {
+        ["package": wirePackage(), "archive_digest": SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()]
     }
 
     private func catalogWire() -> [String: Any] {

@@ -10,6 +10,9 @@ struct SkillArchiveImportView: View {
     @State private var phase = Phase.idle
     @State private var catalogPhase = CatalogPhase.idle
     @State private var activationPhase = ActivationPhase.idle
+    @State private var marketplacePhase = MarketplacePhase.idle
+    @State private var marketplaceQuery = ""
+    @State private var marketplaceCapability: SkillOperatorClient.Capability?
     @State private var isPickerPresented = false
     @State private var isConfirmationPresented = false
     @State private var isRollbackConfirmationPresented = false
@@ -51,6 +54,18 @@ struct SkillArchiveImportView: View {
         }
     }
 
+    private enum MarketplacePhase {
+        case idle
+        case loading
+        case loaded([SkillOperatorClient.MarketplaceEntry])
+        case failed
+
+        var isLoading: Bool {
+            if case .loading = self { return true }
+            return false
+        }
+    }
+
     private enum ActivationPhase {
         case idle
         case reviewing
@@ -70,10 +85,12 @@ struct SkillArchiveImportView: View {
         }
     }
 
-    private var isBusy: Bool { phase.isBusy || catalogPhase.isBusy || activationPhase.isBusy }
+    private var isBusy: Bool { phase.isBusy || catalogPhase.isBusy || activationPhase.isBusy || marketplacePhase.isLoading }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            marketplaceSection
+            Divider().padding(.vertical, 6)
             Text("匯入技能套件").font(.headline).accessibilityAddTraits(.isHeader)
             Button {
                 phase = .idle
@@ -150,12 +167,116 @@ struct SkillArchiveImportView: View {
             operation = nil
             if phase.isBusy { phase = .idle }
             catalogPhase = .idle
+            marketplacePhase = .idle
             if case .deactivating(let skill) = activationPhase {
                 activationPhase = .enabled(skill)
             } else if activationPhase.isBusy {
                 activationPhase = .idle
             }
             discardActivationReview()
+        }
+    }
+
+    private var marketplaceSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("技能市集").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("瀏覽本機審查服務提供的技能，確認版本與權限後再安裝。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            switch marketplacePhase {
+            case .idle:
+                marketplaceLoadButton("瀏覽技能市集")
+            case .loading:
+                ProgressView("正在載入技能市集")
+            case .loaded(let entries):
+                if entries.isEmpty {
+                    Text("市集目前沒有提供技能。")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("skillMarketplaceEmpty")
+                } else {
+                    marketplaceList(entries)
+                }
+                marketplaceLoadButton("重新載入市集")
+            case .failed:
+                Text("無法讀取技能市集。請確認本機審查服務後再試。")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skillMarketplaceFailure")
+                marketplaceLoadButton("重試載入市集")
+            }
+        }
+    }
+
+    private func marketplaceLoadButton(_ title: LocalizedStringKey) -> some View {
+        Button(title, systemImage: "square.grid.2x2", action: loadMarketplace)
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(isBusy)
+            .accessibilityIdentifier("skillMarketplaceLoad")
+    }
+
+    private func marketplaceList(_ entries: [SkillOperatorClient.MarketplaceEntry]) -> some View {
+        let query = marketplaceQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = entries.filter { entry in
+            let package = entry.package
+            if let marketplaceCapability, !package.capabilities.contains(marketplaceCapability) { return false }
+            return query.isEmpty || [package.pin.name, package.pin.version, package.source].contains {
+                $0.localizedStandardContains(query)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            TextField("搜尋名稱、版本或來源", text: $marketplaceQuery)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("skillMarketplaceSearch")
+            Picker("用途", selection: $marketplaceCapability) {
+                Text("全部用途").tag(nil as SkillOperatorClient.Capability?)
+                ForEach([SkillOperatorClient.Capability.reply, .understand, .review], id: \.self) { capability in
+                    Text(actionTitle(capability)).tag(Optional(capability))
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("skillMarketplaceCapability")
+
+            if matches.isEmpty {
+                Text("找不到符合條件的技能。")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skillMarketplaceEmpty")
+            }
+            ForEach(matches, id: \.package.pin) { entry in
+                marketplaceRow(entry)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("skillMarketplaceList")
+    }
+
+    private func marketplaceRow(_ entry: SkillOperatorClient.MarketplaceEntry) -> some View {
+        let package = entry.package
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: package.pin.name).font(.subheadline.weight(.semibold))
+            detail("版本", package.pin.version)
+            detail("來源", package.source)
+            detail("授權條款", package.license)
+            detail("權限需求", listing(package.permissions.map(allowedAccess)))
+            detail("用途", listing(package.capabilities.map(actionTitle)))
+            Button("審查此技能") { reviewMarketplace(entry) }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+                .accessibilityIdentifier("skillMarketplaceReview-\(package.pin.name)-\(package.pin.version)")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func allowedAccess(_ permission: SkillOperatorClient.Permission) -> String {
+        switch permission {
+        case .selectedContext: String(localized: "已選取的對話")
+        case .scopedMemory: String(localized: "指定對象的記憶")
+        case .personalPreferences: String(localized: "個人偏好")
+        case .scopedOutcomes: String(localized: "指定對象的互動結果")
         }
     }
 
@@ -454,6 +575,39 @@ struct SkillArchiveImportView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 phase = .failed("本機審查未通過。請確認套件格式與審查服務狀態，再選擇 ZIP。")
+            }
+        }
+    }
+
+    private func loadMarketplace() {
+        guard !isBusy else { return }
+        marketplacePhase = .loading
+        operation = Task {
+            do {
+                let entries = try await client.marketplace()
+                try Task.checkCancellation()
+                marketplacePhase = .loaded(entries)
+            } catch {
+                guard !Task.isCancelled else { return }
+                marketplacePhase = .failed
+            }
+        }
+    }
+
+    private func reviewMarketplace(_ entry: SkillOperatorClient.MarketplaceEntry) {
+        guard !isBusy else { return }
+        discardActivationReview()
+        catalogPhase = .idle
+        marketplacePhase = .idle
+        phase = .reviewing
+        operation = Task {
+            do {
+                let receipt = try await client.reviewMarketplace(entry)
+                try Task.checkCancellation()
+                phase = .reviewed(receipt)
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .failed("無法審查市集技能。請重新載入市集後再試。")
             }
         }
     }

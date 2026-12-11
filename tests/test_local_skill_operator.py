@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+from services.runtime.local_skill_marketplace import SkillMarketplace
 from services.runtime.local_skill_operator import LocalSkillOperator, create_app
 from services.runtime.skill_exchange import SkillExchangeRejected, _archive_bytes
 from services.runtime.skill_package import SkillPackagePin
@@ -93,6 +94,42 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         return await self.post(f"/v1/local-skills/{command}", json.dumps({
             id_key: ticket[id_key], "generation": ticket["generation"],
         }).encode(), **transport)
+
+    async def test_marketplace_discovery_and_exact_preview_share_the_explicit_install_gate(self):
+        bundle = archive()
+        pin = SkillPackagePin(**LocalSkillOperator().review(bundle)["package"]["pin"])
+        marketplace = SkillMarketplace(((pin, bundle),), permission_ceiling=frozenset({"selected_context"}))
+        self.app = create_app(self.token, self.operator, marketplace=marketplace)
+        catalog_path = "/v1/local-skills/marketplace"
+        review_path = "/v1/local-skills/marketplace-review"
+        self.assertEqual((await self.post(catalog_path, b"", token="wrong", method="GET"))[0], 401)
+        status, catalog, reads = await self.post(catalog_path, b"", method="GET")
+        self.assertEqual((status, reads), (200, 0))
+        entry, = catalog["entries"]
+        request = {"pin": entry["package"]["pin"], "archive_digest": entry["archive_digest"]}
+        self.assertEqual((await self.post(review_path, json.dumps(request).encode(), token="wrong"))[::2], (401, 0))
+        self.assertEqual((await self.post(review_path, json.dumps(request | {"archive_digest": "0" * 64}).encode()))[0], 409)
+        status, preview, _ = await self.post(review_path, json.dumps(request).encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(preview["package"], entry["package"])
+        self.assertEqual(self.operator.installed.pins, ())
+        self.assertEqual((await self.confirm(preview))[0], 200)
+        self.assertEqual(self.operator.installed.pins, (pin,))
+
+    async def test_marketplace_catalog_is_withheld_if_pairing_expires_during_assembly(self):
+        catalog = SkillMarketplace((), permission_ceiling=frozenset({"selected_context"}))
+        self.pair_operator(marketplace=catalog)
+
+        def expired_catalog():
+            self.now += 120
+            return {"entries": []}
+
+        with patch.object(catalog, "catalog", side_effect=expired_catalog):
+            status, _, reads = await self.post(
+                "/v1/local-skills/marketplace", b"", method="GET", peer="192.168.40.81",
+                host=b"192.168.40.12:8767", scheme="https",
+            )
+        self.assertEqual((status, reads), (403, 0))
 
     async def test_operator_restart_reopens_exact_installed_state_under_fresh_authority(self):
         first, second, unpublished = archive(), archive(version="2.0.0"), archive(version="3.0.0")
@@ -497,12 +534,12 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(status, denial)
                 self.assertEqual(self.operator.installed, original)
 
-    def pair_operator(self, lifetime=120):
+    def pair_operator(self, lifetime=120, *, marketplace=None):
         from services.runtime.local_skill_operator import PrivateSkillPairing
 
         pairing = PrivateSkillPairing(IPv4Address("192.168.40.12"), 8767, IPv4Address("192.168.40.81"),
                                       self.now, self.now + lifetime)
-        self.app = create_app(self.token, self.operator, pairing=pairing, clock=lambda: self.now)
+        self.app = create_app(self.token, self.operator, pairing=pairing, clock=lambda: self.now, marketplace=marketplace)
 
     async def test_new_review_expiry_and_wrong_digest_cannot_install(self):
         _, first, _ = await self.review(archive())
