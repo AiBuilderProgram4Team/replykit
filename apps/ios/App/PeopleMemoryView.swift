@@ -271,6 +271,15 @@ private struct PersonMemoryView: View {
         }
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if editing {
+                    Button("完成編輯", systemImage: "keyboard.chevron.compact.down") { editing = false }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("personMemoryFinishEditing")
+                }
+            }
+        }
         .onAppear(perform: reload)
         .onDisappear(perform: clearPrivateViewState)
         .onChange(of: scenePhase) {

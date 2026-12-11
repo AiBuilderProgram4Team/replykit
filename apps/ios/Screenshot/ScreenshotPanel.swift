@@ -120,6 +120,14 @@ struct ScreenshotPanel: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
+            if isEditing {
+                Button { isEditing = false } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("完成編輯")
+                .accessibilityIdentifier("screenshotFinishEditing")
+            }
             #if DEBUG
             if model.prefersManagedPath {
                 Button {

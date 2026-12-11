@@ -37,9 +37,9 @@ final class OfflineFlowUITests: XCTestCase {
         excerpt.tap()
         excerpt.typeText(" TODAY")
         XCTAssertTrue((excerpt.value as? String)?.contains("TODAY") == true)
+        finishEditing(using: "screenshotFinishEditing", in: host)
         let confirm = host.buttons["screenshotConfirm"]
-        scrollTo(confirm, in: host, upwards: true)
-        confirm.tap()
+        tapVisible(confirm, in: host)
 
         let confirmedExcerpt = host.staticTexts["screenshotConfirmedExcerpt"]
         XCTAssertTrue(confirmedExcerpt.waitForExistence(timeout: 5))
@@ -432,8 +432,8 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         input.tap()
         input.typeText("Meet at the library on Friday at 3 pm. I prefer short messages.")
+        finishEditing(using: "personMemoryFinishEditing", in: app)
         let confirm = app.buttons["確認片段屬於此對象並整理"]
-        scrollTo(confirm, in: app, upwards: true)
         tapVisible(confirm, in: app)
         let result = app.staticTexts["personMemoryStatus"]
         XCTAssertTrue(result.waitForExistence(timeout: 30))
@@ -444,9 +444,12 @@ final class OfflineFlowUITests: XCTestCase {
         } else {
             XCTContext.runActivity(named: "On-device model saved categorized memory with provenance") { _ in
                 XCTAssertTrue(result.label.contains("已整理到"), result.label)
-                XCTAssertTrue(app.staticTexts.containing(
+                let entry = app.descendants(matching: .any)["personMemoryEntry"].firstMatch
+                scrollTo(entry, in: app, upwards: true)
+                let provenance = app.staticTexts.containing(
                     NSPredicate(format: "label CONTAINS %@", "模型整理待確認")
-                ).firstMatch.exists)
+                ).firstMatch
+                XCTAssertTrue(provenance.waitForExistence(timeout: 5))
             }
         }
         chooseSyntheticSessionImage(in: app, using: "personMemoryImportImage")
@@ -1393,9 +1396,7 @@ final class OfflineFlowUITests: XCTestCase {
         app.buttons["startLocalSession"].tap()
 
         let region = app.descendants(matching: .any)["sessionImageRegion"].firstMatch
-        scrollTo(region, in: app, upwards: false)
-        region.tap()
-        app.buttons["自訂矩形"].firstMatch.tap()
+        selectSessionPicker("自訂矩形", picker: region, in: app, upwards: false)
 
         for (edge, adjustment, taps) in [
             ("Left", "Increment", 1), ("Top", "Increment", 1),
@@ -1525,7 +1526,8 @@ final class OfflineFlowUITests: XCTestCase {
     private func chooseSyntheticSessionImage(in app: XCUIApplication, using identifier: String = "chooseSessionImage") {
         let choose = app.buttons[identifier]
         scrollTo(choose, in: app, upwards: false)
-        choose.tap()
+        XCTAssertTrue(choose.isEnabled)
+        tapVisible(choose, in: app)
         let fixture = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "ReplyKit-Synthetic-Context")).firstMatch
         if !fixture.waitForExistence(timeout: 2) {
@@ -2124,6 +2126,13 @@ final class OfflineFlowUITests: XCTestCase {
             }
         }
         XCTAssertTrue(element.isHittable)
+    }
+
+    private func finishEditing(using identifier: String, in app: XCUIApplication) {
+        let finish = app.buttons[identifier]
+        XCTAssertTrue(finish.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        finish.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.wait(for: \.exists, toEqual: false, timeout: 5))
     }
 
     private func tapVisible(_ element: XCUIElement, in app: XCUIApplication) {
