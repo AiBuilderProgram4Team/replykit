@@ -395,12 +395,36 @@ struct ManagedScreenshotSession: Sendable {
         let request = try followUpRequest(id: id, workspaceID: workspaceID, excerpt: excerpt, question: question,
                                           previous: previous, at: Date())
         let data = try await send(request, allowDispatch: allowDispatch)
+        return try Self.followUpAnswer(from: data, for: id, question: question)
+    }
+
+    static func followUpAnswer(from data: Data, for id: UUID, question: String) throws -> String {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: String],
               Set(object.keys) == ["request_id", "mode", "answer"],
               object["request_id"].flatMap(UUID.init(uuidString:)) == id, object["mode"] == Mode.live.rawValue,
               let answer = object["answer"], answer.utf8.count <= 1_500,
               !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.invalidResult }
+        let questionKey = followUpKey(question)
+        if questionKey.hasSuffix("?") || questionKey.unicodeScalars.count >= 8,
+           questionKey == followUpKey(answer) { throw Failure.followUpUnanswered }
         return answer
+    }
+
+    private static func followUpKey(_ text: String) -> String {
+        let folded = text.precomposedStringWithCompatibilityMapping
+            .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        let value = folded.unicodeScalars.split { $0.properties.isWhitespace }.map { String($0) }.joined(separator: " ")
+        let quotes: [Character: Character] = ["\"": "\"", "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"]
+        if value.count >= 2, let first = value.first, let last = quotes[first], last == value.last {
+            return value.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
+    }
+
+    fileprivate static let followUpErrorLimit = 128
+
+    fileprivate static func followUpFailure(from data: Data) -> Failure {
+        data == Data(#"{"error":"follow_up_unanswered"}"#.utf8) ? .followUpUnanswered : .httpStatus(502)
     }
 
     func usageRequest(change: UsageChange? = nil, at now: Date) throws -> URLRequest {
@@ -479,15 +503,19 @@ struct ManagedScreenshotSession: Sendable {
         let session = URLSession(configuration: configuration, delegate: ManagedScreenshotTransport(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
-        guard let response = response as? HTTPURLResponse, response.url == request.url,
-              response.mimeType == "application/json", response.expectedContentLength <= Self.responseLimit
-        else { throw Failure.unavailable }
-        guard response.statusCode == 200 else { throw Failure.httpStatus(response.statusCode) }
+        guard let response = response as? HTTPURLResponse, response.url == request.url else { throw Failure.unavailable }
+        let mayBeUnanswered = response.statusCode == 502 && request.url?.lastPathComponent == "follow-up"
+        let limit = mayBeUnanswered ? Self.followUpErrorLimit : Self.responseLimit
+        guard response.mimeType == "application/json", response.expectedContentLength <= limit else {
+            throw mayBeUnanswered ? Failure.httpStatus(502) : Failure.unavailable
+        }
+        guard response.statusCode == 200 || mayBeUnanswered else { throw Failure.httpStatus(response.statusCode) }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < Self.responseLimit else { throw Failure.invalidResult }
+            guard data.count < limit else { throw mayBeUnanswered ? Failure.httpStatus(502) : Failure.invalidResult }
             data.append(byte)
         }
+        if mayBeUnanswered { throw Self.followUpFailure(from: data) }
         return data
     }
 
@@ -543,6 +571,7 @@ struct ManagedScreenshotSession: Sendable {
 
     enum Failure: Error {
         case invalidScope, unavailable, invalidResult
+        case followUpUnanswered
         case httpStatus(Int)
     }
 }
@@ -602,7 +631,9 @@ enum ManagedPinnedGateway {
             while received.count <= maximum {
                 let (chunk, complete) = try await receive(connection, limit: min(4_096, maximum + 1 - received.count))
                 received.append(chunk)
-                if complete { return try decodeResponse(received, limit: limit) }
+                if complete {
+                    return try decodeResponse(received, limit: limit, followUp: url.lastPathComponent == "follow-up")
+                }
             }
             throw Failure.invalidResult
         } onCancel: {
@@ -649,7 +680,7 @@ enum ManagedPinnedGateway {
         }
     }
 
-    static func decodeResponse(_ data: Data, limit: Int) throws -> Data {
+    static func decodeResponse(_ data: Data, limit: Int, followUp: Bool = false) throws -> Data {
         guard let boundary = data.range(of: Data("\r\n\r\n".utf8)), boundary.lowerBound <= maximumHeaderBytes,
               let header = String(data: data[..<boundary.lowerBound], encoding: .ascii) else { throw Failure.invalidResult }
         let lines = header.components(separatedBy: "\r\n")
@@ -657,17 +688,21 @@ enum ManagedPinnedGateway {
         let statusFields = statusLine.split(separator: " ", maxSplits: 2)
         guard statusFields.count >= 2, statusFields[0] == "HTTP/1.1", statusFields[1].count == 3,
               let status = Int(statusFields[1]) else { throw Failure.invalidResult }
-        guard status == 200 else { throw Failure.httpStatus(status) }
+        let mayBeUnanswered = status == 502 && followUp
+        guard status == 200 || mayBeUnanswered else { throw Failure.httpStatus(status) }
         let fields = lines.dropFirst().map { $0.split(separator: ":", maxSplits: 1).map(String.init) }
-        guard !fields.contains(where: { $0.first?.lowercased() == "transfer-encoding" }) else { throw Failure.invalidResult }
+        let invalidBody: Failure = mayBeUnanswered ? .httpStatus(502) : .invalidResult
+        guard !fields.contains(where: { $0.first?.lowercased() == "transfer-encoding" }) else { throw invalidBody }
         let contentLength = fields.filter { $0.first?.lowercased() == "content-length" }
         let contentType = fields.filter { $0.first?.lowercased() == "content-type" }
         let body = data[boundary.upperBound...]
+        let bodyLimit = mayBeUnanswered ? min(limit, ManagedScreenshotSession.followUpErrorLimit) : limit
         guard contentLength.count == 1, contentLength[0].count == 2,
               Int(contentLength[0][1].trimmingCharacters(in: .whitespaces)) == body.count,
-              body.count <= limit, contentType.count == 1, contentType[0].count == 2,
+              body.count <= bodyLimit, contentType.count == 1, contentType[0].count == 2,
               contentType[0][1].trimmingCharacters(in: .whitespaces).lowercased() == "application/json"
-        else { throw Failure.invalidResult }
+        else { throw invalidBody }
+        if mayBeUnanswered { throw ManagedScreenshotSession.followUpFailure(from: Data(body)) }
         return Data(body)
     }
 }

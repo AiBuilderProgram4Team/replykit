@@ -46,6 +46,15 @@ Feature: Explicit model reply for a confirmed excerpt
     And the AI answer appears in the same discussion
     And changing or revoking the workspace prevents the old follow-up from being displayed
 
+  Scenario: A managed follow-up that repeats the question is unanswered
+    Given the user asks a question about a confirmed managed screenshot workspace
+    When the model only repeats a question ending in a question mark or an unpunctuated longer question
+    And the answer changes only casing, spacing, width or enclosing quotes
+    Then the Gateway returns an unanswered error without including the repeated question
+    And the app keeps the question editable, with no assistant turn or repeat dispatch
+    And the attempted dispatch still counts against the current allowance
+    And a new authorized follow-up can return a real answer, including a short confirmation
+
   Scenario: Confirm an image for direct vision analysis
     Given an iPhone has the explicitly provisioned private image scope
     When the user shares one screenshot to ReplyKit

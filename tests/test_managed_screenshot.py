@@ -911,6 +911,38 @@ class ManagedScreenshotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.request(body | variation, path=path, scheme="https"))[0], 400)
         self.assertEqual(transport.await_count, 3)
 
+    async def test_follow_up_does_not_publish_a_question_echo_and_allows_a_new_request(self):
+        excerpt = "對方：我們改到四點，好嗎？"
+        workspace_id = str(uuid4())
+        follow = {"path": "/v1/managed/follow-up", "scheme": "https"}
+        body = {"request_id": str(uuid4()), "workspace_id": workspace_id, "excerpt": excerpt,
+                "question": "How should I reply?", "history": []}
+        echo = self.follow_up_responses()
+        echo[-1]["choices"][0]["message"]["content"] = json.dumps({"answer": "「 ＨＯＷ  SHOULD\nI REPLY？ 」"})
+        useful = self.follow_up_responses()
+        useful[-1]["choices"][0]["message"]["content"] = json.dumps({"answer": "可以。"})
+        brief = self.follow_up_responses()
+        brief[-1]["choices"][0]["message"]["content"] = json.dumps({"answer": "可以"})
+        transport = self.configure_live(self.workspace_responses() + echo + useful + brief,
+                                        allow_confirmed_excerpts=True, live_dispatches=4)
+        self.assertEqual((await self.request({"request_id": workspace_id, "excerpt": excerpt},
+                                            path="/v1/managed/workspace", scheme="https"))[0], 200)
+        status, result, _ = await self.request(body, **follow)
+        self.assertEqual((status, result), (502, {"error": "follow_up_unanswered"}))
+        self.assertEqual(transport.await_count, 6)
+        self.assertEqual((await self.request(body, **follow))[0], 409)
+        self.assertEqual(transport.await_count, 6)
+
+        next_id = str(uuid4())
+        status, result, _ = await self.request(body | {"request_id": next_id, "question": "可以？"}, **follow)
+        self.assertEqual((status, result), (200, {"request_id": next_id, "mode": "live", "answer": "可以。"}))
+        self.assertEqual(transport.await_count, 9)
+        brief_id = str(uuid4())
+        status, result, _ = await self.request(body | {"request_id": brief_id, "question": "可以"}, **follow)
+        self.assertEqual((status, result), (200, {"request_id": brief_id, "mode": "live", "answer": "可以"}))
+        self.assertEqual((await self.request(body | {"request_id": str(uuid4())}, **follow))[0], 429)
+        self.assertEqual(transport.await_count, 12)
+
     async def test_follow_up_bounds_the_combined_model_wire_without_consuming_a_dispatch(self):
         excerpt = "a" * 2048
         workspace_id = str(uuid4())

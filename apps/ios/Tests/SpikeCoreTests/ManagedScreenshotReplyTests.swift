@@ -206,6 +206,27 @@ final class ManagedScreenshotReplyTests: XCTestCase {
         }
     }
 
+    func testPinnedGatewayDistinguishesAnUnansweredFollowUpFromOther502s() throws {
+        func response(_ body: String, type: String = "application/json") -> Data {
+            Data("HTTP/1.1 502 Bad Gateway\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)".utf8)
+        }
+        let unanswered = response(#"{"error":"follow_up_unanswered"}"#)
+        XCTAssertThrowsError(try ManagedPinnedGateway.decodeResponse(unanswered, limit: 1_500, followUp: true)) {
+            guard case .followUpUnanswered? = $0 as? ManagedScreenshotSession.Failure else {
+                return XCTFail("The exact failure on the follow-up route should be actionable")
+            }
+        }
+        let ambiguous = response(#"{"error":"upstream","error":"follow_up_unanswered"}"#)
+        for (data, followUp) in [(unanswered, false), (response("{}"), true), (ambiguous, true),
+                                 (response("<h1>Bad Gateway</h1>", type: "text/html"), true)] {
+            XCTAssertThrowsError(try ManagedPinnedGateway.decodeResponse(data, limit: 1_500, followUp: followUp)) {
+                guard case .httpStatus(502)? = $0 as? ManagedScreenshotSession.Failure else {
+                    return XCTFail("Other 502s must remain transport errors")
+                }
+            }
+        }
+    }
+
     func testEditableWorkspaceHasModelChosenInterpretationsAndReplyReactions() throws {
         let id = UUID()
         let output: [String: Any] = [
@@ -290,6 +311,30 @@ final class ManagedScreenshotReplyTests: XCTestCase {
         XCTAssertEqual(history.count, 1)
         XCTAssertEqual(history[0]["question"]?.utf8.count, 279)
         XCTAssertEqual(body["question"] as? String, "我要先確認地點嗎？")
+    }
+
+    func testFollowUpResponseRejectsLiteralQuestionEchoButRetainsRealAnswers() throws {
+        let id = UUID()
+        func response(_ answer: String, for requestID: UUID = id) throws -> Data {
+            try JSONEncoder().encode(["request_id": requestID.uuidString, "mode": "live", "answer": answer])
+        }
+        let echo = try response("「 ＨＯＷ  SHOULD\nI REPLY？ 」")
+        XCTAssertThrowsError(try ManagedScreenshotSession.followUpAnswer(from: echo, for: id, question: "How should I reply?")) {
+            guard case .followUpUnanswered? = $0 as? ManagedScreenshotSession.Failure else {
+                return XCTFail("An echoed question must be rejected as unanswered")
+            }
+        }
+        let confirmation = try response("可以。")
+        XCTAssertEqual(try ManagedScreenshotSession.followUpAnswer(from: confirmation, for: id, question: "可以？"), "可以。")
+        XCTAssertEqual(try ManagedScreenshotSession.followUpAnswer(from: response("可以"), for: id, question: "可以"), "可以")
+        XCTAssertThrowsError(try ManagedScreenshotSession.followUpAnswer(from: response("ΟΣ?"), for: id, question: "ος？"))
+        let accented = "A \u{0301} B?"
+        XCTAssertEqual(try ManagedScreenshotSession.followUpAnswer(from: response(accented), for: id, question: "A B?"), accented)
+        let groundedAnswer = "「何時？」這句是在問時間，可以請他確認是不是四點。"
+        XCTAssertEqual(try ManagedScreenshotSession.followUpAnswer(from: response(groundedAnswer), for: id, question: "何時？"),
+                       groundedAnswer)
+        XCTAssertThrowsError(try ManagedScreenshotSession.followUpAnswer(from: response("可以。", for: UUID()),
+                                                                        for: id, question: "可以？"))
     }
 
     func testFollowUpRejectsTextThatExceedsTwiceEscapedProviderWire() throws {

@@ -861,6 +861,8 @@ final class ScreenshotPanelModel: ObservableObject {
                 if approval.managedMode != nil {
                     if let urlError = error as? URLError {
                         notice = "ReplyKit 代管連線失敗（\(urlError.errorCode)）。"
+                    } else if case .followUpUnanswered? = error as? ManagedScreenshotSession.Failure {
+                        notice = "代管 AI 這次沒有提供可用回答，請改寫問題後再試。"
                     } else if case let .httpStatus(status)? = error as? ManagedScreenshotSession.Failure {
                         notice = status == 429 ? "代管 AI 的使用額度已達上限。" : "ReplyKit 代管服務無法回覆（HTTP \(status)）。"
                     } else {

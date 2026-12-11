@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from hmac import compare_digest, digest
 from pathlib import Path
 from time import monotonic as _monotonic
+from unicodedata import normalize
 from uuid import UUID, uuid4
 
 import uvicorn
@@ -105,6 +106,14 @@ def _request_input(raw: bytes, *, follow_up: bool, image: bool, allow_language: 
     if not isinstance(content, str):
         raise ValueError
     return _request_uuid(request["request_id"]), content, request
+
+
+def _follow_up_key(text: str) -> str:
+    value = " ".join(normalize("NFKC", text).casefold().split())
+    quotes = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
+    if len(value) >= 2 and quotes.get(value[0]) == value[-1]:
+        return value[1:-1].strip()
+    return value
 
 
 async def _read_demo_settings(request: Request, *, fields: set[str], limit: int = 64) -> dict | JSONResponse:
@@ -364,6 +373,9 @@ def create_managed_screenshot_app(
             if follow_up:
                 if generated.answer is None:
                     return _error(503, "provider_unavailable")
+                question_key = _follow_up_key(body["question"])
+                if (question_key.endswith("?") or len(question_key) >= 8) and question_key == _follow_up_key(generated.answer):
+                    return _error(502, "follow_up_unanswered")
                 return JSONResponse(response | {"answer": generated.answer}, headers={"Cache-Control": "no-store"})
             if workspace and not generated.sections:
                 return _error(503, "provider_unavailable")
