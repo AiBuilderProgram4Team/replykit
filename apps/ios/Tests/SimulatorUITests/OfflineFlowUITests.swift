@@ -466,6 +466,67 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(excerpt.exists)
     }
 
+    func testPeopleSearchFindsOnlyMatchingSavedScreenshotText() {
+        let app = XCUIApplication()
+        app.launch()
+        let personName = "Synthetic Search " + UUID().uuidString.prefix(6)
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-share-reply-fixture"]
+        host.launch()
+        openScreenshotAction(in: host)
+
+        let add = host.buttons["screenshotAddPerson"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        scrollTo(add, in: host, upwards: true)
+        add.tap()
+        let name = host.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(personName)
+        host.alerts.buttons["新增並選取"].tap()
+        let confirm = host.buttons["screenshotConfirm"]
+        scrollTo(confirm, in: host, upwards: true)
+        tapVisible(confirm, in: host)
+        let pending = host.staticTexts["screenshotPeopleMemoryStatus"]
+        XCTAssertTrue(pending.waitForExistence(timeout: 8))
+        XCTAssertTrue(pending.label.contains("已加密暫存") && pending.label.contains(personName), pending.label)
+        host.buttons["screenshotCancel"].tap()
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["對象"].tap()
+        let person = app.staticTexts[personName]
+        XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
+        person.tap()
+
+        let organize = app.switches["organizePersonMemory"]
+        XCTAssertTrue(organize.waitForExistence(timeout: 5))
+        XCTAssertEqual(organize.value as? String, "1")
+        organize.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        XCTAssertEqual(organize.value as? String, "0")
+
+        let keyword = app.textFields["personMemorySearchQuery"]
+        scrollTo(keyword, in: app, upwards: true)
+        keyword.tap()
+        keyword.typeText("NO SUCH KEYWORD\n")
+        let empty = app.staticTexts["personMemoryEmpty"]
+        scrollTo(empty, in: app, upwards: true)
+        XCTAssertEqual(empty.label, "沒有符合的對話紀錄。")
+        XCTAssertFalse(app.descendants(matching: .any)["personMemoryEntry"].exists)
+
+        let clear = app.buttons["personMemoryClearSearch"]
+        scrollTo(clear, in: app, upwards: false)
+        clear.tap()
+        scrollTo(keyword, in: app, upwards: false)
+        keyword.tap()
+        keyword.typeText("THREE\n")
+        let original = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已儲存截圖文字")).firstMatch
+        scrollTo(original, in: app, upwards: true)
+        XCTAssertTrue(original.exists)
+        XCTAssertFalse(empty.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "MEET AT THREE")).firstMatch.exists)
+    }
+
     func testScreenshotShareCanSaveAfterViewingReplies() {
         let app = XCUIApplication()
         app.launch()

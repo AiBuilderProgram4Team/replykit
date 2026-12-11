@@ -44,6 +44,47 @@ struct PersonMemory: Identifiable, Equatable {
     var observations: [MemoryObservation] { content.observations }
 }
 
+struct PersonMemoryQuery: Equatable {
+    let keyword: String
+    let category: MemoryObservation.Category?
+
+    init?(keyword: String, category: MemoryObservation.Category?) {
+        guard keyword.utf8.count <= 8_192,
+              keyword.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control })
+        else { return nil }
+        self.keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.category = category
+    }
+}
+
+struct PersonMemoryMatch: Identifiable {
+    struct Observation {
+        enum Field { case summary, quotation }
+
+        let observation: MemoryObservation
+        let field: Field?
+    }
+
+    let id: UUID
+    let source: PersonMemory.Source
+    let recordedAt: Date
+    let observations: [Observation]
+}
+
+struct PersonMemoryPage {
+    struct Cursor {
+        fileprivate let scope: PreferenceScope
+        fileprivate let personRevision: UUID
+        fileprivate let consentRevision: UUID
+        fileprivate let query: PersonMemoryQuery
+        fileprivate let id: UUID
+        fileprivate let recordedAt: Date
+    }
+
+    let entries: [PersonMemoryMatch]
+    let next: Cursor?
+}
+
 struct LocalPreference: Encodable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, value, evidenceID, evidenceNote, evidenceRecordedAt, expiresAt
@@ -391,16 +432,64 @@ final class LocalPreferenceStore {
         return try database.transaction {
             try requirePerson(person)
             guard let consent = try activeConsent(for: person.scope, at: now) else { return [] }
-            return try database.query(
-                """
-                SELECT id, created_at, expires_at, payload FROM person_memory
-                WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
-                ORDER BY created_at DESC, id DESC LIMIT \(limit)
-                """, person.scope.bindings + [.date(now), .date(now)]
-            ) { row in
-                try openPersonMemory(PreferenceRecord(row: row, firstColumn: 0), consent: consent)
+            return try activePersonRecords(for: person.scope, at: now, limit: limit).map {
+                try openPersonMemory($0, consent: consent)
             }
         }
+    }
+
+    func searchPersonMemory(_ query: PersonMemoryQuery, for person: LocalPerson, at now: Date,
+                            after cursor: PersonMemoryPage.Cursor? = nil) throws -> PersonMemoryPage {
+        let pageSize = 20
+        let matchesKeyword = query.keyword.isEmpty ? nil : try keywordMatcher(query.keyword, limit: pageSize)
+        return try database.transaction {
+            try requirePerson(person)
+            guard let consent = try activeConsent(for: person.scope, at: now) else { return .init(entries: [], next: nil) }
+            if let cursor {
+                guard cursor.scope == person.scope, cursor.personRevision == person.revision,
+                      cursor.consentRevision == consent.revision, cursor.query == query else {
+                    throw StoreError.inactiveConsent
+                }
+            }
+
+            let scanLimit = 100
+            let records = try activePersonRecords(for: person.scope, at: now, limit: scanLimit + 1, after: cursor)
+            var entries: [PersonMemoryMatch] = []
+            for (index, record) in records.prefix(scanLimit).enumerated() {
+                let entry = try openPersonMemory(record, consent: consent)
+                let observations = entry.observations.compactMap { observation -> PersonMemoryMatch.Observation? in
+                    guard query.category == nil || query.category == observation.category else { return nil }
+                    guard let matchesKeyword else { return .init(observation: observation, field: nil) }
+                    if matchesKeyword(observation.summary) { return .init(observation: observation, field: .summary) }
+                    if matchesKeyword(observation.quotation) { return .init(observation: observation, field: .quotation) }
+                    return nil
+                }
+                if !observations.isEmpty {
+                    entries.append(.init(id: entry.id, source: entry.source, recordedAt: entry.recordedAt, observations: observations))
+                }
+                if (index + 1 == scanLimit || entries.count == pageSize), index + 1 < records.count {
+                    let next = PersonMemoryPage.Cursor(scope: person.scope, personRevision: person.revision,
+                                                       consentRevision: consent.revision, query: query,
+                                                       id: record.id, recordedAt: record.createdAt)
+                    return .init(entries: entries, next: next)
+                }
+            }
+            return .init(entries: entries, next: nil)
+        }
+    }
+
+    private func activePersonRecords(for scope: PreferenceScope, at now: Date, limit: Int,
+                                     after cursor: PersonMemoryPage.Cursor? = nil) throws -> [PreferenceRecord] {
+        let cursorClause = cursor == nil ? "" : "AND (created_at, id) < (?, ?)"
+        let cursorBindings: [PreferenceDatabase.Value] = cursor.map { [.date($0.recordedAt), .uuid($0.id)] } ?? []
+        return try database.query(
+            """
+            SELECT id, created_at, expires_at, payload FROM person_memory
+            WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
+            \(cursorClause)
+            ORDER BY created_at DESC, id DESC LIMIT \(limit)
+            """, scope.bindings + [.date(now), .date(now)] + cursorBindings
+        ) { try PreferenceRecord(row: $0, firstColumn: 0) }
     }
 
     func forgetPersonMemory(_ id: UUID, for person: LocalPerson, at now: Date) throws {

@@ -67,6 +67,116 @@ final class LocalPreferenceStoreTests: XCTestCase {
         XCTAssertTrue(try store.personMemory(for: allowed, at: now).isEmpty)
     }
 
+    func testPersonMemorySearchKeepsSourceAndMatchesOnlyTheSelectedPersonAndCategory() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let screenshot = UUID()
+        let personID = UUID()
+        for owner in [scope.ownerID, UUID()] {
+            try store.importScreenshotPerson(.init(id: screenshot, personID: personID, revision: UUID(), recordedAt: now,
+                                                   observations: [],
+                                                   confirmedExcerpt: owner == scope.ownerID ? "Café by the station" : "Café of another owner",
+                                                   newPersonName: "Synthetic Sam"), ownerID: owner, at: now)
+        }
+        let selected = try XCTUnwrap(store.people(ownerID: scope.ownerID).first)
+        let person = try store.updatePerson(selected, organizesMemory: true, savesCopies: true, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        let other = try store.updatePerson(store.createPerson(person.name, ownerID: scope.ownerID),
+                                           organizesMemory: false, savesCopies: true, at: now)
+        try store.saveCopiedReply(UUID(), text: "Café of another contact", for: other, at: now)
+        let copy = UUID()
+        try store.saveCopiedReply(copy, text: "Let's meet at the café", for: person, at: now.addingTimeInterval(1))
+        let organized = UUID()
+        try store.saveOrganizedMemory(organized, source: .imageText, text: "That café works. Please text first.",
+                                      observations: [
+                                          .init(category: .plan, summary: "Meet by the station", quotation: "That café works."),
+                                          .init(category: .preference, summary: "Text before arriving", quotation: "Please text first."),
+                                      ], for: person, consent: consent, at: now.addingTimeInterval(2))
+
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        let query = try XCTUnwrap(PersonMemoryQuery(keyword: "  CAFE ", category: nil))
+        let page = try reopened.searchPersonMemory(query, for: person, at: now.addingTimeInterval(3))
+        XCTAssertEqual(page.entries.map(\.id), [organized, copy, screenshot])
+        XCTAssertEqual(page.entries.map(\.source), [.imageText, .copiedReply, .confirmedScreenshot])
+        XCTAssertEqual(page.entries.map(\.recordedAt), [now.addingTimeInterval(2), now.addingTimeInterval(1), now])
+        XCTAssertEqual(page.entries.map { $0.observations.map(\.field) }, [[.quotation], [.summary], [.summary]])
+        XCTAssertEqual(page.entries.last?.observations.first?.observation.summary, "Café by the station")
+        XCTAssertNil(page.next)
+
+        let copiedOnly = try XCTUnwrap(PersonMemoryQuery(keyword: "café", category: .copiedReply))
+        XCTAssertEqual(try reopened.searchPersonMemory(copiedOnly, for: person, at: now.addingTimeInterval(3)).entries.map(\.id), [copy])
+        let anotherCategory = try XCTUnwrap(PersonMemoryQuery(keyword: "café", category: .preference))
+        XCTAssertTrue(try reopened.searchPersonMemory(anotherCategory, for: person, at: now.addingTimeInterval(3)).entries.isEmpty)
+        XCTAssertNil(PersonMemoryQuery(keyword: "test\u{0}", category: nil))
+        XCTAssertNil(PersonMemoryQuery(keyword: String(repeating: "測", count: 3_000), category: nil))
+    }
+
+    func testPersonMemorySearchCanReachAnOlderMatchAndReauthorizesEveryPage() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic target", ownerID: scope.ownerID),
+                                            organizesMemory: false, savesCopies: true, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: person, at: now))
+        let target = UUID()
+        try store.saveCopiedReply(target, text: "Earlier reply about the station", for: person, at: now)
+        for offset in 1...101 {
+            try store.saveCopiedReply(UUID(), text: "Unrelated synthetic reply", for: person, at: now.addingTimeInterval(Double(offset)))
+        }
+
+        let date = now.addingTimeInterval(120)
+        let initialHistory = try store.personMemory(for: person, at: date)
+        XCTAssertEqual(initialHistory.count, 100)
+        XCTAssertFalse(initialHistory.contains { $0.id == target })
+        let query = try XCTUnwrap(PersonMemoryQuery(keyword: "station", category: nil))
+        let page = try store.searchPersonMemory(query, for: person, at: date)
+        XCTAssertTrue(page.entries.isEmpty)
+        let next = try XCTUnwrap(page.next)
+        let older = try store.searchPersonMemory(query, for: person, at: date, after: next)
+        XCTAssertEqual(older.entries.map(\.id), [target])
+        XCTAssertNil(older.next)
+
+        let differentQuery = try XCTUnwrap(PersonMemoryQuery(keyword: "synthetic", category: nil))
+        XCTAssertThrowsError(try store.searchPersonMemory(differentQuery, for: person, at: date, after: next))
+        let differentPerson = try store.updatePerson(store.createPerson(person.name, ownerID: scope.ownerID),
+                                                     organizesMemory: false, savesCopies: true, at: now)
+        XCTAssertThrowsError(try store.searchPersonMemory(query, for: differentPerson, at: date, after: next))
+        try store.forgetPersonMemory(target, for: person, at: date)
+        XCTAssertTrue(try store.searchPersonMemory(query, for: person, at: date, after: next).entries.isEmpty)
+        XCTAssertTrue(try store.searchPersonMemory(query, for: person, at: consent.expiresAt, after: next).entries.isEmpty)
+
+        let retained = UUID()
+        try store.saveCopiedReply(retained, text: "Retained draft about Monday", for: person, at: date)
+        let disabled = try store.updatePerson(person, organizesMemory: false, savesCopies: false, at: date)
+        XCTAssertThrowsError(try store.searchPersonMemory(query, for: person, at: date, after: next))
+        XCTAssertNil(try store.personConsent(for: disabled, at: date))
+        let retainedQuery = try XCTUnwrap(PersonMemoryQuery(keyword: "Monday", category: .copiedReply))
+        XCTAssertEqual(try store.personMemory(for: disabled, at: date).first?.id, retained)
+        XCTAssertEqual(try store.searchPersonMemory(retainedQuery, for: disabled, at: date).entries.map(\.id), [retained])
+        XCTAssertTrue(try store.searchPersonMemory(retainedQuery, for: disabled, at: consent.expiresAt).entries.isEmpty)
+        XCTAssertThrowsError(try store.forgetPersonMemory(retained, for: disabled, at: consent.expiresAt))
+        try store.forgetPersonMemory(retained, for: disabled, at: date)
+        XCTAssertTrue(try store.searchPersonMemory(retainedQuery, for: disabled, at: date).entries.isEmpty)
+        let enabled = try store.updatePerson(disabled, organizesMemory: false, savesCopies: true, at: date)
+        XCTAssertThrowsError(try store.searchPersonMemory(query, for: enabled, at: date, after: next))
+        try store.revoke(consent)
+        _ = try store.optIn(for: person.scope, until: date.addingTimeInterval(60), at: date)
+        XCTAssertTrue(try store.searchPersonMemory(differentQuery, for: enabled, at: date).entries.isEmpty)
+    }
+
+    func testPersonMemorySearchPagesEqualTimestampsWithoutOmissionOrDuplicates() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.updatePerson(store.createPerson("Synthetic target", ownerID: scope.ownerID),
+                                            organizesMemory: false, savesCopies: true, at: now)
+        let ids = (1...25).map { _ in UUID() }
+        for id in ids {
+            try store.saveCopiedReply(id, text: "Synthetic reply", for: person, at: now)
+        }
+        let query = try XCTUnwrap(PersonMemoryQuery(keyword: "", category: .copiedReply))
+        let page = try store.searchPersonMemory(query, for: person, at: now)
+        let second = try store.searchPersonMemory(query, for: person, at: now, after: XCTUnwrap(page.next))
+        XCTAssertEqual(page.entries.count, 20)
+        XCTAssertEqual((page.entries + second.entries).map(\.id), ids.sorted { $0.uuidString > $1.uuidString })
+        XCTAssertNil(second.next)
+    }
+
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

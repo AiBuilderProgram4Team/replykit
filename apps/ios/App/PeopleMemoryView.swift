@@ -87,11 +87,16 @@ struct PeopleMemoryView: View {
 }
 
 private struct PersonMemoryView: View {
+    @AppStorage("localMemoryOwner") private var ownerID = ""
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @State var person: LocalPerson
     let displayName: String
-    @State private var entries: [PersonMemory] = []
+    @State private var entries: [PersonMemoryMatch] = []
+    @State private var nextMemoryPage: PersonMemoryPage.Cursor?
+    @State private var searchText = ""
+    @State private var submittedKeyword = ""
+    @State private var searchError: String?
     @State private var consent: PreferenceConsent?
     @State private var memoryExpiry: Date?
     @State private var input = ""
@@ -105,6 +110,7 @@ private struct PersonMemoryView: View {
     @State private var confirmRemove = false
     @State private var filter: MemoryObservation.Category?
     @FocusState private var editing: Bool
+    @FocusState private var searching: Bool
 
     var body: some View {
         Form {
@@ -157,15 +163,20 @@ private struct PersonMemoryView: View {
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: reload)
-        .onDisappear(perform: clearTransient)
+        .onDisappear(perform: clearPrivateViewState)
         .onChange(of: scenePhase) {
-            if scenePhase == .active { reload() } else { clearTransient(); entries = [] }
+            if scenePhase == .active { reload() } else { clearPrivateViewState() }
         }
+        .onChange(of: ownerID) {
+            clearPrivateViewState()
+            reload()
+        }
+        .onChange(of: filter) { loadMemory() }
         .task(id: memoryExpiry) {
             guard let memoryExpiry else { return }
             do { try await Task.sleep(for: .seconds(max(0, memoryExpiry.timeIntervalSinceNow))) }
             catch { return }
-            clearTransient()
+            clearPrivateViewState()
             reload()
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.image], onCompletion: importImage)
@@ -189,9 +200,24 @@ private struct PersonMemoryView: View {
     }
 
     private var memorySection: some View {
-        Section("對話紀錄") {
-            if entries.isEmpty { Text("目前沒有本機紀錄。") }
-            if !entries.isEmpty {
+        Section(isFilteringMemory ? "搜尋結果" : "對話紀錄") {
+            if memoryExpiry != nil {
+                TextField("搜尋已儲存的文字、摘要或引用", text: $searchText)
+                    .focused($searching)
+                    .privacySensitive()
+                    .submitLabel(.search)
+                    .onSubmit(submitSearch)
+                    .accessibilityIdentifier("personMemorySearchQuery")
+                Button("搜尋本機紀錄", systemImage: "magnifyingglass", action: submitSearch)
+                    .disabled(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("personMemorySubmitSearch")
+                if !searchText.isEmpty || isFilteringMemory {
+                    Button("清除搜尋與分類") {
+                        clearSearch()
+                        loadMemory()
+                    }
+                    .accessibilityIdentifier("personMemoryClearSearch")
+                }
                 Picker("分類", selection: $filter) {
                     Text("全部").tag(nil as MemoryObservation.Category?)
                     ForEach(MemoryObservation.Category.allCases, id: \.self) { category in
@@ -199,11 +225,23 @@ private struct PersonMemoryView: View {
                     }
                 }
             }
+            if let searchError {
+                Text(searchError).foregroundStyle(.secondary)
+            } else if entries.isEmpty {
+                let emptyState = if nextMemoryPage != nil {
+                    "最近這批紀錄沒有符合的結果。"
+                } else if isFilteringMemory {
+                    "沒有符合的對話紀錄。"
+                } else {
+                    "目前沒有本機紀錄。"
+                }
+                Text(emptyState).accessibilityIdentifier("personMemoryEmpty")
+            }
             ForEach(entries) { entry in
-                let observations = entry.observations.filter { filter == nil || $0.category == filter }
-                if !observations.isEmpty {
+                if let first = entry.observations.first {
                     DisclosureGroup {
-                        ForEach(Array(observations.enumerated()), id: \.offset) { _, observation in
+                        ForEach(Array(entry.observations.enumerated()), id: \.offset) { _, match in
+                            let observation = match.observation
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(observation.category.title).font(.caption).foregroundStyle(.secondary)
                                 Text(observation.summary)
@@ -213,10 +251,14 @@ private struct PersonMemoryView: View {
                             }
                             .privacySensitive()
                         }
-                        Button("刪除此筆紀錄", role: .destructive) { forget(entry) }
+                        Button("刪除此筆紀錄", role: .destructive) { forget(entry.id) }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(observations[0].summary).lineLimit(2).privacySensitive()
+                            Text(first.field == .quotation ? first.observation.quotation : first.observation.summary)
+                                .lineLimit(2).privacySensitive()
+                            if first.field == .quotation {
+                                Text("符合引用").font(.caption).foregroundStyle(.secondary)
+                            }
                             Text("\(entry.source.title) · \(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -224,14 +266,57 @@ private struct PersonMemoryView: View {
                     .accessibilityIdentifier("personMemoryEntry")
                 }
             }
+            if nextMemoryPage != nil {
+                Button("繼續查找較早的紀錄") { loadMemory(appending: true) }
+            }
+        }
+    }
+
+    private var isFilteringMemory: Bool { !submittedKeyword.isEmpty || filter != nil }
+
+    private func submitSearch() {
+        guard let query = PersonMemoryQuery(keyword: searchText, category: filter) else {
+            entries = []
+            nextMemoryPage = nil
+            searchError = "請縮短關鍵字，並移除換行或控制字元。"
+            return
+        }
+        submittedKeyword = query.keyword
+        searching = false
+        loadMemory()
+    }
+
+    private func loadMemory(appending: Bool = false) {
+        let now = Date()
+        do {
+            guard scenePhase == .active, let memoryExpiry, now < memoryExpiry,
+                  let query = PersonMemoryQuery(keyword: submittedKeyword, category: filter),
+                  UUID(uuidString: ownerID) == person.scope.ownerID,
+                  let store = try LocalMemoryPersistence.open(),
+                  try store.activeConsent(for: person.scope, at: now)?.expiresAt == memoryExpiry else {
+                self.consent = nil
+                self.memoryExpiry = nil
+                clearSearch()
+                return
+            }
+            let page = try store.searchPersonMemory(query, for: person, at: now, after: appending ? nextMemoryPage : nil)
+            entries = appending ? entries + page.entries : page.entries
+            nextMemoryPage = page.next
+            searchError = nil
+        } catch {
+            entries = []
+            nextMemoryPage = nil
+            searchError = "目前無法讀取本機記憶，請重新開啟對象。"
         }
     }
 
     private func reload() {
         LocalMemoryPersistence.refreshScreenshotPeople()
         do {
-            guard let store = try LocalMemoryPersistence.open(),
+            guard UUID(uuidString: ownerID) == person.scope.ownerID,
+                  let store = try LocalMemoryPersistence.open(),
                   let current = try store.people(ownerID: person.scope.ownerID).first(where: { $0.id == person.id }) else {
+                clearPrivateViewState()
                 dismiss()
                 return
             }
@@ -240,11 +325,11 @@ private struct PersonMemoryView: View {
             person = current
             consent = try store.personConsent(for: current, at: now)
             memoryExpiry = try store.activeConsent(for: current.scope, at: now)?.expiresAt
-            entries = try store.personMemory(for: current, at: now)
+            loadMemory()
         } catch {
             consent = nil
             memoryExpiry = nil
-            entries = []
+            clearSearch()
             status = "目前無法讀取本機記憶。"
         }
     }
@@ -347,9 +432,9 @@ private struct PersonMemoryView: View {
         }
     }
 
-    private func forget(_ entry: PersonMemory) {
+    private func forget(_ id: UUID) {
         do {
-            try LocalMemoryPersistence.open()?.forgetPersonMemory(entry.id, for: person, at: Date())
+            try LocalMemoryPersistence.open()?.forgetPersonMemory(id, for: person, at: Date())
             reload()
         } catch { status = "無法刪除這筆紀錄。" }
     }
@@ -380,6 +465,21 @@ private struct PersonMemoryView: View {
         source = .text
         stagedSource = nil
         status = nil
+    }
+
+    private func clearSearch() {
+        searchText = ""
+        submittedKeyword = ""
+        filter = nil
+        entries = []
+        nextMemoryPage = nil
+        searchError = nil
+        searching = false
+    }
+
+    private func clearPrivateViewState() {
+        clearTransient()
+        clearSearch()
     }
 }
 

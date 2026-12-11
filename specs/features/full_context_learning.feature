@@ -132,6 +132,16 @@ Feature: Verified context, learning, decision routing, and skills
     And no unconsented record, assumption or other contact is returned as fact
 
   @FR-FULL-015
+  Scenario: Find saved conversation text under one person
+    Given a person has authorized local screenshot excerpts, copied replies, and categorized observations
+    And another person has similar text in their records
+    When the user submits a keyword and optionally selects a category in the first person's records
+    Then matching observations show their original source, saved date, and any matching quotation
+    And further pages can reach older matches without including any of the other person's records
+    And turning off automatic saves leaves records available for review and deletion during their authorized retention period
+    And a deleted record or expired or revoked consent cannot appear in a new result page
+
+  @FR-FULL-015
   Scenario: An opted-in person receives a classified local memory
     Given two local people have the same name and separate identifiers
     And automatic memory is authorized for only the first person
