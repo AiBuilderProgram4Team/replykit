@@ -103,6 +103,15 @@ class SkillInstallationApproval:
 
 
 @dataclass(frozen=True)
+class SkillRollbackReview:
+    scope: UUID
+    generation: UUID
+    current: SkillRevisionEvidence
+    previous: SkillRevisionEvidence
+    review_id: UUID
+
+
+@dataclass(frozen=True)
 class InstalledSkillSet:
     generation: UUID
     _packages: tuple[VerifiedSkillPackage, ...] = field(repr=False)
@@ -110,6 +119,10 @@ class InstalledSkillSet:
     @property
     def pins(self) -> tuple[SkillPackagePin, ...]:
         return tuple(package.pin for package in self._packages)
+
+    @property
+    def revisions(self) -> tuple[SkillRevisionEvidence, ...]:
+        return tuple(_revision_evidence(package, None) for package in self._packages)
 
     def permissions_and_capabilities(self, pin: SkillPackagePin) -> tuple[frozenset[str], frozenset[str]]:
         for package in self._packages:
@@ -136,6 +149,17 @@ class _PendingShare:
 
 def _version_number(version: str) -> tuple[int, ...]:
     return tuple(int(component) for component in version.split("."))
+
+
+def _require_installation_approval(
+    scope: UUID, review_id: UUID, approvals: frozenset[SkillInstallationApproval],
+) -> None:
+    if type(approvals) is not frozenset or not any(
+        type(approval) is SkillInstallationApproval and type(approval.scope) is UUID and approval.scope == scope
+        and type(approval.review_id) is UUID and approval.review_id == review_id
+        for approval in approvals
+    ):
+        raise SkillExchangeRejected("installation requires exact trusted approval")
 
 
 def _parent_reference(pin: SkillPackagePin) -> str:
@@ -249,6 +273,7 @@ class SkillQuarantine:
         self._selected: dict[str, StagedSkill] = {}
         self._selection_revision = uuid4()
         self._pending_installation: SkillInstallationReview | None = None
+        self._pending_rollback: SkillRollbackReview | None = None
         self._installed = InstalledSkillSet(uuid4(), ())
         self._pending_share: _PendingShare | None = None
         self._lock = RLock()
@@ -316,16 +341,20 @@ class SkillQuarantine:
             revision = self._authorized_revision(permit)
             if revision.package.pin.name in _RESERVED_SKILL_NAMES:
                 raise SkillExchangeRejected("installation review cannot shadow a built-in skill")
-        _check_selected(self._selected)
+        return self._ordered_selection(self._selected)
+
+    @staticmethod
+    def _ordered_selection(selected: dict[str, StagedSkill]) -> tuple[StagedSkill, ...]:
+        _check_selected(selected)
         dependencies = {
-            name: tuple(sorted(pin.name for pin in self._selected[name].package.dependencies))
-            for name in sorted(self._selected)
+            name: tuple(sorted(pin.name for pin in selected[name].package.dependencies))
+            for name in sorted(selected)
         }
         try:
             order = tuple(TopologicalSorter(dependencies).static_order())
         except CycleError:
             raise SkillExchangeRejected("selected skill dependency cycle") from None
-        return tuple(self._selected[name] for name in order)
+        return tuple(selected[name] for name in order)
 
     def review_installation(
         self, permits: tuple[ImportPermit, ...], *, scope: UUID
@@ -365,17 +394,63 @@ class SkillQuarantine:
         self._require_scope(scope)
         with self._lock:
             selected = self._reviewed_installation(review, permits)
-            if type(trusted_approvals) is not frozenset or not any(
-                type(approval) is SkillInstallationApproval
-                and type(approval.scope) is UUID and approval.scope == scope
-                and type(approval.review_id) is UUID and approval.review_id == review.review_id
-                for approval in trusted_approvals
-            ):
-                raise SkillExchangeRejected("installation requires exact trusted approval")
+            _require_installation_approval(scope, review.review_id, trusted_approvals)
             if authorize_publication is not None:
                 authorize_publication()
             self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
             self._pending_installation = None
+            self._pending_rollback = None
+            return self._installed
+
+    def _rollback_selection(
+        self, generation: UUID, permit: ImportPermit,
+    ) -> tuple[VerifiedSkillPackage, StagedSkill, tuple[StagedSkill, ...]]:
+        if type(generation) is not UUID or generation != self._installed.generation:
+            raise SkillExchangeRejected("rollback requires the current installed generation")
+        self._permits_by_pin((permit,))
+        target = self._authorized_revision(permit)
+        installed = {package.pin.name: package for package in self._installed._packages}
+        pin = target.package.pin
+        current = installed.get(pin.name)
+        if (current is None or pin.name in _RESERVED_SKILL_NAMES
+                or _version_number(pin.version) >= _version_number(current.pin.version)
+                or not target.package.permissions <= current.permissions):
+            raise SkillExchangeRejected("rollback requires an older revision within current permissions")
+        selected = {pin.name: target}
+        for name, package in installed.items():
+            if name != pin.name:
+                revision = self._history.get((name, package.pin.version))
+                if revision is None or revision.package.pin != package.pin:
+                    raise SkillExchangeRejected("rollback requires exact installed revisions")
+                selected[name] = revision
+        return current, target, self._ordered_selection(selected)
+
+    def review_rollback(self, generation: UUID, permit: ImportPermit, *, scope: UUID) -> SkillRollbackReview:
+        self._require_scope(scope)
+        with self._lock:
+            current, previous, _ordered = self._rollback_selection(generation, permit)
+            review = SkillRollbackReview(scope, generation, _revision_evidence(current, None),
+                                         _revision_evidence(previous.package, previous.git_commit), uuid4())
+            self._pending_rollback = review
+            self._pending_installation = None
+            return review
+
+    def rollback(
+        self, review: SkillRollbackReview, permit: ImportPermit, *, scope: UUID,
+        trusted_approvals: frozenset[SkillInstallationApproval] = frozenset(),
+        authorize_publication: Callable[[], None] | None = None,
+    ) -> InstalledSkillSet:
+        self._require_scope(scope)
+        with self._lock:
+            if (type(review) is not SkillRollbackReview or type(permit) is not ImportPermit or review != self._pending_rollback
+                    or review.previous.pin != permit.pin):
+                raise SkillExchangeRejected("rollback review is no longer valid")
+            _current, _previous, selected = self._rollback_selection(review.generation, permit)
+            _require_installation_approval(scope, review.review_id, trusted_approvals)
+            if authorize_publication is not None:
+                authorize_publication()
+            self._replace_selection({revision.package.pin.name: revision for revision in selected})
+            self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
             return self._installed
 
     def installed(self, *, scope: UUID) -> InstalledSkillSet:
@@ -390,6 +465,7 @@ class SkillQuarantine:
                 raise SkillExchangeRejected("uninstallation requires the current installed generation")
             self._installed = InstalledSkillSet(uuid4(), ())
             self._pending_installation = None
+            self._pending_rollback = None
             return self._installed
 
     def resolve_installed(
@@ -456,6 +532,7 @@ class SkillQuarantine:
         self._selected = revisions
         self._selection_revision = uuid4()
         self._pending_installation = None
+        self._pending_rollback = None
         self._pending_share = None
 
     def stage_local(self, directory: Path, permit: ImportPermit) -> StagedSkill:

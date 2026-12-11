@@ -212,6 +212,139 @@ final class SkillOperatorClientTests: XCTestCase {
         XCTAssertThrowsError(try SkillOperatorClient.decodeInstallation(json(mismatched), review: review))
     }
 
+    func testInstalledCatalogUsesAuthenticatedGetAndValidatesPinnedDependencies() throws {
+        let request = try makeClient().installedRequest()
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/installed")
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        XCTAssertNil(request.httpBody)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Content-Type"))
+
+        let fixture = catalogWire()
+        let catalog = try SkillOperatorClient.decodeCatalog(json(fixture))
+        XCTAssertEqual(catalog.generation, generation)
+        XCTAssertEqual(catalog.packages.map(\.pin.name), ["synthetic-pacing", "synthetic-dependency"])
+        XCTAssertEqual(catalog.rollback?.version, "1.0.0")
+        XCTAssertNil(try SkillOperatorClient.decodeCatalog(json([
+            "generation": generation.uuidString.lowercased(), "packages": [], "rollback": NSNull(),
+        ])).rollback)
+
+        let current = installedPackageWire(version: "2.0.0", digest: "c")
+        let dependency = dependencyPackageWire()
+        for changes: [String: Any] in [
+            ["generation": generation.uuidString],
+            ["rollback": wirePin(version: "2.0.0")],
+            ["rollback": wirePin(version: "10.0.0")],
+            ["packages": [current]],
+            ["packages": [current, dependency, dependency]],
+            ["packages": [current, dependency.merging(["dependencies": [wirePin(version: "2.0.0", digest: String(repeating: "c", count: 64))]]) { _, new in new }]],
+            ["unexpected": true],
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.decodeCatalog(json(fixture.merging(changes) { _, new in new })))
+        }
+    }
+
+    func testInstalledCatalogAcceptsLargeValidGraphsAndRejectsBodiesOverTwoMiB() throws {
+        let pins = (0..<64).map { index in
+            wirePin().merging(["name": "synthetic-\(index)"]) { _, new in new }
+        }
+        let packages = pins.enumerated().map { index, pin in
+            wirePackage().merging([
+                "pin": pin, "source": String(repeating: "文", count: 2_048),
+                "dependencies": Array(pins.prefix(min(index, 16))),
+            ]) { _, new in new }
+        }
+        var body = try json([
+            "generation": generation.uuidString.lowercased(), "packages": packages, "rollback": NSNull(),
+        ])
+        XCTAssertGreaterThan(body.count, 135_168)
+        let names = try SkillOperatorClient.decodeCatalog(body).packages.map(\.pin.name)
+        XCTAssertEqual(names, (0..<64).map { "synthetic-\($0)" })
+
+        let limit = 2_097_152
+        body.append(contentsOf: repeatElement(UInt8(0x20), count: limit - body.count))
+        XCTAssertEqual(try SkillOperatorClient.decodeCatalog(body).packages.count, 64)
+        body.append(0x20)
+        XCTAssertThrowsError(try SkillOperatorClient.decodeCatalog(body)) {
+            guard case SkillOperatorClient.Failure.invalidResponse = $0 else {
+                return XCTFail("Expected the catalog response boundary to reject the extra byte")
+            }
+        }
+    }
+
+    func testRollbackPreviewAndConfirmationAreBoundToTheExactCatalogAndRestoredPins() throws {
+        let client = try makeClient()
+        let catalog = try SkillOperatorClient.decodeCatalog(json(catalogWire()))
+        let previewRequest = try client.rollbackReviewRequest(catalog)
+        XCTAssertEqual(previewRequest.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/rollback-review")
+        XCTAssertEqual(previewRequest.httpMethod, "POST")
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(previewRequest.httpBody)),
+                       ["generation": generation.uuidString.lowercased()])
+
+        let fixture = rollbackReviewWire()
+        let review = try SkillOperatorClient.decodeRollbackReview(json(fixture), catalog: catalog)
+        XCTAssertEqual(review.current.pin.version, "2.0.0")
+        XCTAssertEqual(review.previous.pin.version, "1.0.0")
+        XCTAssertEqual(review.permissionChanges.added, [])
+        XCTAssertEqual(review.capabilityChanges.added, ["review"])
+        XCTAssertEqual(review.capabilityChanges.removed, ["reply"])
+
+        let confirmation = try client.rollbackRequest(review)
+        XCTAssertEqual(confirmation.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/rollback")
+        XCTAssertEqual(confirmation.httpMethod, "POST")
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(confirmation.httpBody)),
+                       ["review_id": reviewID.uuidString.lowercased(), "generation": generation.uuidString.lowercased()])
+        for changes: [String: Any] in [
+            ["generation": reviewID.uuidString.lowercased()],
+            ["review_id": reviewID.uuidString],
+            ["current": installedPackageWire(version: "2.0.0", digest: "c").merging(["license": "Changed"]) { _, new in new }],
+            ["previous": installedPackageWire(version: "1.0.0", digest: "d")],
+            ["previous": installedPackageWire(version: "1.0.0", digest: "b").merging(["permissions": ["selected_context", "scoped_memory"]]) { _, new in new }],
+            ["previous": installedPackageWire(version: "1.0.0", digest: "b").merging(["dependencies": [wirePin()]]) { _, new in new }],
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.decodeRollbackReview(json(fixture.merging(changes) { _, new in new }), catalog: catalog))
+        }
+        var dependentCatalog = catalogWire()
+        let dependent = wirePackage().merging([
+            "pin": ["name": "synthetic-dependent", "version": "1.0.0", "digest": String(repeating: "f", count: 64)],
+            "dependencies": [wirePin(version: "2.0.0", digest: String(repeating: "c", count: 64))],
+        ]) { _, new in new }
+        dependentCatalog["packages"] = [installedPackageWire(version: "2.0.0", digest: "c"), dependencyPackageWire(), dependent]
+        let blockedCatalog = try SkillOperatorClient.decodeCatalog(json(dependentCatalog))
+        XCTAssertThrowsError(try SkillOperatorClient.decodeRollbackReview(json(fixture), catalog: blockedCatalog))
+
+        let newGeneration = "200e5bf2-628b-4a2a-ae24-1d0187769331"
+        let restored = [wirePin(), dependencyPinWire()]
+        let response: [String: Any] = ["generation": newGeneration, "pins": restored]
+        let receipt = try SkillOperatorClient.decodeRollback(json(response), review: review)
+        XCTAssertEqual(receipt.pins, [review.previous.pin, catalog.packages[1].pin])
+        for changes: [String: Any] in [
+            ["generation": generation.uuidString.lowercased()],
+            ["pins": [wirePin()]],
+            ["pins": [wirePin(digest: String(repeating: "f", count: 64)), dependencyPinWire()]],
+            ["pins": restored + [wirePin()]],
+        ] {
+            XCTAssertThrowsError(try SkillOperatorClient.decodeRollback(json(response.merging(changes) { _, new in new }), review: review))
+        }
+    }
+
+    func testPairedRollbackRejectsCatalogAndPreviewFromOutsideThePairing() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "replykit-skill-pairing.json")
+        try json(pairing()).write(to: file)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let client = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        let catalog = try SkillOperatorClient.decodeCatalog(json(catalogWire()))
+        let review = try SkillOperatorClient.decodeRollbackReview(json(rollbackReviewWire()), catalog: catalog)
+        XCTAssertThrowsError(try client.rollbackReviewRequest(catalog)) {
+            guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else { return XCTFail("Catalog was not pairing-bound") }
+        }
+        XCTAssertThrowsError(try client.rollbackRequest(review)) {
+            guard case SkillOperatorClient.Failure.pairingUnavailable = $0 else { return XCTFail("Preview was not pairing-bound") }
+        }
+    }
+
     func testFileReaderBoundsArchiveBytes() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -266,6 +399,38 @@ final class SkillOperatorClientTests: XCTestCase {
             "previous_version": NSNull(),
             "previous_package": NSNull(),
         ]
+    }
+
+    private func catalogWire() -> [String: Any] {
+        [
+            "generation": generation.uuidString.lowercased(),
+            "packages": [installedPackageWire(version: "2.0.0", digest: "c"), dependencyPackageWire()],
+            "rollback": wirePin(),
+        ]
+    }
+
+    private func rollbackReviewWire() -> [String: Any] {
+        [
+            "review_id": reviewID.uuidString.lowercased(),
+            "generation": generation.uuidString.lowercased(),
+            "current": installedPackageWire(version: "2.0.0", digest: "c"),
+            "previous": installedPackageWire(version: "1.0.0", digest: "b").merging(["capabilities": ["review"]]) { _, new in new },
+        ]
+    }
+
+    private func installedPackageWire(version: String, digest: String) -> [String: Any] {
+        wirePackage().merging([
+            "pin": wirePin(version: version, digest: String(repeating: digest, count: 64)),
+            "dependencies": [dependencyPinWire()],
+        ]) { _, new in new }
+    }
+
+    private func dependencyPackageWire() -> [String: Any] {
+        wirePackage().merging(["pin": dependencyPinWire()]) { _, new in new }
+    }
+
+    private func dependencyPinWire() -> [String: String] {
+        ["name": "synthetic-dependency", "version": "1.0.0", "digest": String(repeating: "e", count: 64)]
     }
 
     private func wirePackage() -> [String: Any] {

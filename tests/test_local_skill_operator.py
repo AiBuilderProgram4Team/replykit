@@ -33,6 +33,7 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         self.app = create_app(self.token, self.operator)
 
     async def post(self, path, body, *, token=None, media_type=b"application/json", peer="127.0.0.1",
+                   method="POST",
                    host=b"127.0.0.1:8767", scheme="http", when_read=None):
         emitted = []
         reads = 0
@@ -50,7 +51,7 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
             emitted.append(message)
 
         await self.app({
-            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
             "scheme": scheme, "path": path, "raw_path": path.encode(), "query_string": b"",
             "client": (peer, 12345), "server": ("127.0.0.1", 8767),
             "headers": [(b"host", host), (b"content-type", media_type),
@@ -66,6 +67,107 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
     async def confirm(self, review, **changed):
         exact = {key: review[key] for key in ("review_id", "archive_digest")}
         return await self.post("/v1/local-skills/install", json.dumps(exact | changed).encode())
+
+    async def update_skill(self, *, permissions=("selected_context",)):
+        _, first, _ = await self.review(archive())
+        self.assertEqual((await self.confirm(first))[0], 200)
+        _, second, _ = await self.review(archive(version="2.0.0", permissions=permissions, capabilities=("understand",)))
+        status, receipt, _ = await self.confirm(second)
+        self.assertEqual(status, 200)
+        return first, second, receipt
+
+    async def test_catalog_and_explicit_rollback_keep_the_exact_preview_and_installed_generation(self):
+        first, second, receipt = await self.update_skill()
+        status, catalog, reads = await self.post("/v1/local-skills/installed", b"", method="GET")
+        self.assertEqual((status, reads), (200, 0))
+        self.assertEqual(catalog, {"generation": receipt["generation"], "packages": [second["package"]],
+                                   "rollback": first["package"]["pin"]})
+        old = self.operator.installed
+        status, review, _ = await self.post("/v1/local-skills/rollback-review",
+                                            json.dumps({"generation": receipt["generation"]}).encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(review["current"], second["package"])
+        self.assertEqual(review["previous"], first["package"])
+        self.assertEqual(self.operator.installed, old)
+        body = json.dumps({key: review[key] for key in ("review_id", "generation")}).encode()
+        status, rolled_back, _ = await self.post("/v1/local-skills/rollback", body)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(rolled_back["generation"], receipt["generation"])
+        self.assertEqual(rolled_back["pins"], [first["package"]["pin"]])
+        self.assertEqual((await self.post("/v1/local-skills/rollback", body))[0], 409)
+        self.assertIsNone((await self.post("/v1/local-skills/installed", b"", method="GET"))[1]["rollback"])
+
+        status, reviewed, _ = await self.review(archive(version="3.0.0"))
+        self.assertEqual(status, 200)
+        self.assertEqual(reviewed["previous_package"]["pin"], first["package"]["pin"])
+
+    async def test_rolled_back_permissions_cannot_expand_and_denied_requests_do_not_read(self):
+        _, _, receipt = await self.update_skill(permissions=())
+        wrong_token = secrets.token_urlsafe()
+        self.assertEqual((await self.post("/v1/local-skills/installed", b"", method="GET", token=wrong_token))[0], 401)
+        status, catalog, _ = await self.post("/v1/local-skills/installed", b"", method="GET")
+        self.assertEqual(status, 200)
+        self.assertIsNone(catalog["rollback"])
+        data = json.dumps({"generation": receipt["generation"]}).encode()
+        self.assertEqual((await self.post("/v1/local-skills/rollback-review", data))[0], 409)
+        denied = await self.post("/v1/local-skills/rollback-review", data, token=wrong_token)
+        self.assertEqual((denied[0], denied[2]), (401, 0))
+        self.assertEqual(str(self.operator.installed.generation), receipt["generation"])
+
+    async def test_rollback_is_denied_if_expired_or_installation_supersedes_its_preview(self):
+        _, _, receipt = await self.update_skill()
+        data = json.dumps({"generation": receipt["generation"]}).encode()
+        status, review, _ = await self.post("/v1/local-skills/rollback-review", data)
+        self.assertEqual(status, 200)
+        body = json.dumps({key: review[key] for key in ("review_id", "generation")}).encode()
+        self.now += 120
+        self.assertEqual((await self.post("/v1/local-skills/rollback", body))[0], 409)
+        status, review, _ = await self.post("/v1/local-skills/rollback-review", data)
+        self.assertEqual(status, 200)
+        body = json.dumps({key: review[key] for key in ("review_id", "generation")}).encode()
+        _, unrelated, _ = await self.review(archive("synthetic-unrelated"))
+        self.assertEqual((await self.confirm(unrelated))[0], 200)
+        self.assertEqual((await self.post("/v1/local-skills/rollback", body))[0], 409)
+        self.assertEqual((await self.post("/v1/local-skills/rollback-review", data))[0], 409)
+
+    async def test_rollback_does_not_publish_after_final_validation_crosses_review_deadline(self):
+        _, _, receipt = await self.update_skill()
+        self.pair_operator(lifetime=900)
+        endpoint = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+        data = json.dumps({"generation": receipt["generation"]}).encode()
+        status, review, _ = await self.post("/v1/local-skills/rollback-review", data, **endpoint)
+        self.assertEqual(status, 200)
+        original = self.operator.installed
+        check = self.operator._registry._rollback_selection
+
+        def validate_at_expiry(*args):
+            result = check(*args)
+            self.now += 120
+            return result
+
+        body = json.dumps({key: review[key] for key in ("review_id", "generation")}).encode()
+        with patch.object(self.operator._registry, "_rollback_selection", side_effect=validate_at_expiry):
+            status, _, _ = await self.post("/v1/local-skills/rollback", body, **endpoint)
+        self.assertEqual(status, 409)
+        self.assertEqual(self.operator.installed, original)
+
+    async def test_rollback_preserves_other_installed_pins_and_ignores_unpublished_staging(self):
+        _, other, _ = await self.review(archive("synthetic-other"))
+        self.assertEqual((await self.confirm(other))[0], 200)
+        first, _, receipt = await self.update_skill()
+        _, staged, _ = await self.review(archive("synthetic-failed"))
+        with patch.object(self.operator._registry, "review_installation",
+                          side_effect=SkillExchangeRejected("synthetic rejection after staging")):
+            self.assertEqual((await self.confirm(staged))[0], 409)
+        status, review, _ = await self.post("/v1/local-skills/rollback-review",
+                                            json.dumps({"generation": receipt["generation"]}).encode())
+        self.assertEqual(status, 200)
+        body = json.dumps({key: review[key] for key in ("review_id", "generation")}).encode()
+        status, installed, _ = await self.post("/v1/local-skills/rollback", body)
+        self.assertEqual(status, 200)
+        self.assertCountEqual(installed["pins"], [first["package"]["pin"], other["package"]["pin"]])
+        status, _, _ = await self.review(archive("synthetic-next"))
+        self.assertEqual(status, 200)
 
     async def test_review_then_explicit_install_preserves_exact_file_and_generation(self):
         payload = archive()

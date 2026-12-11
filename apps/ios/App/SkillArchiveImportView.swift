@@ -6,8 +6,10 @@ struct SkillArchiveImportView: View {
     let client: SkillOperatorClient
 
     @State private var phase = Phase.idle
+    @State private var catalogPhase = CatalogPhase.idle
     @State private var isPickerPresented = false
     @State private var isConfirmationPresented = false
+    @State private var isRollbackConfirmationPresented = false
     @State private var operation: Task<Void, Never>?
 
     private enum Phase {
@@ -27,6 +29,26 @@ struct SkillArchiveImportView: View {
         }
     }
 
+    private enum CatalogPhase {
+        case idle
+        case loading
+        case loaded(SkillOperatorClient.Catalog)
+        case reviewing
+        case reviewed(SkillOperatorClient.Catalog, SkillOperatorClient.RollbackReview)
+        case rollingBack
+        case restored(SkillOperatorClient.Pin)
+        case failed(String)
+
+        var isBusy: Bool {
+            switch self {
+            case .loading, .reviewing, .rollingBack: true
+            default: false
+            }
+        }
+    }
+
+    private var isBusy: Bool { phase.isBusy || catalogPhase.isBusy }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("匯入技能套件").font(.headline).accessibilityAddTraits(.isHeader)
@@ -38,7 +60,7 @@ struct SkillArchiveImportView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .disabled(phase.isBusy)
+            .disabled(isBusy)
             .accessibilityIdentifier("skillArchiveChoose")
 
             switch phase {
@@ -54,6 +76,7 @@ struct SkillArchiveImportView: View {
                 Button(client.usesPrivatePairing ? "送交配對的 Mac 審查" : "送交本機審查") { review(file) }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
+                    .disabled(isBusy)
                     .accessibilityIdentifier("skillArchiveReview")
             case .reviewing:
                 ProgressView("正在審查技能套件")
@@ -62,6 +85,7 @@ struct SkillArchiveImportView: View {
                 Button("安裝已審查的版本") { isConfirmationPresented = true }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
+                    .disabled(isBusy)
                     .accessibilityIdentifier("skillArchiveInstall")
             case .installing:
                 ProgressView("正在安裝技能套件")
@@ -77,6 +101,9 @@ struct SkillArchiveImportView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("skillArchiveFailure")
             }
+
+            Divider().padding(.vertical, 6)
+            catalogSection
         }
         .fileImporter(isPresented: $isPickerPresented, allowedContentTypes: [.zip]) { result in
             switch result {
@@ -98,7 +125,100 @@ struct SkillArchiveImportView: View {
             operation?.cancel()
             operation = nil
             if phase.isBusy { phase = .idle }
+            catalogPhase = .idle
         }
+    }
+
+    private var catalogSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("已安裝技能").font(.headline).accessibilityAddTraits(.isHeader)
+            Button("查看已安裝技能", action: loadCatalog)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(isBusy)
+                .accessibilityIdentifier("skillCatalogLoad")
+
+            switch catalogPhase {
+            case .idle:
+                EmptyView()
+            case .loading:
+                ProgressView("正在讀取已安裝技能")
+            case .loaded(let catalog):
+                catalogList(catalog)
+                if catalog.rollback != nil {
+                    Button("查看可回復的版本") { reviewRollback(catalog) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("skillRollbackReview")
+                }
+            case .reviewing:
+                ProgressView("正在審查回復版本")
+            case .reviewed(let catalog, let review):
+                catalogList(catalog)
+                rollbackPreview(review)
+                Button("回復這個技能版本") { isRollbackConfirmationPresented = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("skillRollbackOpenConfirmation")
+            case .rollingBack:
+                ProgressView("正在回復技能版本")
+            case .restored(let pin):
+                Label("已回復 \(pin.name) \(pin.version)", systemImage: "checkmark.circle")
+                    .accessibilityIdentifier("skillRollbackDone")
+            case .failed(let message):
+                Text(verbatim: message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skillCatalogFailure")
+            }
+        }
+        .alert("確定回復技能版本？", isPresented: $isRollbackConfirmationPresented) {
+            Button("確認回復") {
+                guard case .reviewed(_, let review) = catalogPhase else { return }
+                rollback(review)
+            }
+            .accessibilityIdentifier("skillRollbackConfirm")
+            Button("取消", role: .cancel) {}
+        } message: {
+            if case .reviewed(_, let review) = catalogPhase {
+                Text("將 \(review.current.pin.name) 從 \(review.current.pin.version) 回復至 \(review.previous.pin.version)。")
+            }
+        }
+    }
+
+    private func catalogList(_ catalog: SkillOperatorClient.Catalog) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if catalog.packages.isEmpty {
+                Text("目前沒有已安裝的技能。").foregroundStyle(.secondary)
+            }
+            ForEach(catalog.packages, id: \.pin.name) { package in
+                Label("\(package.pin.name) \(package.pin.version)", systemImage: "shippingbox")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("skillCatalogPackage-\(package.pin.name)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("skillCatalogList")
+    }
+
+    private func rollbackPreview(_ review: SkillOperatorClient.RollbackReview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("審查回復內容").font(.headline).accessibilityAddTraits(.isHeader)
+            detail("技能", review.current.pin.name)
+            detail("目前版本", review.current.pin.version)
+            detail("目前套件摘要", review.current.pin.digest)
+            detail("回復至", review.previous.pin.version)
+            detail("回復套件摘要", review.previous.pin.digest)
+            detail("來源", review.previous.source)
+            detail("來源版本", review.previous.sourceRevision)
+            detail("授權條款", review.previous.license)
+            detail("權限變更", describe(review.permissionChanges))
+            detail("支援動作變更", describe(review.capabilityChanges))
+            detail("依賴套件", listing(review.previous.dependencies.map { "\($0.name) \($0.version) (\($0.digest))" }))
+        }
+        .accessibilityIdentifier("skillRollbackPreview")
     }
 
     private func preview(_ review: SkillOperatorClient.Review) -> some View {
@@ -148,6 +268,7 @@ struct SkillArchiveImportView: View {
     }
 
     private func review(_ file: URL) {
+        catalogPhase = .idle
         phase = .reviewing
         operation = Task {
             let archive: Data
@@ -171,6 +292,7 @@ struct SkillArchiveImportView: View {
     }
 
     private func install(_ reviewed: SkillOperatorClient.Review) {
+        catalogPhase = .idle
         phase = .installing
         operation = Task {
             do {
@@ -180,6 +302,49 @@ struct SkillArchiveImportView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 phase = .failed("無法確認安裝結果。請重新檢查審查服務與技能版本。")
+            }
+        }
+    }
+
+    private func loadCatalog() {
+        catalogPhase = .loading
+        operation = Task {
+            do {
+                let catalog = try await client.installed()
+                try Task.checkCancellation()
+                catalogPhase = .loaded(catalog)
+            } catch {
+                guard !Task.isCancelled else { return }
+                catalogPhase = .failed("無法讀取技能清單。請確認審查服務狀態後重試。")
+            }
+        }
+    }
+
+    private func reviewRollback(_ catalog: SkillOperatorClient.Catalog) {
+        phase = .idle
+        catalogPhase = .reviewing
+        operation = Task {
+            do {
+                let review = try await client.reviewRollback(of: catalog)
+                try Task.checkCancellation()
+                catalogPhase = .reviewed(catalog, review)
+            } catch {
+                guard !Task.isCancelled else { return }
+                catalogPhase = .failed("無法確認可回復的版本。請重新讀取技能清單。")
+            }
+        }
+    }
+
+    private func rollback(_ review: SkillOperatorClient.RollbackReview) {
+        catalogPhase = .rollingBack
+        operation = Task {
+            do {
+                _ = try await client.rollback(review)
+                try Task.checkCancellation()
+                catalogPhase = .restored(review.previous.pin)
+            } catch {
+                guard !Task.isCancelled else { return }
+                catalogPhase = .failed("無法確認回復結果。請重新讀取技能清單。")
             }
         }
     }

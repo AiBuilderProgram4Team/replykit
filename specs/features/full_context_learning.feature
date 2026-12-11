@@ -471,6 +471,14 @@ Feature: Verified context, learning, decision routing, and skills
     And expiry during upload or validation prevents installation
     And a separate confirmation is required for the exact reviewed archive
 
+  @FR-FULL-023
+  Scenario: A paired operator can roll back the latest installed update
+    Given the latest install updated one skill and its prior revision fits the current permissions and dependencies
+    When the operator requests a rollback review for the current installed generation
+    Then the catalog and review show exact current and prior pins without changing the installed skills
+    And separate confirmation restores the prior revision in a new generation and preserves other installed pins
+    And a stale, expired, consumed or permission-expanding restore cannot publish a generation
+
   @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports

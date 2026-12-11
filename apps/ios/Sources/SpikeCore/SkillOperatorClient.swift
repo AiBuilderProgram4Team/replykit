@@ -7,6 +7,7 @@ struct SkillOperatorClient: Sendable {
     static let archiveLimit = 135_168
     static let pairingFilename = "replykit-skill-pairing.json"
     private static let responseLimit = 135_168
+    private static let catalogResponseLimit = 2_097_152
     private static let pairingLimit = 16_384
     private static let timeout: TimeInterval = 10
     private static let identityKey = SymmetricKey(size: .bits256)
@@ -40,7 +41,7 @@ struct SkillOperatorClient: Sendable {
         }
     }
 
-    struct Package: Decodable, Sendable {
+    struct Package: Decodable, Equatable, Sendable {
         let pin: Pin
         let source: String
         let sourceRevision: String
@@ -147,9 +148,51 @@ struct SkillOperatorClient: Sendable {
         let pins: [Pin]
     }
 
+    struct Catalog: Sendable {
+        let generation: UUID
+        let packages: [Package]
+        let rollback: Pin?
+        fileprivate var pairingDigest: SHA256.Digest?
+    }
+
+    struct RollbackReview: Sendable {
+        let reviewID: UUID
+        let generation: UUID
+        let current: Package
+        let previous: Package
+        fileprivate let restoredPins: Set<Pin>
+        fileprivate let pairingDigest: SHA256.Digest?
+
+        var permissionChanges: Changes {
+            Changes(previous: current.permissions.map(\.rawValue), proposed: previous.permissions.map(\.rawValue))
+        }
+
+        var capabilityChanges: Changes {
+            Changes(previous: current.capabilities.map(\.rawValue), proposed: previous.capabilities.map(\.rawValue))
+        }
+    }
+
     private struct InstallationRequest: Encodable {
         let review_id: String
         let archive_digest: String
+    }
+
+    private struct CatalogResponse: Decodable {
+        let generation: String
+        let packages: [Package]
+        let rollback: Pin?
+    }
+
+    private struct RollbackReviewResponse: Decodable {
+        let review_id: String
+        let generation: String
+        let current: Package
+        let previous: Package
+    }
+
+    private struct RollbackResponse: Decodable {
+        let generation: String
+        let pins: [Pin]
     }
 
     private struct Pairing: Sendable {
@@ -279,6 +322,40 @@ struct SkillOperatorClient: Sendable {
         try await Self.decodeInstallation(send(installRequest(review)), review: review)
     }
 
+    func installed() async throws -> Catalog {
+        var catalog = try await Self.decodeCatalog(send(installedRequest(), limit: Self.catalogResponseLimit))
+        catalog.pairingDigest = pairing?.digest
+        return catalog
+    }
+
+    func reviewRollback(of catalog: Catalog) async throws -> RollbackReview {
+        try await Self.decodeRollbackReview(send(rollbackReviewRequest(catalog)), catalog: catalog)
+    }
+
+    func rollback(_ review: RollbackReview) async throws -> Installation {
+        try await Self.decodeRollback(send(rollbackRequest(review)), review: review)
+    }
+
+    func installedRequest() -> URLRequest {
+        request("installed")
+    }
+
+    func rollbackReviewRequest(_ catalog: Catalog) throws -> URLRequest {
+        guard catalog.pairingDigest == pairing?.digest else { throw Failure.pairingUnavailable }
+        guard catalog.rollback != nil else { throw Failure.invalidResponse }
+        let body = try JSONEncoder().encode(["generation": catalog.generation.uuidString.lowercased()])
+        return request("rollback-review", type: "application/json", body: body)
+    }
+
+    func rollbackRequest(_ review: RollbackReview) throws -> URLRequest {
+        guard review.pairingDigest == pairing?.digest else { throw Failure.pairingUnavailable }
+        let body = try JSONEncoder().encode([
+            "review_id": review.reviewID.uuidString.lowercased(),
+            "generation": review.generation.uuidString.lowercased(),
+        ])
+        return request("rollback", type: "application/json", body: body)
+    }
+
     func reviewRequest(_ archive: Data) throws -> URLRequest {
         guard !archive.isEmpty, archive.count <= Self.archiveLimit else { throw Failure.invalidArchive }
         return request("review", type: "application/zip", body: archive)
@@ -311,6 +388,72 @@ struct SkillOperatorClient: Sendable {
         return installation
     }
 
+    static func decodeCatalog(_ data: Data) throws -> Catalog {
+        let response = try decode(CatalogResponse.self, data: data, keys: ["generation", "packages", "rollback"],
+                                  limit: catalogResponseLimit)
+        guard let generation = canonicalUUID(response.generation),
+              validInstalledGraph(response.packages) else { throw Failure.invalidResponse }
+        if let pin = response.rollback {
+            guard pin.isValid, let active = response.packages.first(where: { $0.pin.name == pin.name }),
+                  earlier(pin.version, than: active.pin.version) else { throw Failure.invalidResponse }
+        }
+        return Catalog(generation: generation, packages: response.packages, rollback: response.rollback)
+    }
+
+    static func decodeRollbackReview(_ data: Data, catalog: Catalog) throws -> RollbackReview {
+        let response = try decode(RollbackReviewResponse.self, data: data,
+                                  keys: ["review_id", "generation", "current", "previous"])
+        guard let reviewID = canonicalUUID(response.review_id),
+              canonicalUUID(response.generation) == catalog.generation,
+              let current = catalog.packages.first(where: { $0.pin.name == response.current.pin.name }),
+              response.current == current, response.previous.pin.name == current.pin.name,
+              response.previous.pin == catalog.rollback,
+              Set(response.previous.permissions).isSubset(of: current.permissions) else { throw Failure.invalidResponse }
+        let restored = catalog.packages.map { $0.pin == current.pin ? response.previous : $0 }
+        guard validInstalledGraph(restored) else { throw Failure.invalidResponse }
+        return RollbackReview(reviewID: reviewID, generation: catalog.generation, current: current,
+                              previous: response.previous, restoredPins: Set(restored.map(\.pin)),
+                              pairingDigest: catalog.pairingDigest)
+    }
+
+    static func decodeRollback(_ data: Data, review: RollbackReview) throws -> Installation {
+        let response = try decode(RollbackResponse.self, data: data, keys: ["generation", "pins"])
+        guard let generation = canonicalUUID(response.generation), generation != review.generation,
+              response.pins.count == review.restoredPins.count, Set(response.pins) == review.restoredPins
+        else { throw Failure.invalidResponse }
+        return Installation(generation: generation, pins: response.pins)
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, data: Data, keys: Set<String>,
+                                             limit: Int = SkillOperatorClient.responseLimit) throws -> T {
+        guard data.count <= limit, let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              Set(fields.keys) == keys else { throw Failure.invalidResponse }
+        return try JSONDecoder().decode(type, from: data)
+    }
+
+    private static func canonicalUUID(_ text: String) -> UUID? {
+        guard let value = UUID(uuidString: text), value.uuidString.lowercased() == text else { return nil }
+        return value
+    }
+
+    private static func validInstalledGraph(_ packages: [Package]) -> Bool {
+        guard packages.count <= 64, packages.allSatisfy(\.isValid),
+              Set(packages.map(\.pin.name)).count == packages.count else { return false }
+        var remaining = packages
+        var resolved: Set<Pin> = []
+        while let index = remaining.firstIndex(where: { $0.dependencies.allSatisfy(resolved.contains) }) {
+            resolved.insert(remaining.remove(at: index).pin)
+        }
+        return remaining.isEmpty
+    }
+
+    private static func earlier(_ previous: String, than current: String) -> Bool {
+        for (older, newer) in zip(previous.split(separator: "."), current.split(separator: ".")) where older != newer {
+            return older.count == newer.count ? older < newer : older.count < newer.count
+        }
+        return false
+    }
+
     private static func validTraits(_ permissions: [Permission], _ capabilities: [Capability]) -> Bool {
         Set(permissions).count == permissions.count
             && !capabilities.isEmpty && Set(capabilities).count == capabilities.count
@@ -320,11 +463,11 @@ struct SkillOperatorClient: Sendable {
         version.utf8.count <= 32 && version.matchesEntire("(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}")
     }
 
-    private func request(_ path: String, type: String, body: Data) -> URLRequest {
+    private func request(_ path: String, type: String? = nil, body: Data? = nil) -> URLRequest {
         var request = URLRequest(
             url: endpoint.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout
         )
-        request.httpMethod = "POST"
+        request.httpMethod = body == nil ? "GET" : "POST"
         request.httpShouldHandleCookies = false
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         request.setValue(type, forHTTPHeaderField: "Content-Type")
@@ -332,7 +475,7 @@ struct SkillOperatorClient: Sendable {
         return request
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
+    private func send(_ request: URLRequest, limit: Int = SkillOperatorClient.responseLimit) async throws -> Data {
         if let pairing {
             try Task.checkCancellation()
             guard authorizesDispatch(at: Date()) else { throw Failure.pairingUnavailable }
@@ -340,7 +483,7 @@ struct SkillOperatorClient: Sendable {
                 group.addTask {
                     try await PinnedLocalHTTP.exchange(
                         to: request, leaf: pairing.certificate, authority: pairing.authority,
-                        limit: Self.responseLimit, allowDispatch: { authorizesDispatch(at: Date()) }
+                        limit: limit, allowDispatch: { authorizesDispatch(at: Date()) }
                     )
                 }
                 group.addTask {
@@ -353,7 +496,7 @@ struct SkillOperatorClient: Sendable {
             }
             try Task.checkCancellation()
             guard authorizesDispatch(at: Date()) else { throw Failure.pairingUnavailable }
-            guard response.status == 200, let data = response.jsonBody(upTo: Self.responseLimit) else {
+            guard response.status == 200, let data = response.jsonBody(upTo: limit) else {
                 throw Failure.invalidResponse
             }
             return data
@@ -372,10 +515,10 @@ struct SkillOperatorClient: Sendable {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse,
               http.url == request.url, http.statusCode == 200, http.mimeType == "application/json",
-              http.expectedContentLength <= Self.responseLimit else { throw Failure.invalidResponse }
+              http.expectedContentLength <= limit else { throw Failure.invalidResponse }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < Self.responseLimit else { throw Failure.invalidResponse }
+            guard data.count < limit else { throw Failure.invalidResponse }
             data.append(byte)
         }
         try Task.checkCancellation()

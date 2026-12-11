@@ -25,6 +25,7 @@ from services.runtime.gateway import _HTTP_FAILURES, _authorized, _error, _read_
 from services.runtime.harness import Failure, _decode
 from services.runtime.skill_exchange import (
     _ARCHIVE_LIMIT, ImportPermit, InstalledSkillSet, SkillExchangeRejected, SkillInstallationApproval, SkillQuarantine,
+    SkillRevisionEvidence, SkillRollbackReview,
 )
 from services.runtime.skill_package import SkillPackagePin, VerifiedSkillPackage
 
@@ -77,7 +78,22 @@ class _ArchiveReview:
         return self.issued_at <= now < self.issued_at + _REVIEW_LIFETIME
 
 
-def _package_summary(package: VerifiedSkillPackage) -> dict:
+@dataclass(frozen=True)
+class _RollbackTarget:
+    generation: UUID
+    pin: SkillPackagePin
+
+
+@dataclass(frozen=True)
+class _RollbackReview:
+    review: SkillRollbackReview
+    issued_at: float
+
+    def is_current(self, now: float) -> bool:
+        return self.issued_at <= now < self.issued_at + _REVIEW_LIFETIME
+
+
+def _package_summary(package: VerifiedSkillPackage | SkillRevisionEvidence) -> dict:
     return {
         "pin": asdict(package.pin), "source": package.source, "source_revision": package.source_revision,
         "license": package.license, "permissions": sorted(package.permissions),
@@ -92,6 +108,8 @@ class LocalSkillOperator:
         self._registry = SkillQuarantine(self._scope)
         self._clock = clock
         self._pending: _ArchiveReview | None = None
+        self._rollback_target: _RollbackTarget | None = None
+        self._pending_rollback: _RollbackReview | None = None
         self._attempted_installs = 0
         self._lock = Lock()
 
@@ -102,6 +120,7 @@ class LocalSkillOperator:
     def review(self, data: bytes, *, authorize: Callable[[], None] | None = None) -> dict:
         with self._lock:
             self._pending = None
+            self._pending_rollback = None
             now = self._clock()
             if self._attempted_installs >= _INSTALLATION_LIMIT or not math.isfinite(now):
                 raise SkillExchangeRejected("local skill review is unavailable")
@@ -146,8 +165,64 @@ class LocalSkillOperator:
                 if not pending.is_current(self._clock()):
                     raise StaleSkillReview("skill archive review is no longer current")
 
-            return self._registry.install(review, permits, scope=self._scope, trusted_approvals=frozenset({approval}),
-                                          authorize_publication=authorize_publication)
+            updated = self._registry.install(review, permits, scope=self._scope, trusted_approvals=frozenset({approval}),
+                                             authorize_publication=authorize_publication)
+            self._rollback_target = None
+            previous = next((revision for revision in installed.revisions if revision.pin.name == pending.pin.name), None)
+            permissions, _capabilities = updated.permissions_and_capabilities(pending.pin)
+            if previous is not None and previous.pin != pending.pin and previous.permissions <= permissions:
+                self._rollback_target = _RollbackTarget(updated.generation, previous.pin)
+            return updated
+
+    def installed_catalog(self) -> dict:
+        with self._lock:
+            installed = self.installed
+            target = self._rollback_target
+            can_rollback = (target is not None and target.generation == installed.generation
+                            and self._attempted_installs < _INSTALLATION_LIMIT)
+            return {"generation": str(installed.generation),
+                    "packages": [_package_summary(revision) for revision in installed.revisions],
+                    "rollback": asdict(target.pin) if can_rollback else None}
+
+    def review_rollback(self, generation: UUID, *, authorize: Callable[[], None]) -> dict:
+        with self._lock:
+            target = self._rollback_target
+            now = self._clock()
+            if (target is None or target.generation != generation or not math.isfinite(now)
+                    or self._attempted_installs >= _INSTALLATION_LIMIT):
+                raise StaleSkillReview("no rollback target for this generation")
+            self._pending = None
+            self._pending_rollback = None
+            permit = ImportPermit(self._scope, target.pin, _PERMISSIONS)
+            review = self._registry.review_rollback(generation, permit, scope=self._scope)
+            authorize()
+            self._pending_rollback = _RollbackReview(review, now)
+            return {"review_id": str(review.review_id), "generation": str(review.generation),
+                    "current": _package_summary(review.current), "previous": _package_summary(review.previous)}
+
+    def rollback(self, review_id: UUID, generation: UUID, *, authorize: Callable[[], None]) -> InstalledSkillSet:
+        with self._lock:
+            pending = self._pending_rollback
+            if pending is None or not pending.is_current(self._clock()) or generation != self.installed.generation:
+                self._pending_rollback = None
+                raise StaleSkillReview("skill rollback review is no longer current")
+            review = pending.review
+            if review.review_id != review_id or review.generation != generation:
+                raise StaleSkillReview("skill rollback review is no longer current")
+            self._pending_rollback = None
+            self._attempted_installs += 1
+
+            def authorize_publication() -> None:
+                authorize()
+                if not pending.is_current(self._clock()):
+                    raise StaleSkillReview("skill rollback review is no longer current")
+
+            permit = ImportPermit(self._scope, review.previous.pin, _PERMISSIONS)
+            approval = SkillInstallationApproval(self._scope, review_id)
+            installed = self._registry.rollback(review, permit, scope=self._scope, trusted_approvals=frozenset({approval}),
+                                                authorize_publication=authorize_publication)
+            self._rollback_target = None
+            return installed
 
 
 def _install_input(raw: bytes) -> tuple[UUID, str]:
@@ -160,6 +235,24 @@ def _install_input(raw: bytes) -> tuple[UUID, str]:
     if str(review_id) != payload["review_id"] or review_id.version != 4 or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid skill installation review")
     return review_id, digest
+
+
+def _rollback_ids(raw: bytes, *keys: str) -> tuple[UUID, ...]:
+    payload = _decode(raw)
+    if type(payload) is not dict or payload.keys() != set(keys) or any(type(value) is not str for value in payload.values()):
+        raise ValueError("invalid skill rollback request")
+    ids = tuple(UUID(payload[key]) for key in keys)
+    if any(identifier.version != 4 or str(identifier) != payload[key] for key, identifier in zip(keys, ids, strict=True)):
+        raise ValueError("invalid skill rollback identifier")
+    return ids
+
+
+def _json(payload: dict) -> JSONResponse:
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+def _receipt(installed: InstalledSkillSet) -> JSONResponse:
+    return _json({"generation": str(installed.generation), "pins": [asdict(pin) for pin in installed.pins]})
 
 
 def create_app(token: str, operator: LocalSkillOperator | None = None, *,
@@ -188,13 +281,22 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
         return (request.scope["scheme"] == "https" and request.client.host == str(pairing.peer)
                 and hosts[0] == pairing.authority and not request.scope.get("query_string"))
 
-    async def read(request: Request, limit: int, media_type: str) -> bytes | JSONResponse:
+    def request_denial(request: Request) -> JSONResponse | None:
         if not trusted_address(request):
             return _error(403, "policy_blocked")
         if not _authorized(request, expected):
             return _error(401, "unauthorized")
         try:
             require_pairing()
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        return None
+
+    async def read(request: Request, limit: int, media_type: str) -> bytes | JSONResponse:
+        denial = request_denial(request)
+        if denial is not None:
+            return denial
+        try:
             async with asyncio.timeout(3):
                 raw = await _read_wire(request, limit, media_type=media_type)
             require_pairing()
@@ -217,7 +319,7 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             return _error(403, "policy_blocked")
         except SkillExchangeRejected:
             return _error(400, "archive_rejected")
-        return JSONResponse(review, headers={"Cache-Control": "no-store"})
+        return _json(review)
 
     @app.post("/v1/local-skills/install")
     async def install_archive(request: Request) -> JSONResponse:
@@ -235,8 +337,53 @@ def create_app(token: str, operator: LocalSkillOperator | None = None, *,
             return _error(409, "installation_rejected")
         except (ValueError, RecursionError):
             return _error(400, "invalid_request")
-        return JSONResponse({"generation": str(installed.generation), "pins": [asdict(pin) for pin in installed.pins]},
-                            headers={"Cache-Control": "no-store"})
+        return _receipt(installed)
+
+    @app.get("/v1/local-skills/installed")
+    async def installed_catalog(request: Request) -> JSONResponse:
+        denial = request_denial(request)
+        if denial is not None:
+            return denial
+        try:
+            catalog = operator.installed_catalog()
+            require_pairing()
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        return _json(catalog)
+
+    @app.post("/v1/local-skills/rollback-review")
+    async def review_rollback(request: Request) -> JSONResponse:
+        data = await read(request, 256, "application/json")
+        if isinstance(data, JSONResponse):
+            return data
+        try:
+            generation, = _rollback_ids(data, "generation")
+            review = operator.review_rollback(generation, authorize=require_pairing)
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        except (SkillExchangeRejected, StaleSkillReview):
+            return _error(409, "rollback_unavailable")
+        except (ValueError, RecursionError):
+            return _error(400, "invalid_request")
+        return _json(review)
+
+    @app.post("/v1/local-skills/rollback")
+    async def confirm_rollback(request: Request) -> JSONResponse:
+        data = await read(request, 256, "application/json")
+        if isinstance(data, JSONResponse):
+            return data
+        try:
+            review_id, generation = _rollback_ids(data, "review_id", "generation")
+            installed = operator.rollback(review_id, generation, authorize=require_pairing)
+        except SkillPairingExpired:
+            return _error(403, "policy_blocked")
+        except StaleSkillReview:
+            return _error(409, "review_stale")
+        except SkillExchangeRejected:
+            return _error(409, "rollback_unavailable")
+        except (ValueError, RecursionError):
+            return _error(400, "invalid_request")
+        return _receipt(installed)
 
     return app
 
