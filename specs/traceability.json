@@ -195,7 +195,8 @@
   },
   "FR-FULL-028": {
     "unit": "U28",
-    "feature": "specs/features/full_interfaces_runtime.feature"
+    "feature": "specs/features/full_interfaces_runtime.feature",
+    "evidence": "evidence/U28.md"
   },
   "FR-FULL-029": {
     "unit": "U29",
