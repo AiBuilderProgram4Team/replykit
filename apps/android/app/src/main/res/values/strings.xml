@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ReplyKit</string>
+    <string name="keyboard_name">ReplyKit Keyboard</string>
+    <string name="workspace">Conversation assistant</string>
+    <string name="workspace_hint">Import a screenshot, check the recognized text, and copy a suggested reply when ready.</string>
+    <string name="import_image">Choose screenshot</string>
+    <string name="capture_screen">Capture one frame</string>
+    <string name="capture_disclosure">Android will ask what to share. Choose the chat app when possible. ReplyKit captures one frame and stops. Preview it before recognizing any text.</string>
+    <string name="capturing">Waiting for your chosen screen</string>
+    <string name="capture_channel">ReplyKit screen capture</string>
+    <string name="capture_notification">Capturing one frame</string>
+    <string name="stop_capture">Stop capture</string>
+    <string name="clear">Clear</string>
+    <string name="capture_unavailable">Capture stopped or the selected screen was unavailable. You can share a screenshot instead.</string>
+    <string name="capture_denied">Screen sharing was not approved.</string>
+    <string name="image_unavailable">This image could not be opened. Try a smaller PNG or JPEG screenshot.</string>
+    <string name="image_preview">Screenshot to review</string>
+    <string name="recognize">Recognize text on this device</string>
+    <string name="recognizing">Recognizing text on this device</string>
+    <string name="no_text">No readable text found. Try a clearer screenshot.</string>
+    <string name="excerpt">Recognized conversation</string>
+    <string name="confirm">Confirm text</string>
+    <string name="text_too_long">Keep only the messages you want to use.</string>
+    <string name="local_replies">Offline reply suggestions</string>
+    <string name="reply_ack">Thanks. Let me check and get back to you.</string>
+    <string name="reply_clarify">Is there anything you’d like me to confirm?</string>
+    <string name="copy_reply">Copy reply</string>
+    <string name="copied">Copied. Paste it in your chat when ready.</string>
+    <string name="keyboard_setup">Keyboard setup</string>
+    <string name="enable_keyboard">Enable ReplyKit in Android settings</string>
+    <string name="switch_keyboard">Choose keyboard</string>
+    <string name="keyboard_try">Try typing here</string>
+    <string name="keyboard_space">Space</string>
+    <string name="keyboard_delete">Delete</string>
+    <string name="keyboard_shift">Shift</string>
+    <string name="keyboard_enter">New line</string>
+</resources>

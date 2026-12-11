@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ReplyKit</string>
+    <string name="keyboard_name">ReplyKit 鍵盤</string>
+    <string name="workspace">對話助理</string>
+    <string name="workspace_hint">匯入聊天截圖，核對辨識文字，再選一個適合的回覆複製。</string>
+    <string name="import_image">選擇截圖</string>
+    <string name="capture_screen">擷取一張畫面</string>
+    <string name="capture_disclosure">Android 會詢問要分享哪個畫面，請優先選擇聊天 App。ReplyKit 擷取一張後就停止，你可先預覽再辨識文字。</string>
+    <string name="capturing">等待你選擇的畫面</string>
+    <string name="capture_channel">ReplyKit 畫面擷取</string>
+    <string name="capture_notification">正在擷取一張畫面</string>
+    <string name="stop_capture">停止擷取</string>
+    <string name="clear">清除</string>
+    <string name="capture_unavailable">擷取已停止，或選取的畫面無法擷取。你也可以分享截圖。</string>
+    <string name="capture_denied">這次未同意分享畫面。</string>
+    <string name="image_unavailable">無法開啟圖片。請試試較小的 PNG 或 JPEG 截圖。</string>
+    <string name="image_preview">待確認的截圖</string>
+    <string name="recognize">在手機上辨識文字</string>
+    <string name="recognizing">正在手機上辨識文字</string>
+    <string name="no_text">沒有讀到清楚的文字，請換一張截圖。</string>
+    <string name="excerpt">辨識出的對話</string>
+    <string name="confirm">確認對話文字</string>
+    <string name="text_too_long">請只留下這次想使用的訊息。</string>
+    <string name="local_replies">本機回覆建議</string>
+    <string name="reply_ack">收到，我先確認一下，稍後回你。</string>
+    <string name="reply_clarify">有什麼地方需要我先確認嗎？</string>
+    <string name="copy_reply">複製回覆</string>
+    <string name="copied">已複製。你可以回到聊天室貼上。</string>
+    <string name="keyboard_setup">鍵盤設定</string>
+    <string name="enable_keyboard">到 Android 設定啟用 ReplyKit</string>
+    <string name="switch_keyboard">選擇鍵盤</string>
+    <string name="keyboard_try">在這裡試打</string>
+    <string name="keyboard_space">空白</string>
+    <string name="keyboard_delete">刪除</string>
+    <string name="keyboard_shift">切換大小寫</string>
+    <string name="keyboard_enter">換行</string>
+</resources>

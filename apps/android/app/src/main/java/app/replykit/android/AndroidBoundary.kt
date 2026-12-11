@@ -1,0 +1,49 @@
+package app.replykit.android
+
+import java.nio.ByteBuffer
+
+internal class SnapshotGate(private val readyAt: Long, private val deadline: Long) {
+    private var available = true
+
+    fun claimFrame(now: Long): Boolean {
+        if (!available || now < readyAt || now >= deadline) return false
+        available = false
+        return true
+    }
+
+    fun revoke() { available = false }
+}
+
+internal class ConfirmedExcerpt private constructor(val text: String) {
+    companion object {
+        fun from(value: String): ConfirmedExcerpt? {
+            val text = value.trim()
+            if (text.isEmpty() || text.toByteArray().size > 2048 ||
+                text.any { it.isISOControl() && it !in "\n\r\t" }
+            ) return null
+            return ConfirmedExcerpt(text)
+        }
+    }
+}
+
+internal object KeyboardEntry {
+    fun newLine(multiline: Boolean): String? = if (multiline) "\n" else null
+}
+
+internal object FrameRows {
+    fun pack(source: ByteBuffer, width: Int, height: Int, stride: Int, pixelStride: Int): ByteBuffer? {
+        if (width !in 1..1440 || height !in 1..1440 || pixelStride != 4) return null
+        val pixelsPerRow = width * pixelStride
+        if (stride < pixelsPerRow || (height - 1L) * stride + pixelsPerRow > source.remaining()) return null
+        val input = source.slice()
+        val packed = ByteBuffer.allocateDirect(pixelsPerRow * height)
+        for (row in 0 until height) {
+            val start = row * stride
+            input.limit(start + pixelsPerRow)
+            input.position(start)
+            packed.put(input)
+        }
+        packed.flip()
+        return packed
+    }
+}

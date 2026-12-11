@@ -215,6 +215,11 @@ def main():
         if args[1] == 'ios-simulator':
             run('apps/ios/Tests/SimulatorUITests/run.sh')
             run('apps/ios/Tests/check-release-bundle.sh')
+    elif args in (['verify', 'android'], ['verify', 'android-emulator']):
+        tasks = [':app:testDebugUnitTest', ':app:lintDebug', ':app:assembleDebug']
+        if args[1] == 'android-emulator':
+            tasks.append(':app:connectedDebugAndroidTest')
+        run('./gradlew', '--console=plain', *tasks, cwd=ROOT / 'apps/android')
     elif args == ['pstack', 'prepare']:
         prepare()
     elif len(args) == 3 and args[:2] == ['pstack', 'install']:
@@ -224,7 +229,8 @@ def main():
     else:
         raise ValueError(
             'Usage: ./dev doctor | test | next [--all] [--json] | status [--json] | '
-            'verify offline|external-agents|gateway|self-host|ios|ios-simulator | pstack prepare | pstack install SHA | pstack verify'
+            'verify offline|external-agents|gateway|self-host|ios|ios-simulator|android|android-emulator | '
+            'pstack prepare | pstack install SHA | pstack verify'
         )
 
 
