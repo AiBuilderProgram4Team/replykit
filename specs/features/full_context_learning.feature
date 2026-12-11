@@ -100,6 +100,15 @@ Feature: Verified context, learning, decision routing, and skills
     And no unconsented record, assumption or other contact is returned as fact
 
   @FR-FULL-015
+  Scenario: An opted-in person receives a classified local memory
+    Given two local people have the same name and separate identifiers
+    And automatic memory is authorized for only the first person
+    When the user confirms typed text or recognized screenshot text for the first person
+    Then accepted model observations are stored only for that person with their categories and verbatim evidence
+    And an unsupported quotation, stale authorization or changed person cannot be used to write memory
+    And removing the person's authorization removes the retained evidence
+
+  @FR-FULL-015
   Scenario: Forgetting evidence invalidates retrieval and export
     Given a preference derived from a locally indexed observation
     When that evidence is deleted or corrected

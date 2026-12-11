@@ -11,6 +11,7 @@ struct ModelReplyWorkspace: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("localMemoryOwner") private var localMemoryOwner = ""
     @State private var snapshot: ManualSnapshot?
     @State private var accountAvailable = false
     @State private var approval: Approval?
@@ -21,6 +22,8 @@ struct ModelReplyWorkspace: View {
     @State private var selection: Int?
     @State private var status: String?
     @State private var copied = false
+    @State private var eligiblePeople: [LocalPerson] = []
+    @State private var historyPersonID: UUID?
     private let store = SnapshotStore.appGroupStore()
     private let credentialStore = OpenRouterCredentialStore()
 
@@ -79,6 +82,16 @@ struct ModelReplyWorkspace: View {
                 Section("選一則回覆") {
                     ForEach(drafts.indices, id: \.self) { index in
                         draftButton(drafts[index], index: index)
+                    }
+                    if !eligiblePeople.isEmpty {
+                        Picker("儲存複製紀錄", selection: $historyPersonID) {
+                            Text("不儲存").tag(nil as UUID?)
+                            ForEach(eligiblePeople) { person in
+                                Text("\(person.name) · \(person.id.uuidString.prefix(8))").tag(Optional(person.id))
+                            }
+                        }
+                        .privacySensitive()
+                        .accessibilityIdentifier("copyReplyHistoryPerson")
                     }
                     Button("複製選中的回覆", action: copy)
                         .disabled(selection == nil || requestID != nil)
@@ -156,7 +169,11 @@ struct ModelReplyWorkspace: View {
 
     private func reload() {
         let now = Date()
+        let previousRevision = snapshot?.revision
         snapshot = try? store?.read(at: now)
+        if previousRevision != snapshot?.revision { historyPersonID = nil }
+        eligiblePeople = loadEligiblePeople(at: now)
+        if !eligiblePeople.contains(where: { $0.id == historyPersonID }) { historyPersonID = nil }
         accountAvailable = (try? credentialStore.authorization()) != nil
         if accountAvailable, let snapshot {
             drafts = (try? store?.modelReplies(for: snapshot, at: now)) ?? []
@@ -239,6 +256,23 @@ struct ModelReplyWorkspace: View {
             options: [.localOnly: true, .expirationDate: snapshot.expiresAt]
         )
         copied = true
+        if let person = eligiblePeople.first(where: { $0.id == historyPersonID }) {
+            do {
+                guard let memory = try LocalMemoryPersistence.open() else { throw LocalPreferenceStore.StoreError.inactiveConsent }
+                try memory.saveCopiedReply(UUID(), text: drafts[selection].text, for: person, at: now)
+                status = "已複製，並儲存到 \(person.name) 的本機紀錄。"
+            } catch {
+                status = "文字已複製。本機紀錄未儲存，請檢查對象的記憶授權。"
+            }
+        }
+    }
+
+    private func loadEligiblePeople(at now: Date) -> [LocalPerson] {
+        guard let ownerID = UUID(uuidString: localMemoryOwner),
+              let memory = try? LocalMemoryPersistence.open() else { return [] }
+        return (try? memory.people(ownerID: ownerID).filter {
+            $0.savesCopies && (try? memory.personConsent(for: $0, at: now)) != nil
+        }) ?? []
     }
 
     private func cancel() {

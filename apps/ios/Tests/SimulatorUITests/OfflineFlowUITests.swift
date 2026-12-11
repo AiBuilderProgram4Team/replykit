@@ -316,6 +316,94 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertTrue(app.textViews["contextInput"].exists)
     }
 
+    func testBuiltInSkillRunsAfterConfirmedContext() {
+        let app = XCUIApplication()
+        app.launch()
+        let revoke = app.buttons["revokeContext"]
+        if revoke.exists {
+            scrollTo(revoke, in: app, upwards: true)
+            tapVisible(revoke, in: app)
+        }
+        app.tabBars.buttons["技能"].tap()
+        app.buttons["workspaceSkillUnderstand"].tap()
+        let useSkill = app.buttons["workspaceUseSkillUnderstand"]
+        XCTAssertTrue(useSkill.waitForExistence(timeout: 5))
+        useSkill.tap()
+
+        let selectedSkill = app.staticTexts["workspaceSelectedSkill"]
+        XCTAssertTrue(selectedSkill.waitForExistence(timeout: 5))
+        XCTAssertTrue(selectedSkill.label.contains("理解對話"))
+        let suggestion = app.descendants(matching: .any)["offlineSuggestion"].firstMatch
+        XCTAssertFalse(suggestion.exists)
+        stageContext(in: app)
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["suggestionUnderstand"].isSelected)
+
+        app.tabBars.buttons["技能"].tap()
+        app.buttons["workspaceSkillReview"].tap()
+        app.buttons["workspaceUseSkillReview"].tap()
+        XCTAssertTrue(app.buttons["suggestionReview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["suggestionReview"].isSelected)
+    }
+
+    func testPeopleCanCreateAContactAndOrganizeWithExplicitConsent() {
+        let host = XCUIApplication(bundleIdentifier: "local.communication.synthetic-host")
+        host.launchArguments = ["--prepare-import-fixture"]
+        host.launch()
+        let app = XCUIApplication()
+        app.launch()
+        let name = "Demo Sam " + UUID().uuidString.prefix(6)
+        app.tabBars.buttons["對象"].tap()
+        app.buttons["addLocalPerson"].tap()
+        let nameField = app.alerts.firstMatch.textFields.firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+        nameField.tap()
+        nameField.typeText(name)
+        app.alerts.buttons["新增"].tap()
+        let contact = app.staticTexts[name]
+        XCTAssertTrue(contact.waitForExistence(timeout: 5))
+        contact.tap()
+
+        let input = app.descendants(matching: .any)["personMemoryInput"].firstMatch
+        XCTAssertFalse(input.exists)
+        turnOn(app.switches["organizePersonMemory"])
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        input.tap()
+        input.typeText("Meet at the library on Friday at 3 pm. I prefer short messages.")
+        let confirm = app.buttons["確認片段屬於此對象並整理"]
+        scrollTo(confirm, in: app, upwards: true)
+        tapVisible(confirm, in: app)
+        let result = app.staticTexts["personMemoryStatus"]
+        XCTAssertTrue(result.waitForExistence(timeout: 30))
+        if result.label.contains("Apple Intelligence") {
+            XCTContext.runActivity(named: "Unavailable model leaves local memory empty") { _ in
+                XCTAssertTrue(app.staticTexts["目前沒有本機紀錄。"].exists)
+            }
+        } else {
+            XCTContext.runActivity(named: "On-device model saved categorized memory with provenance") { _ in
+                XCTAssertTrue(result.label.contains("已整理到"), result.label)
+                XCTAssertTrue(app.staticTexts.containing(
+                    NSPredicate(format: "label CONTAINS %@", "模型整理待確認")
+                ).firstMatch.exists)
+            }
+        }
+        chooseSyntheticSessionImage(in: app, using: "personMemoryImportImage")
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        let recognized = NSPredicate { _, _ in
+            guard let value = input.value as? String else { return false }
+            return value.contains("SYNTHETIC FILE TEST") && value.contains("SYNTHETIC HIDDEN BOTTOM")
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: recognized, object: nil)], timeout: 8),
+                       .completed)
+
+        let remove = app.buttons["移除此對象及其記憶"]
+        scrollTo(remove, in: app, upwards: true)
+        tapVisible(remove, in: app)
+        app.buttons["移除"].tap()
+        XCTAssertTrue(app.buttons["addLocalPerson"].waitForExistence(timeout: 5))
+        XCTAssertFalse(contact.exists)
+    }
+
     func testReplyKitHomeExplainsTheFirstReply() {
         let app = XCUIApplication()
         app.launch()
@@ -1162,8 +1250,8 @@ final class OfflineFlowUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sessionSegment1"].exists)
     }
 
-    private func chooseSyntheticSessionImage(in app: XCUIApplication) {
-        let choose = app.buttons["chooseSessionImage"]
+    private func chooseSyntheticSessionImage(in app: XCUIApplication, using identifier: String = "chooseSessionImage") {
+        let choose = app.buttons[identifier]
         scrollTo(choose, in: app, upwards: false)
         choose.tap()
         let fixture = app.descendants(matching: .any)

@@ -1,6 +1,6 @@
-#if SWIFT_PACKAGE || (DEBUG && targetEnvironment(simulator))
 import Foundation
 
+#if SWIFT_PACKAGE || (DEBUG && targetEnvironment(simulator))
 struct ModelReplyDemo {
     enum Source: String, Decodable {
         case fixture = "synthetic-gateway-v1"
@@ -124,19 +124,45 @@ struct ModelReplyDemo {
         return Preview(candidates: result.candidates, source: result.modelRevision, expiresAt: expiry)
     }
 }
+#endif
 
-enum SelfHostedGatewayHealth {
-    private static let endpoint = URL(string: "http://127.0.0.1:8765/healthz")!
+struct SelfHostedGatewayHealth: Sendable {
+    #if SWIFT_PACKAGE || (DEBUG && targetEnvironment(simulator))
+    static let loopback = SelfHostedGatewayHealth(endpoint: URL(string: "http://127.0.0.1:8765/healthz")!)
+    #endif
+
+    private let endpoint: URL
+    let normalizedOrigin: String?
     private static let responseLimit = 128
 
-    static var request: URLRequest {
+    private init(endpoint: URL, normalizedOrigin: String? = nil) {
+        self.endpoint = endpoint
+        self.normalizedOrigin = normalizedOrigin
+    }
+
+    init?(origin: String) {
+        let input = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originText = input.hasSuffix("/") ? input.dropLast() : input[...]
+        guard input.utf8.count <= 512, !input.contains("%"), !originText.hasSuffix(":"),
+              var components = URLComponents(string: input),
+              components.scheme?.lowercased() == "https", let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
+              components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/",
+              components.rangeOfPort == nil || components.port.map({ (1...65_535).contains($0) }) == true else { return nil }
+        components.scheme = "https"
+        components.path = ""
+        guard let origin = components.url else { return nil }
+        self.init(endpoint: origin.appending(path: "healthz"), normalizedOrigin: origin.absoluteString)
+    }
+
+    var request: URLRequest {
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
         return request
     }
 
-    static func check() async throws -> Bool {
+    func check() async throws -> Bool {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
@@ -151,22 +177,22 @@ enum SelfHostedGatewayHealth {
         guard accepts(response) else { return false }
         var body = Data()
         for try await byte in bytes {
-            guard body.count < responseLimit else { return false }
+            guard body.count < Self.responseLimit else { return false }
             body.append(byte)
         }
         try Task.checkCancellation()
         return isHealthy(body, response: response)
     }
 
-    static func isHealthy(_ body: Data, response: URLResponse) -> Bool {
-        accepts(response) && body.count <= responseLimit &&
+    func isHealthy(_ body: Data, response: URLResponse) -> Bool {
+        accepts(response) && body.count <= Self.responseLimit &&
             (try? JSONDecoder().decode([String: String].self, from: body)) == ["status": "ok"]
     }
 
-    private static func accepts(_ response: URLResponse) -> Bool {
+    private func accepts(_ response: URLResponse) -> Bool {
         guard let response = response as? HTTPURLResponse else { return false }
         return response.url == endpoint && response.statusCode == 200 && response.mimeType == "application/json"
-            && response.expectedContentLength <= responseLimit
+            && response.expectedContentLength <= Self.responseLimit
     }
 }
 
@@ -177,5 +203,13 @@ private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
     ) {
         completionHandler(nil)
     }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let method = challenge.protectionSpace.authenticationMethod
+        completionHandler(method == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge,
+                          nil)
+    }
 }
-#endif

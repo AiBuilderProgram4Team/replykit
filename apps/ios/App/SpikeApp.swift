@@ -38,19 +38,25 @@ private struct ReplyKitWorkspace: View {
     @State private var selection = Section.agent
     @State private var showsGuide = false
     @State private var practice = ""
+    @State private var pendingSkill: AssistanceAction?
 
     var body: some View {
         TabView(selection: $selection) {
-            ManualContextView(isCurrent: selection == .agent, practice: practice) { showsGuide = true }
+            ManualContextView(isCurrent: selection == .agent, practice: practice, pendingSkill: $pendingSkill) {
+                showsGuide = true
+            }
                 .tabItem { Label("助理", systemImage: "bubble.left.and.bubble.right") }
                 .tag(Section.agent)
             NavigationStack {
-                PeopleWorkspaceView()
+                PeopleMemoryView()
             }
             .tabItem { Label("對象", systemImage: "person.2") }
             .tag(Section.people)
             NavigationStack {
-                WorkspaceSkillsView()
+                WorkspaceSkillsView { action in
+                    pendingSkill = action
+                    selection = .agent
+                }
             }
             .tabItem { Label("技能", systemImage: "square.grid.2x2") }
             .tag(Section.skills)
@@ -85,68 +91,8 @@ private struct WorkspacePalette {
     }
 }
 
-private struct PeopleWorkspaceView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(LocalMemoryView.selectedConversationKey) private var selectedConversationID = ""
-
-    var body: some View {
-        let palette = WorkspacePalette(colorScheme)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("開啟本機對話，檢視該對話的偏好、目標與記憶授權。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                if let selectedConversation = UUID(uuidString: selectedConversationID) {
-                    NavigationLink {
-                        LocalMemoryView()
-                    } label: {
-                        personRow("上次開啟的對話", detail: String(selectedConversation.uuidString.prefix(8)), icon: "person.fill")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("workspacePeopleRecent")
-                    Divider()
-                }
-                NavigationLink {
-                    LocalMemoryView()
-                } label: {
-                    personRow("管理本機對話", detail: "新增對話或使用既有代碼", icon: "bubble.left.and.bubble.right")
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("workspacePeopleManage")
-                Divider()
-            }
-            .frame(maxWidth: 560, alignment: .leading)
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .top)
-        }
-        .background(palette.canvas)
-        .navigationTitle("對象")
-    }
-
-    private func personRow(_ title: String, detail: String, icon: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.tint)
-                .frame(width: 44, height: 44)
-                .background(WorkspacePalette(colorScheme).accent.opacity(0.12), in: Circle())
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Image(systemName: "chevron.right")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-        }
-        .frame(minHeight: 56)
-        .contentShape(Rectangle())
-    }
-}
-
 private struct WorkspaceSkillsView: View {
+    let useSkill: (AssistanceAction) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: AssistanceAction?
@@ -155,7 +101,7 @@ private struct WorkspaceSkillsView: View {
         let palette = WorkspacePalette(colorScheme)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("在助理的回覆工作台使用這些本機操作。")
+                Text("選擇一項內建技能，在助理用已確認的對話開始。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 18)
@@ -202,6 +148,14 @@ private struct WorkspaceSkillsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("workspaceSkill" + action.rawValue + "Detail")
+                Button {
+                    useSkill(action)
+                } label: {
+                    Label("在助理使用", systemImage: "arrow.forward")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("workspaceUseSkill" + action.rawValue)
             }
         }
     }
@@ -229,19 +183,22 @@ private struct WorkspaceSettingsView: View {
     private let privacyPolicyURL = PrivacyPolicyLink.url(
         from: Bundle.main.object(forInfoDictionaryKey: "CommunicationPrivacyPolicyURL") as? String
     )
-    #if DEBUG && targetEnvironment(simulator)
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("replykit.selfHostedOrigin") private var savedSelfHostOrigin = ""
+    @State private var selfHostOrigin = ""
     @State private var selfHostCheck = SelfHostCheck.idle
+    #if DEBUG && targetEnvironment(simulator)
     private let modelReplyDemo = ModelReplyDemo(environment: ProcessInfo.processInfo.environment)
+    #endif
 
     private enum SelfHostCheck {
         case idle
-        case checking(UUID)
+        case checking(UUID, SelfHostedGatewayHealth)
         case reachable
         case unavailable
 
-        var requestID: UUID? {
-            if case let .checking(id) = self { return id }
+        var request: (id: UUID, probe: SelfHostedGatewayHealth)? {
+            if case let .checking(id, probe) = self { return (id, probe) }
             return nil
         }
 
@@ -254,7 +211,6 @@ private struct WorkspaceSettingsView: View {
             }
         }
     }
-    #endif
 
     var body: some View {
         Form {
@@ -264,27 +220,48 @@ private struct WorkspaceSettingsView: View {
                 Text("回覆、解析與草稿評估使用本機規則。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                #if DEBUG && targetEnvironment(simulator)
                 LabeledContent("自架", value: selfHostCheck.message)
                     .accessibilityLabel("自架")
                     .accessibilityValue(selfHostCheck.message)
                     .accessibilityIdentifier("workspaceSelfHostedStatus")
+                #if DEBUG && targetEnvironment(simulator)
                 Button {
-                    selfHostCheck = .checking(UUID())
+                    selfHostCheck = .checking(UUID(), .loopback)
                 } label: {
                     Label("檢查本機閘道", systemImage: "network")
                 }
                 .accessibilityIdentifier("workspaceSelfHostedCheck")
-                .disabled(selfHostCheck.requestID != nil)
+                .disabled(selfHostCheck.request != nil)
                 Text("Simulator 使用空白請求檢查 127.0.0.1:8765 的閘道狀態。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                #else
-                LabeledContent("自架", value: "尚未啟用")
-                    .accessibilityLabel("自架")
-                    .accessibilityValue("尚未啟用")
-                    .accessibilityIdentifier("workspaceSelfHostedStatus")
                 #endif
+                TextField("https://gateway.example", text: $selfHostOrigin)
+                    .textContentType(.URL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("自架閘道網址")
+                    .accessibilityIdentifier("workspaceSelfHostedOrigin")
+                let probe = SelfHostedGatewayHealth(origin: selfHostOrigin)
+                Button {
+                    if let probe { selfHostCheck = .checking(UUID(), probe) }
+                } label: {
+                    Label("測試 HTTPS 連線", systemImage: "network")
+                }
+                .disabled(probe == nil || selfHostCheck.request != nil)
+                .accessibilityIdentifier("workspaceSelfHostedHTTPSCheck")
+                if !savedSelfHostOrigin.isEmpty {
+                    Button("忘記已儲存的自架網址", role: .destructive) {
+                        savedSelfHostOrigin = ""
+                        selfHostOrigin = ""
+                        selfHostCheck = .idle
+                    }
+                    .accessibilityIdentifier("workspaceForgetSelfHostedOrigin")
+                }
+                Text("輸入閘道的 HTTPS 網址。這項測試只檢查連線狀態。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 LabeledContent("代管", value: "尚未開通")
                     .accessibilityLabel("代管")
                     .accessibilityValue("尚未開通")
@@ -325,18 +302,23 @@ private struct WorkspaceSettingsView: View {
             }
         }
         .navigationTitle("設定")
-        #if DEBUG && targetEnvironment(simulator)
-        .task(id: selfHostCheck.requestID) { [requestID = selfHostCheck.requestID] in
-            guard let requestID else { return }
-            let reachable = (try? await SelfHostedGatewayHealth.check()) == true
-            guard selfHostCheck.requestID == requestID, !Task.isCancelled else { return }
+        .task(id: selfHostCheck.request?.id) { [request = selfHostCheck.request] in
+            guard let request else { return }
+            let reachable = (try? await request.probe.check()) == true
+            guard selfHostCheck.request?.id == request.id, !Task.isCancelled else { return }
+            if reachable, let origin = request.probe.normalizedOrigin { savedSelfHostOrigin = origin }
             selfHostCheck = reachable ? .reachable : .unavailable
         }
+        .onAppear {
+            if selfHostOrigin.isEmpty {
+                selfHostOrigin = SelfHostedGatewayHealth(origin: savedSelfHostOrigin)?.normalizedOrigin ?? ""
+            }
+        }
+        .onChange(of: selfHostOrigin) { selfHostCheck = .idle }
         .onDisappear { selfHostCheck = .idle }
         .onChange(of: scenePhase) {
             if scenePhase != .active { selfHostCheck = .idle }
         }
-        #endif
     }
 }
 
@@ -347,6 +329,7 @@ private struct ManualContextView: View {
     @FocusState private var isStagingText: Bool
     let isCurrent: Bool
     let practice: String
+    @Binding var pendingSkill: AssistanceAction?
     let openGuide: () -> Void
     @State private var input = ""
     @State private var pendingPaste: String?
@@ -446,7 +429,7 @@ private struct ManualContextView: View {
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("workspaceModelReply")
                         }
-                        contextPanel
+                        contextPanel.id("addContext")
                         assistancePanel.id("replyWorkbench")
                         localTools
                     }
@@ -456,6 +439,14 @@ private struct ManualContextView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .onDisappear { discardPendingPaste() }
+                .onChange(of: pendingSkill) { _, selection in
+                    guard isCurrent else { return }
+                    if selection != nil {
+                        scroll.scrollTo("addContext", anchor: .top)
+                    } else if case .result = assistance.state {
+                        scroll.scrollTo("replyWorkbench", anchor: .top)
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .background(palette.canvas)
@@ -483,13 +474,16 @@ private struct ManualContextView: View {
             .onChange(of: isCurrent) {
                 if isCurrent {
                     refresh()
+                    runPendingSkill()
                 } else {
                     discardPendingPaste()
                     isStagingText = false
                     clearAssistance()
                 }
             }
-            .onChange(of: input) { invalidateAssistanceAfterEdit() }
+            .onChange(of: input) {
+                if containsUnconfirmedText { invalidateAssistanceAfterEdit() }
+            }
             .onChange(of: practice) { invalidateAssistanceAfterEdit() }
             .task(id: expiresAt) {
                 guard let expiresAt else { return }
@@ -530,6 +524,12 @@ private struct ManualContextView: View {
     private var contextPanel: some View {
         panel {
             heading("加入對話", icon: "text.bubble")
+            if let pendingSkill {
+                Text("\(WorkspaceTool(pendingSkill).title) · 等待確認對話")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .accessibilityIdentifier("workspaceSelectedSkill")
+            }
             let pasteLayout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(spacing: 12))
@@ -867,6 +867,7 @@ private struct ManualContextView: View {
             input = ""
             isStagingText = false
             refresh()
+            runPendingSkill()
         } catch SnapshotStore.StagingError.invalidText {
             status = .invalidText
         } catch {
@@ -904,6 +905,12 @@ private struct ManualContextView: View {
         } catch {
             status = .copyFailed
         }
+    }
+
+    private func runPendingSkill() {
+        guard let pendingSkill, canUseStagedContext else { return }
+        request(pendingSkill)
+        if case .result = assistance.state { self.pendingSkill = nil }
     }
 
     private func request(_ action: AssistanceAction) {

@@ -18,6 +18,42 @@ struct PreferenceConsent: Equatable {
     }
 }
 
+struct LocalPerson: Identifiable, Equatable {
+    let scope: PreferenceScope
+    fileprivate let revision: UUID
+    fileprivate let consentRevision: UUID?
+    let name: String
+    let organizesMemory: Bool
+    let savesCopies: Bool
+
+    var id: UUID { scope.conversationID }
+}
+
+struct MemoryObservation: Codable, Equatable, Sendable {
+    enum Category: String, Codable, CaseIterable, Sendable {
+        case plan, preference, boundary, other, copiedReply
+    }
+
+    let category: Category
+    let summary: String
+    let quotation: String
+}
+
+struct PersonMemory: Identifiable, Equatable {
+    enum Source: String, Codable, Sendable { case text, imageText, copiedReply }
+
+    fileprivate struct Content: Codable, Equatable {
+        let source: Source
+        let observations: [MemoryObservation]
+    }
+
+    let id: UUID
+    let recordedAt: Date
+    fileprivate let content: Content
+    var source: Source { content.source }
+    var observations: [MemoryObservation] { content.observations }
+}
+
 struct LocalPreference: Encodable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, value, evidenceID, evidenceNote, evidenceRecordedAt, expiresAt
@@ -150,6 +186,13 @@ final class LocalPreferenceStore {
         let evidenceRecordedAt: Date
     }
 
+    private struct PersonProfile: Codable {
+        let name: String
+        let organizesMemory: Bool
+        let savesCopies: Bool
+        let consentRevision: UUID?
+    }
+
     enum StoreError: Error, Equatable {
         case invalidInput
         case inactiveConsent
@@ -180,21 +223,23 @@ final class LocalPreferenceStore {
     }
 
     func optIn(for scope: PreferenceScope, until expiresAt: Date, at now: Date) throws -> PreferenceConsent {
+        try database.transaction { try grantConsent(for: scope, until: expiresAt, at: now) }
+    }
+
+    private func grantConsent(for scope: PreferenceScope, until expiresAt: Date, at now: Date) throws -> PreferenceConsent {
         try checkWindow(from: now, to: expiresAt)
-        return try database.transaction {
-            if let consent = try storedConsent(for: scope) {
-                if consent.isCurrent(at: now) { return consent }
-                guard now >= consent.expiresAt else { throw StoreError.inactiveConsent }
-                try revoke(consent)
-            }
-            let consent = PreferenceConsent(scope: scope, revision: UUID(), grantedAt: now, expiresAt: expiresAt)
-            let proof = try seal(Data(), using: consentProof(consent))
-            try database.execute(
-                "INSERT INTO memory_consent VALUES (?, ?, ?, ?, ?, ?)",
-                scope.bindings + [.uuid(consent.revision), .date(now), .date(expiresAt), .blob(proof)]
-            )
-            return consent
+        if let consent = try storedConsent(for: scope) {
+            if consent.isCurrent(at: now) { return consent }
+            guard now >= consent.expiresAt else { throw StoreError.inactiveConsent }
+            try revoke(consent)
         }
+        let consent = PreferenceConsent(scope: scope, revision: UUID(), grantedAt: now, expiresAt: expiresAt)
+        let proof = try seal(Data(), using: consentProof(consent))
+        try database.execute(
+            "INSERT INTO memory_consent VALUES (?, ?, ?, ?, ?, ?)",
+            scope.bindings + [.uuid(consent.revision), .date(now), .date(expiresAt), .blob(proof)]
+        )
+        return consent
     }
 
     func revoke(_ consent: PreferenceConsent) throws {
@@ -202,6 +247,162 @@ final class LocalPreferenceStore {
             "DELETE FROM memory_consent WHERE owner = ? AND conversation = ? AND revision = ?",
             consent.scope.bindings + [.uuid(consent.revision)]
         )
+    }
+
+    func createPerson(_ name: String, ownerID: UUID) throws -> LocalPerson {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 240, !name.unicodeScalars.contains(where: {
+            $0.properties.generalCategory == .control
+        }) else { throw StoreError.invalidInput }
+        let scope = PreferenceScope(ownerID: ownerID, conversationID: UUID())
+        let revision = UUID()
+        let profile = PersonProfile(name: name, organizesMemory: false, savesCopies: false, consentRevision: nil)
+        try database.execute("INSERT INTO local_person VALUES (?, ?, ?, ?)",
+                             scope.bindings + [.uuid(revision), .blob(try protect(profile, scope, revision))])
+        return person(scope, revision, profile)
+    }
+
+    func people(ownerID: UUID) throws -> [LocalPerson] {
+        try database.query("SELECT conversation, revision, payload FROM local_person WHERE owner = ?", [.uuid(ownerID)]) {
+            let scope = PreferenceScope(ownerID: ownerID, conversationID: try $0.uuid(at: 0))
+            return try openPerson(scope, revision: $0.uuid(at: 1), payload: $0.blob(at: 2))
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func updatePerson(_ current: LocalPerson, organizesMemory: Bool, savesCopies: Bool, at now: Date) throws -> LocalPerson {
+        try database.transaction {
+            try requirePerson(current)
+            let approved: PreferenceConsent?
+            if organizesMemory || savesCopies {
+                approved = try grantConsent(for: current.scope, until: now.addingTimeInterval(7 * 86_400), at: now)
+            } else {
+                approved = nil
+            }
+            let revision = UUID()
+            let profile = PersonProfile(name: current.name, organizesMemory: organizesMemory, savesCopies: savesCopies,
+                                        consentRevision: approved?.revision)
+            try database.execute("UPDATE local_person SET revision = ?, payload = ? WHERE owner = ? AND conversation = ?",
+                                 [.uuid(revision), .blob(try protect(profile, current.scope, revision))] + current.scope.bindings)
+            return person(current.scope, revision, profile)
+        }
+    }
+
+    func personConsent(for person: LocalPerson, at now: Date) throws -> PreferenceConsent? {
+        guard let consent = try activeConsent(for: person.scope, at: now),
+              person.consentRevision == consent.revision else { return nil }
+        return consent
+    }
+
+    func removePerson(_ current: LocalPerson) throws {
+        try database.transaction {
+            try requirePerson(current)
+            try database.execute("DELETE FROM memory_consent WHERE owner = ? AND conversation = ?", current.scope.bindings)
+            try database.execute("DELETE FROM local_person WHERE owner = ? AND conversation = ?", current.scope.bindings)
+        }
+    }
+
+    func saveOrganizedMemory(_ id: UUID, source: PersonMemory.Source, text: String, observations: [MemoryObservation],
+                             for person: LocalPerson, consent: PreferenceConsent, at now: Date) throws {
+        guard person.organizesMemory, source != .copiedReply, (1...4).contains(observations.count),
+              text.utf8.count <= 2_800, observations.allSatisfy({ observation in
+                  observation.category != .copiedReply && Self.validMemoryText(observation.summary, limit: 420)
+                      && Self.validMemoryText(observation.quotation, limit: 300)
+                      && text.range(of: observation.quotation, options: .literal) != nil
+              }) else { throw StoreError.invalidInput }
+        try savePersonMemory(id, .init(source: source, observations: observations), for: person, consent: consent, at: now)
+    }
+
+    func saveCopiedReply(_ id: UUID, text: String, for person: LocalPerson, at now: Date) throws {
+        guard person.savesCopies, Self.validMemoryText(text, limit: 1_500) else { throw StoreError.invalidInput }
+        guard let consent = try personConsent(for: person, at: now) else { throw StoreError.inactiveConsent }
+        let observation = MemoryObservation(category: .copiedReply, summary: text, quotation: "")
+        try savePersonMemory(id, .init(source: .copiedReply, observations: [observation]), for: person, consent: consent, at: now)
+    }
+
+    func personMemory(for person: LocalPerson, at now: Date) throws -> [PersonMemory] {
+        try database.transaction {
+            try requirePerson(person)
+            guard let consent = try activeConsent(for: person.scope, at: now) else { return [] }
+            return try database.query(
+                """
+                SELECT id, created_at, expires_at, payload FROM person_memory
+                WHERE owner = ? AND conversation = ? AND created_at <= ? AND expires_at > ?
+                ORDER BY created_at DESC, id DESC LIMIT 100
+                """, person.scope.bindings + [.date(now), .date(now)]
+            ) { row in
+                try openPersonMemory(PreferenceRecord(row: row, firstColumn: 0), consent: consent)
+            }
+        }
+    }
+
+    func forgetPersonMemory(_ id: UUID, for person: LocalPerson, at now: Date) throws {
+        try database.transaction {
+            try requirePerson(person)
+            guard try activeConsent(for: person.scope, at: now) != nil else { throw StoreError.inactiveConsent }
+            try database.execute("DELETE FROM person_memory WHERE owner = ? AND conversation = ? AND id = ?",
+                                 person.scope.bindings + [.uuid(id)])
+        }
+    }
+
+    private func savePersonMemory(_ id: UUID, _ content: PersonMemory.Content, for person: LocalPerson,
+                                  consent: PreferenceConsent, at now: Date) throws {
+        try database.transaction {
+            try requirePerson(person)
+            guard consent.scope == person.scope, consent.revision == person.consentRevision else {
+                throw StoreError.inactiveConsent
+            }
+            try requireActive(consent, at: now)
+            let bindings = person.scope.bindings + [.uuid(id)]
+            if let existing = try database.query(
+                "SELECT id, created_at, expires_at, payload FROM person_memory WHERE owner = ? AND conversation = ? AND id = ?",
+                bindings, row: { try PreferenceRecord(row: $0, firstColumn: 0) }
+            ).first {
+                guard try openPersonMemory(existing, consent: consent).content == content else { throw StoreError.invalidInput }
+                return
+            }
+            let record = PreferenceRecord(id: id, createdAt: now, expiresAt: consent.expiresAt, payload: Data())
+            let payload = try seal(JSONEncoder().encode(content),
+                                   using: recordBinding(record, for: consent, domain: "person-memory-v1"))
+            try database.execute("INSERT INTO person_memory VALUES (?, ?, ?, ?, ?, ?)",
+                                 bindings + [.date(now), .date(consent.expiresAt), .blob(payload)])
+        }
+    }
+
+    private func openPersonMemory(_ record: PreferenceRecord, consent: PreferenceConsent) throws -> PersonMemory {
+        let data = try open(record.payload, using: recordBinding(record, for: consent, domain: "person-memory-v1"))
+        let content = try JSONDecoder().decode(PersonMemory.Content.self, from: data)
+        return PersonMemory(id: record.id, recordedAt: record.createdAt, content: content)
+    }
+
+    private static func validMemoryText(_ text: String, limit: Int) -> Bool {
+        text.utf8.count <= limit && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && text.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control || [9, 10, 13].contains($0.value) }
+    }
+
+    private func person(_ scope: PreferenceScope, _ revision: UUID, _ profile: PersonProfile) -> LocalPerson {
+        LocalPerson(scope: scope, revision: revision, consentRevision: profile.consentRevision, name: profile.name,
+                    organizesMemory: profile.organizesMemory, savesCopies: profile.savesCopies)
+    }
+
+    private func requirePerson(_ current: LocalPerson) throws {
+        let stored = try database.query("SELECT revision, payload FROM local_person WHERE owner = ? AND conversation = ?",
+                                        current.scope.bindings) {
+            try openPerson(current.scope, revision: $0.uuid(at: 0), payload: $0.blob(at: 1))
+        }.first
+        guard stored == current else { throw StoreError.inactiveConsent }
+    }
+
+    private func protect(_ profile: PersonProfile, _ scope: PreferenceScope, _ revision: UUID) throws -> Data {
+        try seal(JSONEncoder().encode(profile), using: personBinding(scope, revision))
+    }
+
+    private func openPerson(_ scope: PreferenceScope, revision: UUID, payload: Data) throws -> LocalPerson {
+        let data = try open(payload, using: personBinding(scope, revision))
+        return person(scope, revision, try JSONDecoder().decode(PersonProfile.self, from: data))
+    }
+
+    private func personBinding(_ scope: PreferenceScope, _ revision: UUID) -> Data {
+        Data("local-person-v1\n\(scope.ownerID)\n\(scope.conversationID)\n\(revision)".utf8)
     }
 
     func addEvidence(_ note: String, for consent: PreferenceConsent, until expiresAt: Date, at now: Date) throws -> UUID {
@@ -910,7 +1111,7 @@ final class LocalPreferenceStore {
             guard tables.isEmpty else { throw StoreError.unsupportedSchema }
             try database.exec(Self.schema)
             try database.execute("INSERT INTO store_key VALUES (1, ?)", [.blob(try seal(Data(), using: keyProof))])
-        case 1, 2, 3:
+        case 1, 2, 3, 4:
             guard let payload = try database.query("SELECT payload FROM store_key WHERE id = 1", row: {
                 try $0.blob(at: 0)
             }).first,
@@ -921,9 +1122,12 @@ final class LocalPreferenceStore {
         if version == 0 || version == 1 {
             try database.exec(Self.goalSchema)
         }
-        if version != 3 {
+        if version == 0 || version == 1 || version == 2 {
             try database.exec(Self.conflictSchema)
-            try database.exec("PRAGMA user_version = 3")
+        }
+        if version != 4 {
+            try database.exec(Self.personSchema)
+            try database.exec("PRAGMA user_version = 4")
         }
     }
 
@@ -967,6 +1171,20 @@ final class LocalPreferenceStore {
             owner TEXT NOT NULL, conversation TEXT NOT NULL, id TEXT NOT NULL,
             created_at REAL NOT NULL, expires_at REAL NOT NULL CHECK (expires_at > created_at), payload BLOB NOT NULL,
             PRIMARY KEY (owner, conversation, id),
+            FOREIGN KEY (owner, conversation) REFERENCES memory_consent ON DELETE CASCADE
+        ) WITHOUT ROWID;
+        """
+
+    private static let personSchema = """
+        CREATE TABLE local_person (
+            owner TEXT NOT NULL, conversation TEXT NOT NULL, revision TEXT NOT NULL, payload BLOB NOT NULL,
+            PRIMARY KEY (owner, conversation)
+        ) WITHOUT ROWID;
+        CREATE TABLE person_memory (
+            owner TEXT NOT NULL, conversation TEXT NOT NULL, id TEXT NOT NULL,
+            created_at REAL NOT NULL, expires_at REAL NOT NULL CHECK (expires_at > created_at), payload BLOB NOT NULL,
+            PRIMARY KEY (owner, conversation, id),
+            FOREIGN KEY (owner, conversation) REFERENCES local_person ON DELETE CASCADE,
             FOREIGN KEY (owner, conversation) REFERENCES memory_consent ON DELETE CASCADE
         ) WITHOUT ROWID;
         """

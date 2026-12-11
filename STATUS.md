@@ -37,9 +37,10 @@ Owner decisions still include the licensed distribution scope, pricing, public p
 
 ### Confirmed product direction · 2026-12-11
 
-- Skills start with the built-in catalog. Personal uploads or a marketplace are follow-up options.
-- ReplyKit manages the OpenRouter credential on the server. The managed UI shows monthly request usage. The self-hosted UI omits the managed usage display. The monthly allowance and self-hosted setup flow are still open.
-- A person can opt in to saving replies they copied to that person's history. Copying is recorded as a copy event. Each local memory entry needs individual confirmation.
+- The iOS Skills page opens the built-in Reply, Understand and Draft Review workflows. These use the existing local actions. Personal imports and the marketplace are follow-up work.
+- The private managed Demo uses a server-side OpenRouter key and can omit its dispatch-count cap for a 15-minute session. Account usage UI and hosted enrollment remain open. [I03 evidence](evidence/I03.md)
+- The iOS Settings page can check and remember a self-hosted HTTPS gateway. The probe sends no conversation or credentials. Authenticated routing and QR pairing remain open.
+- iOS can add a named person and opt in to saving categorized AI observations from confirmed text or locally recognized screenshot text. The records retain their evidence and are marked as model-generated. Copied replies can be saved separately for an explicitly selected person. [U15 evidence](evidence/U15.md)
 
 Phase 9 has three local [Communication Intelligence operations](evidence/U44.md), [scoped and revocable grants](evidence/U46.md), an opt-in [POSIX MCP fixture](evidence/U45.md), authenticated synthetic loopback with [Python and TypeScript clients](evidence/U48.md), and a separate [comparison rehearsal](evidence/U49.md). Run `./dev verify external-agents` to replay the local gates. The [Muse evidence](evidence/U47.md) records the official connector path, Taiwan iOS listing and the unverified account and retention gates. No connector is published. No measured external-agent comparison has run.
 

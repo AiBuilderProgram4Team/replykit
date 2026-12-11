@@ -12,6 +12,61 @@ final class LocalPreferenceStoreTests: XCTestCase {
     private var url: URL { directory.appendingPathComponent("memory.sqlite") }
     private var end: Date { now.addingTimeInterval(60) }
 
+    func testPersonMemoryRequiresCurrentOptInAndKeepsEvidenceWithSelectedPerson() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let first = try store.createPerson("Synthetic Sam", ownerID: scope.ownerID)
+        let second = try store.createPerson("Synthetic Sam", ownerID: scope.ownerID)
+        XCTAssertNotEqual(first.id, second.id)
+        let manual = try store.optIn(for: first.scope, until: end, at: now)
+        let source = UUID()
+        let evidence = "Meet at three near the station."
+        let model = [MemoryObservation(category: .plan, summary: "Meet at three", quotation: "Meet at three")]
+        XCTAssertThrowsError(try store.saveOrganizedMemory(
+            source, source: .imageText, text: evidence, observations: model, for: first, consent: manual, at: now
+        ))
+        let authorized = try store.updatePerson(first, organizesMemory: true, savesCopies: false, at: now)
+        try store.saveOrganizedMemory(source, source: .imageText, text: evidence, observations: model, for: authorized, consent: manual, at: now)
+        try store.saveOrganizedMemory(source, source: .imageText, text: evidence, observations: model, for: authorized, consent: manual, at: now)
+        let reopened = try LocalPreferenceStore(url: url, key: key)
+        let saved = try reopened.personMemory(for: authorized, at: now)
+        XCTAssertEqual(saved.map(\.id), [source])
+        XCTAssertEqual(saved.first?.observations, model)
+        XCTAssertEqual(saved.first?.source, .imageText)
+        XCTAssertTrue(try reopened.personMemory(for: second, at: now).isEmpty)
+        let invented = [MemoryObservation(category: .plan, summary: "Meet at six", quotation: "Meet at six")]
+        XCTAssertThrowsError(try reopened.saveOrganizedMemory(
+            UUID(), source: .text, text: evidence, observations: invented, for: authorized, consent: manual, at: now
+        ))
+        let disabled = try reopened.updatePerson(authorized, organizesMemory: false, savesCopies: false, at: now)
+        let enabled = try store.updatePerson(disabled, organizesMemory: true, savesCopies: false, at: now)
+        XCTAssertThrowsError(try store.saveOrganizedMemory(
+            UUID(), source: .text, text: evidence, observations: model, for: authorized, consent: manual, at: now
+        ))
+        try store.forgetPersonMemory(source, for: enabled, at: now)
+        XCTAssertTrue(try reopened.personMemory(for: enabled, at: now).isEmpty)
+    }
+
+    func testManualReconsentCannotRestorePersonCopyOptIn() throws {
+        let store = try LocalPreferenceStore(url: url, key: key)
+        let person = try store.createPerson("Synthetic name", ownerID: scope.ownerID)
+        let allowed = try store.updatePerson(person, organizesMemory: false, savesCopies: true, at: now)
+        let consent = try XCTUnwrap(store.personConsent(for: allowed, at: now))
+        let id = UUID()
+        try store.saveCopiedReply(id, text: "Synthetic copied draft", for: allowed, at: now)
+        let saved = try store.personMemory(for: allowed, at: now)
+        XCTAssertEqual(saved.first?.source, .copiedReply)
+        XCTAssertEqual(saved.first?.observations.first?.category, .copiedReply)
+        let bytes = try Data(contentsOf: url)
+        XCTAssertNil(bytes.range(of: Data("Synthetic copied draft".utf8)))
+        XCTAssertNil(bytes.range(of: Data("Synthetic name".utf8)))
+
+        try store.revoke(consent)
+        _ = try store.optIn(for: person.scope, until: end, at: now)
+        XCTAssertNil(try store.personConsent(for: allowed, at: now))
+        XCTAssertThrowsError(try store.saveCopiedReply(id, text: "Synthetic copied draft", for: allowed, at: now))
+        XCTAssertTrue(try store.personMemory(for: allowed, at: now).isEmpty)
+    }
+
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -806,7 +861,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
     func testMigrationInitializesOnceAndRejectsFutureSchema() throws {
         try execute("PRAGMA user_version = 0")
         let store = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 3)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 4)
         _ = try store.optIn(for: scope, until: end, at: now)
         _ = try LocalPreferenceStore(url: url, key: key)
         XCTAssertEqual(try scalar("SELECT count(*) FROM memory_consent"), 1)
@@ -825,13 +880,13 @@ final class LocalPreferenceStoreTests: XCTestCase {
                                                    for: consent, until: end, at: now)
         let previousPreferences = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
         let previousGoals = try store.withCommunicationGoalExport(for: consent, clock: { now }) { $0 }
-        try execute("DROP TABLE preference_conflict; PRAGMA user_version = 2")
+        try execute("DROP TABLE person_memory; DROP TABLE local_person; DROP TABLE preference_conflict; PRAGMA user_version = 2")
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 2)
         XCTAssertEqual(try scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name = 'preference_conflict'"), 0)
 
         let migrated = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 3)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 4)
         XCTAssertEqual(try migrated.withPreferenceExport(for: consent, clock: { now }) { $0 }, previousPreferences)
         XCTAssertEqual(try migrated.withCommunicationGoalExport(for: consent, clock: { now }) { $0 }, previousGoals)
         XCTAssertEqual(try migrated.communicationGoals(for: consent, at: now).map(\.id), [goal])
@@ -846,7 +901,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         let before = try store.withPreferenceExport(for: consent, clock: { now }) { $0 }
         let evidence = try textValue("SELECT hex(payload) FROM evidence")
         let preference = try textValue("SELECT hex(payload) FROM preference")
-        try execute("DROP TABLE preference_conflict; DROP TABLE communication_goal; PRAGMA user_version = 1")
+        try execute("DROP TABLE person_memory; DROP TABLE local_person; DROP TABLE preference_conflict; DROP TABLE communication_goal; PRAGMA user_version = 1")
 
         XCTAssertThrowsError(try LocalPreferenceStore(url: url, key: SymmetricKey(size: .bits256)))
         XCTAssertEqual(try scalar("PRAGMA user_version"), 1)
@@ -858,7 +913,7 @@ final class LocalPreferenceStoreTests: XCTestCase {
         try execute("DROP TABLE communication_goal")
 
         let migrated = try LocalPreferenceStore(url: url, key: key)
-        XCTAssertEqual(try scalar("PRAGMA user_version"), 3)
+        XCTAssertEqual(try scalar("PRAGMA user_version"), 4)
         XCTAssertEqual(try textValue("SELECT hex(payload) FROM evidence"), evidence)
         XCTAssertEqual(try textValue("SELECT hex(payload) FROM preference"), preference)
         XCTAssertEqual(try migrated.withPreferenceExport(for: consent, clock: { now }) { $0 }, before)
