@@ -90,6 +90,17 @@ class UnitPlanningTests(unittest.TestCase):
             call("apps/ios/Tests/check-release-bundle.sh"),
         ])
 
+    def test_ios_simulator_case_replays_named_methods_without_running_the_release_gate(self):
+        cli = DEV["main"]
+        run = Mock()
+        methods = [
+            "testSessionCustomRectangleDisclosesBoundsAndExcludesOutsideText",
+            "testPeopleCanCreateAContactAndOrganizeWithExplicitConsent",
+        ]
+        with patch("sys.argv", ["./dev", "verify", "ios-simulator-case", *methods]), patch.dict(cli.__globals__, run=run):
+            cli()
+        run.assert_called_once_with("apps/ios/Tests/SimulatorUITests/run.sh", *methods)
+
     def test_gateway_and_self_host_verification_run_synthetic_routes(self):
         checks = {
             "gateway": [

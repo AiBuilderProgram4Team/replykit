@@ -1,6 +1,8 @@
 # Verification & definition of done
 `./dev doctor` checks prerequisites, `./dev test` runs offline unit and structural checks, and `./dev next --all` lists units whose dependencies are complete. `./dev status` reports waiting dependencies and external blockers. `./dev verify offline` also validates the installed pstack tree. `./dev verify ios` runs the Swift package tests. `./dev verify ios-simulator` adds the full Simulator UI and Release Simulator bundle checks. The owning unit specifies Simulator, device, provider and release checks and records their outcomes separately. CI covers the offline baseline.
 
+`./dev verify ios-simulator-case testLocalSessionKeepsUnconfirmedRepeatedLines` replays a named `OfflineFlowUITests` method on a fresh Simulator. Pass additional method names to replay them together. Record focused and full suite results separately.
+
 `./dev verify gateway` runs both synthetic HTTP checks on loopback. `./dev verify self-host` uses Docker Compose to replay that contract across container startup and recreation. Both use fixture providers.
 
 `./dev verify external-agents` runs the locked offline checks, the fixture SDK tests using Node 26 and the frozen external-agent rehearsal. The synthetic endpoints must not be used for live provider or private conversation evidence.

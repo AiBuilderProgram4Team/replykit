@@ -1,6 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 
+selected_tests=$#
+for ((index=0; index<selected_tests; index++)); do
+    method=$1
+    shift
+    if [[ ! "$method" =~ ^test[A-Za-z0-9_]+$ ]]; then
+        printf 'Expected an OfflineFlowUITests method name, such as testLocalSessionKeepsUnconfirmedRepeatedLines.\n' >&2
+        exit 2
+    fi
+    set -- "$@" "-only-testing:CommunicationSpikeUITests/OfflineFlowUITests/$method"
+done
+
 ios_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 run_dir=$(mktemp -d -t communication-spike-simulator)
 result="$run_dir/OfflineFlow.xcresult"
@@ -38,14 +49,16 @@ xcrun simctl install "$simulator" "$host_app"
 test_status=0
 xcodebuild -quiet -project "$ios_dir/CommunicationSpike.xcodeproj" -scheme CommunicationSpikeSimulator \
     -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO \
-    -collect-test-diagnostics never -derivedDataPath "$run_dir/Build" -resultBundlePath "$result" test || test_status=$?
+    -collect-test-diagnostics never -derivedDataPath "$run_dir/Build" -resultBundlePath "$result" "$@" test || test_status=$?
 xcrun xcresulttool get test-results summary --path "$result" --compact | python3 -c '
 import json, sys
 summary = json.load(sys.stdin)
+selected = int(sys.argv[1])
 passed, failed, skipped = (summary[key] for key in ("passedTests", "failedTests", "skippedTests"))
 print("Simulator UI tests:", passed, "passed,", failed, "failed,", skipped, "skipped")
 for failure in summary.get("testFailures", []):
     print(failure["testIdentifierString"], failure["failureText"], sep="\n  ")
-sys.exit(passed < 2 or failed != 0 or skipped != 0)
-'
+valid_count = passed == selected if selected else passed >= 2
+sys.exit(not valid_count or failed != 0 or skipped != 0)
+' "$selected_tests"
 exit "$test_status"
