@@ -11,6 +11,8 @@ final class SkillOperatorClientTests: XCTestCase {
 
     func testReviewUploadsOnlyTheSelectedBytesToAnExplicitAuthenticatedLoopback() throws {
         let client = try makeClient()
+        XCTAssertFalse(client.usesPrivatePairing)
+        XCTAssertNil(client.identity)
         let request = try client.reviewRequest(archive)
         XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:9182/v1/local-skills/review")
         XCTAssertEqual(request.httpMethod, "POST")
@@ -34,6 +36,82 @@ final class SkillOperatorClientTests: XCTestCase {
         }
         XCTAssertThrowsError(try client.reviewRequest(Data()))
         XCTAssertThrowsError(try client.reviewRequest(Data(repeating: 0, count: SkillOperatorClient.archiveLimit + 1)))
+    }
+
+    func testPairedReviewUsesOnlyPrivateHTTPSAndExpiresWithTheExactPairingFile() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "replykit-skill-pairing.json")
+        let fixture = pairing()
+        let bytes = try json(fixture)
+        try bytes.write(to: file)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let client = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        XCTAssertTrue(client.usesPrivatePairing)
+        XCTAssertNotNil(client.identity)
+        XCTAssertEqual(client.identity, SkillOperatorClient.paired(at: file, now: now)?.identity)
+        let request = try client.reviewRequest(archive)
+        XCTAssertEqual(request.url?.absoluteString, "https://192.168.20.5:9182/v1/local-skills/review")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/zip")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        XCTAssertEqual(request.httpBody, archive)
+        XCTAssertTrue(client.authorizesDispatch(at: now))
+        XCTAssertFalse(client.authorizesDispatch(at: now.addingTimeInterval(600)))
+        XCTAssertFalse(client.authorizesDispatch(at: now.addingTimeInterval(-301)))
+
+        try (bytes + Data("\n".utf8)).write(to: file)
+        XCTAssertNotEqual(client.identity, SkillOperatorClient.paired(at: file, now: now)?.identity)
+        XCTAssertFalse(client.authorizesDispatch(at: now))
+        try FileManager.default.removeItem(at: file)
+        XCTAssertFalse(client.authorizesDispatch(at: now))
+    }
+
+    func testPairingRejectsUntrustedOriginsUnknownKeysAndInvalidFiles() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "replykit-skill-pairing.json")
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let fixture = pairing()
+        for origin in [
+            "http://192.168.20.5:9182", "https://192.168.20.5", "https://192.168.20.5:0",
+            "https://192.168.20.5:65536", "https://192.168.020.5:9182", "https://192.168.20.5:09182",
+            "https://127.0.0.1:9182", "https://skill.example.invalid:9182", "https://172.32.0.1:9182",
+            "https://192.168.20.5:9182/", "https://192.168.20.5:9182?x=y", "https://192.168.20.5:9182#x",
+            "https://user@192.168.20.5:9182", "https://[::1]:9182",
+        ] {
+            try json(fixture.merging(["origin": origin]) { _, replacement in replacement }).write(to: file)
+            XCTAssertNil(SkillOperatorClient.paired(at: file, now: now), origin)
+        }
+        for (key, invalid) in [
+            ("unexpected", "x"), ("certificate", "AA=="), ("certificateAuthority", ""),
+            ("token", token + "\n"), ("expiresAt", "2026-12-11T14:16:00Z"),
+            ("issuedAt", "2026-12-11T14:07:00Z"), ("issuedAt", "2026-12-11T14:14:30Z"),
+        ] {
+            try json(fixture.merging([key: invalid]) { _, replacement in replacement }).write(to: file)
+            XCTAssertNil(SkillOperatorClient.paired(at: file, now: now), key)
+        }
+        let encoded = try json(fixture)
+        let repeated = Data("{\"token\":\"\(token)\",".utf8) + encoded.dropFirst()
+        try repeated.write(to: file)
+        XCTAssertNil(SkillOperatorClient.paired(at: file, now: now))
+        try Data(repeating: 0, count: 16_385).write(to: file)
+        XCTAssertNil(SkillOperatorClient.paired(at: file, now: now))
+        try encoded.write(to: file)
+        let link = directory.appending(path: "linked-pairing.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertNil(SkillOperatorClient.paired(at: link, now: now))
+        XCTAssertNil(SkillOperatorClient.paired(at: directory, now: now))
+    }
+
+    func testPairedInstallRejectsAReviewWithoutItsOwnNetworkPairing() throws {
+        let directory = try pairingDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "replykit-skill-pairing.json")
+        try json(pairing()).write(to: file)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T14:05:00Z"))
+        let client = try XCTUnwrap(SkillOperatorClient.paired(at: file, now: now))
+        let localReview = try validateReview(wireReview())
+        XCTAssertThrowsError(try client.installRequest(localReview))
     }
 
     func testReviewMustMatchTheBytesAndContainAValidDeclarativePackage() throws {
@@ -158,6 +236,21 @@ final class SkillOperatorClientTests: XCTestCase {
         try XCTUnwrap(SkillOperatorClient(environment: [
             "REPLYKIT_SKILL_OPERATOR_PORT": "9182", "REPLYKIT_SKILL_OPERATOR_TOKEN": token,
         ]))
+    }
+
+    private func pairingDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
+    }
+
+    private func pairing() -> [String: String] {
+        let certificate = "MIIBljCCATugAwIBAgIUYXGmQ9JV9uy3lGQMEssvEDwIosgwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVUmVwbHlLaXQtUGFpcmluZy1UZXN0MB4XDTI2MTIxMTEzMTc1OFoXDTI2MTIxMjEzMTc1OFowIDEeMBwGA1UEAwwVUmVwbHlLaXQtUGFpcmluZy1UZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYeQlOF3NEky5JmDzzEKhU07VtONqQTbmJcKsHOjz8RY9qPaB6lpwjz5sNX3Da7krTIaT8rQlqqL1p8dvGzdhRqNTMFEwHQYDVR0OBBYEFBcXZhwTZRPm4Htx9K0F/JNPL/A2MB8GA1UdIwQYMBaAFBcXZhwTZRPm4Htx9K0F/JNPL/A2MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhAL1JWELbdOglQfLxztf7ngQWRXRAJp3aZZ3uPox65rzZAiEAz+ufLzrtMEo1tIQctwTegxavnl/squHIi+3+aRXrG4U="
+        return [
+            "origin": "https://192.168.20.5:9182", "token": token,
+            "certificate": certificate, "certificateAuthority": certificate,
+            "issuedAt": "2026-12-11T14:00:00Z", "expiresAt": "2026-12-11T14:15:00Z",
+        ]
     }
 
     private func validateReview(_ object: [String: Any]) throws -> SkillOperatorClient.Review {

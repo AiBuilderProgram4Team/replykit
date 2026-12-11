@@ -100,8 +100,15 @@ private struct WorkspaceSkillsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: AssistanceAction?
-    #if DEBUG && targetEnvironment(simulator)
-    private let skillOperator = SkillOperatorClient(environment: ProcessInfo.processInfo.environment)
+    #if DEBUG
+    private var skillOperator: SkillOperatorClient? {
+        #if targetEnvironment(simulator)
+        if let loopback = SkillOperatorClient(environment: ProcessInfo.processInfo.environment) {
+            return loopback
+        }
+        #endif
+        return SkillOperatorClient.paired(at: URL.cachesDirectory.appending(path: SkillOperatorClient.pairingFilename))
+    }
     #endif
 
     var body: some View {
@@ -118,9 +125,11 @@ private struct WorkspaceSkillsView: View {
                         .padding(.vertical, 8)
                     Divider()
                 }
-                #if DEBUG && targetEnvironment(simulator)
+                #if DEBUG
                 if let skillOperator {
-                    SkillArchiveImportView(client: skillOperator).padding(.top, 20)
+                    SkillArchiveImportView(client: skillOperator)
+                        .id(skillOperator.identity)
+                        .padding(.top, 20)
                 }
                 #endif
             }

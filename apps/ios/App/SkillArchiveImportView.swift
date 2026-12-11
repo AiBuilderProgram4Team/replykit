@@ -1,4 +1,4 @@
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -46,7 +46,12 @@ struct SkillArchiveImportView: View {
                 EmptyView()
             case .selected(let file):
                 detail("已選擇", file.lastPathComponent)
-                Button("送交本機審查") { review(file) }
+                if client.usesPrivatePairing {
+                    Text("只會將這個 ZIP 傳送到已配對的 Mac，以審查技能。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Button(client.usesPrivatePairing ? "送交配對的 Mac 審查" : "送交本機審查") { review(file) }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .accessibilityIdentifier("skillArchiveReview")

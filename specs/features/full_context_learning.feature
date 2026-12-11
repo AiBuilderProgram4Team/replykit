@@ -462,6 +462,15 @@ Feature: Verified context, learning, decision routing, and skills
     And cancelling keeps the installed version
     And a changed installed generation requires another review before installation
 
+  @FR-FULL-023
+  Scenario: A development phone reviews an archive through a private pairing
+    Given the development app and local operator share a distinct expiring pairing
+    When the user chooses a skill ZIP and explicitly sends it for review
+    Then the client verifies the paired HTTPS host and pinned certificate before uploading the selected bytes
+    And the operator accepts only the paired peer and exact request authority
+    And expiry during upload or validation prevents installation
+    And a separate confirmation is required for the exact reviewed archive
+
   @FR-FULL-024
   Scenario: A registry entry provides evidence before installation
     Given a controlled registry with versions and evaluation reports

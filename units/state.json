@@ -25,7 +25,7 @@
   "U20": {"state": "NOT_STARTED"},
   "U21": {"state": "NOT_STARTED"},
   "U22": {"state": "DONE"},
-  "U23": {"state": "IN_PROGRESS", "reason": "Native Debug Simulator Files import passed exact review, cancellation and installation through an authenticated loopback operator. Signed phone pairing, activation and durable approvals remain open.", "external_blockers": ["Third-party acquisition and redistribution verification require a separately authorized repository and license."]},
+  "U23": {"state": "IN_PROGRESS", "reason": "Native Debug Simulator passed Files import, exact update review, cancellation and installation over the paired HTTPS operator. Build 28 passed development signing and awaits phone replay. Activation and durable approvals remain open.", "external_blockers": ["Third-party acquisition and redistribution verification require a separately authorized repository and license."]},
   "U24": {"state": "NOT_STARTED"},
   "U25": {"state": "NOT_STARTED"},
   "U26": {"state": "NOT_STARTED"},

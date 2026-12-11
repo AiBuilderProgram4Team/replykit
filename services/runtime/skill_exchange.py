@@ -360,6 +360,7 @@ class SkillQuarantine:
     def install(
         self, review: SkillInstallationReview, permits: tuple[ImportPermit, ...], *, scope: UUID,
         trusted_approvals: frozenset[SkillInstallationApproval] = frozenset(),
+        authorize_publication: Callable[[], None] | None = None,
     ) -> InstalledSkillSet:
         self._require_scope(scope)
         with self._lock:
@@ -371,6 +372,8 @@ class SkillQuarantine:
                 for approval in trusted_approvals
             ):
                 raise SkillExchangeRejected("installation requires exact trusted approval")
+            if authorize_publication is not None:
+                authorize_publication()
             self._installed = InstalledSkillSet(uuid4(), tuple(revision.package for revision in selected))
             self._pending_installation = None
             return self._installed

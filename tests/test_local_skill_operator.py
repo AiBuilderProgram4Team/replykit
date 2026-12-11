@@ -1,7 +1,12 @@
 import asyncio
 import json
 import secrets
+import stat
+from datetime import datetime, timezone
 from hashlib import sha256
+from ipaddress import IPv4Address
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -28,7 +33,7 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         self.app = create_app(self.token, self.operator)
 
     async def post(self, path, body, *, token=None, media_type=b"application/json", peer="127.0.0.1",
-                   host=b"127.0.0.1:8767"):
+                   host=b"127.0.0.1:8767", scheme="http", when_read=None):
         emitted = []
         reads = 0
 
@@ -36,6 +41,8 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
             nonlocal reads
             reads += 1
             if reads == 1:
+                if when_read is not None:
+                    when_read()
                 return {"type": "http.request", "body": body, "more_body": False}
             await asyncio.Future()
 
@@ -44,7 +51,7 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
 
         await self.app({
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
-            "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+            "scheme": scheme, "path": path, "raw_path": path.encode(), "query_string": b"",
             "client": (peer, 12345), "server": ("127.0.0.1", 8767),
             "headers": [(b"host", host), (b"content-type", media_type),
                         (b"authorization", b"Bearer " + (self.token if token is None else token).encode())],
@@ -82,6 +89,75 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
             status, _, reads = await self.post("/v1/local-skills/review", b"not a zip", **kwargs)
             self.assertIn(status, (401, 403))
             self.assertEqual(reads, 0)
+
+    async def test_paired_review_and_install_require_the_exact_https_host_peer_and_bearer(self):
+        self.pair_operator()
+        endpoint = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+        payload = archive()
+        for changes in ({"token": secrets.token_urlsafe()}, {"peer": "192.168.40.82"},
+                        {"host": b"192.168.40.12"}, {"host": b"192.168.40.12:8768"}, {"scheme": "http"}):
+            status, _, reads = await self.post("/v1/local-skills/review", payload,
+                                               media_type=b"application/zip", **(endpoint | changes))
+            self.assertIn(status, (401, 403))
+            self.assertEqual(reads, 0)
+        status, review, _ = await self.post("/v1/local-skills/review", payload, media_type=b"application/zip", **endpoint)
+        self.assertEqual(status, 200)
+        self.assertEqual(review["archive_digest"], sha256(payload).hexdigest())
+        self.assertEqual(self.operator.installed.pins, ())
+        body = json.dumps({key: review[key] for key in ("review_id", "archive_digest")}).encode()
+        status, receipt, _ = await self.post("/v1/local-skills/install", body, **endpoint)
+        self.assertEqual(status, 200)
+        self.assertEqual(receipt["pins"], [review["package"]["pin"]])
+        self.assertEqual((await self.post("/v1/local-skills/install", body, **endpoint))[0], 409)
+
+    async def test_pairing_expiring_during_body_read_never_installs_or_revives(self):
+        self.pair_operator(lifetime=60)
+        endpoint = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+        status, review, _ = await self.post("/v1/local-skills/review", archive(),
+                                            media_type=b"application/zip", **endpoint)
+        self.assertEqual(status, 200)
+        body = json.dumps({key: review[key] for key in ("review_id", "archive_digest")}).encode()
+
+        def expire_during_read():
+            self.now = 180
+
+        status, _, reads = await self.post("/v1/local-skills/install", body, when_read=expire_during_read, **endpoint)
+        self.assertEqual((status, reads), (403, 1))
+        self.now = 130
+        status, _, reads = await self.post("/v1/local-skills/install", body, **endpoint)
+        self.assertEqual((status, reads), (403, 0))
+        self.assertEqual(self.operator.installed.pins, ())
+
+    async def test_pairing_or_review_expiring_during_validation_preserves_installed_generation(self):
+        endpoint = {"peer": "192.168.40.81", "host": b"192.168.40.12:8767", "scheme": "https"}
+        for lifetime, expiry, denial in ((60, 180, 403), (900, 240, 409)):
+            with self.subTest(lifetime=lifetime):
+                self.now = 120
+                self.operator = LocalSkillOperator(clock=lambda: self.now)
+                self.pair_operator(lifetime=lifetime)
+                status, review, _ = await self.post("/v1/local-skills/review", archive(),
+                                                    media_type=b"application/zip", **endpoint)
+                self.assertEqual(status, 200)
+                original = self.operator.installed
+                validate = self.operator._registry._reviewed_installation
+
+                def validate_at_expiry(*args, **kwargs):
+                    checked = validate(*args, **kwargs)
+                    self.now = expiry
+                    return checked
+
+                body = json.dumps({key: review[key] for key in ("review_id", "archive_digest")}).encode()
+                with patch.object(self.operator._registry, "_reviewed_installation", side_effect=validate_at_expiry):
+                    status, _, _ = await self.post("/v1/local-skills/install", body, **endpoint)
+                self.assertEqual(status, denial)
+                self.assertEqual(self.operator.installed, original)
+
+    def pair_operator(self, lifetime=120):
+        from services.runtime.local_skill_operator import PrivateSkillPairing
+
+        pairing = PrivateSkillPairing(IPv4Address("192.168.40.12"), 8767, IPv4Address("192.168.40.81"),
+                                      self.now, self.now + lifetime)
+        self.app = create_app(self.token, self.operator, pairing=pairing, clock=lambda: self.now)
 
     async def test_new_review_expiry_and_wrong_digest_cannot_install(self):
         _, first, _ = await self.review(archive())
@@ -159,3 +235,38 @@ class LocalSkillOperatorTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual((await self.confirm(third))[0], 200)
         self.assertEqual(self.operator.installed.pins[0].version, "3.0.0")
+
+
+class PrivatePairingFileTests(unittest.TestCase):
+    def test_file_is_exclusive_private_and_describes_only_the_paired_operator(self):
+        from services.runtime.local_skill_operator import PrivateSkillPairing, _write_pairing
+
+        pairing = PrivateSkillPairing(IPv4Address("192.168.40.12"), 8767, IPv4Address("192.168.40.81"), 20, 920)
+        issued = datetime(2026, 12, 11, 10, tzinfo=timezone.utc)
+        with TemporaryDirectory() as directory:
+            path = Path(directory, "pairing.json")
+            _write_pairing(path, pairing, token="synthetic", leaf="leaf", authority="ca", issued_at=issued)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(path.read_bytes()), {
+                "origin": "https://192.168.40.12:8767", "token": "synthetic",
+                "certificate": "leaf", "certificateAuthority": "ca",
+                "issuedAt": "2026-12-11T10:00:00Z", "expiresAt": "2026-12-11T10:15:00Z",
+            })
+            with self.assertRaises(FileExistsError):
+                _write_pairing(path, pairing, token="other", leaf="leaf", authority="ca", issued_at=issued)
+            alias = path.with_name("alias.json")
+            alias.symlink_to(path)
+            with self.assertRaises(FileExistsError):
+                _write_pairing(alias, pairing, token="other", leaf="leaf", authority="ca", issued_at=issued)
+
+    def test_private_pairing_rejects_other_networks_and_invalid_lifetimes(self):
+        from services.runtime.local_skill_operator import PrivateSkillPairing
+
+        local = IPv4Address("192.168.40.12")
+        for host, peer, port, expires in (
+            (IPv4Address("127.0.0.1"), local, 8767, 100),
+            (local, IPv4Address("203.0.113.81"), 8767, 100),
+            (local, local, 0, 100), (local, local, 8767, 921), (local, local, 8767, 20),
+        ):
+            with self.assertRaises(ValueError):
+                PrivateSkillPairing(host, port, peer, 20, expires)
