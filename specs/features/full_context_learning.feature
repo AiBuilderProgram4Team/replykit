@@ -300,6 +300,14 @@ Feature: Verified context, learning, decision routing, and skills
     Then the runtime does not publish that decision
     And escalation happens only within an independently authorized fallback policy
 
+  @FR-FULL-018
+  Scenario: The runtime requires a trustworthy clock to authorize a model result
+    Given a pinned request with a current consent deadline
+    When the trusted clock is unavailable before dispatch
+    Then the runtime returns a scoped denial and makes zero provider calls
+    And if the clock becomes unavailable after dispatch the runtime withholds the result
+    And the decision gateway retains the spent reservation
+
   @FR-FULL-019
   Scenario: A deterministic route satisfies a simple request
     Given a task covered by deterministic rules and complete authorized context

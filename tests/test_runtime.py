@@ -111,6 +111,30 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls), 0)
         self.assertEqual(result, Failure.POLICY_BLOCKED)
 
+    async def test_unavailable_clock_cannot_authorize_provider_dispatch(self):
+        def unavailable():
+            raise RuntimeError("SYNTHETIC clock failure")
+
+        self.assertEqual(await self.run_request(clock=unavailable), Failure.POLICY_BLOCKED)
+        self.assertEqual(self.calls, [])
+
+    async def test_clock_failure_after_dispatch_discards_the_provider_output(self):
+        available = True
+
+        def unstable():
+            if not available:
+                raise RuntimeError("SYNTHETIC clock failure")
+            return NOW
+
+        async def loses_clock(prompt):
+            nonlocal available
+            available = False
+            return await self.generate(prompt)
+
+        self.provider = replace(self.provider, generate=loses_clock)
+        self.assertEqual(await self.run_request(clock=unstable), Failure.POLICY_BLOCKED)
+        self.assertEqual(len(self.calls), 1)
+
     async def test_wrong_scope_or_consent_never_dispatches(self):
         for path, value in (
             (("context", "conversation_id"), "synthetic-other-contact"),

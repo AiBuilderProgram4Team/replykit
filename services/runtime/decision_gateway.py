@@ -15,7 +15,7 @@ from typing import Any
 from services.runtime.anyjev import (
     ANYJEV_DECIDE_PATH, _ANYJEV_MAX_CHOICES, AnyJevExperiment, _consume_transport_exception, _utf8_size,
 )
-from services.runtime.harness import Authority, Budget, _as_utc, _decode, _utc_now
+from services.runtime.harness import Authority, Budget, _as_utc, _decode, _read_clock, _utc_now
 from starter.contracts import validate_payload
 from starter.guards import may_use_provider
 
@@ -387,12 +387,13 @@ async def _execute_bound_decision(
         return result("error", "request_too_large")
     if sha256(raw).hexdigest() != lease.request_sha256:
         return blocked
+
     try:
         expiry = _as_utc(scope.expires_at)
-        now = _as_utc(clock())
     except (AttributeError, OverflowError, TypeError, ValueError):
         return blocked
-    if now >= expiry:
+    now = _read_clock(clock)
+    if now is None or now >= expiry:
         return blocked
     spend = lease.spend
     if spend is not None and (
@@ -408,10 +409,8 @@ async def _execute_bound_decision(
     def gate() -> dict[str, Any] | None:
         if _read_lease(authorized_lease) != lease:
             return blocked
-        try:
-            if _as_utc(clock()) >= expiry:
-                return blocked
-        except (AttributeError, OverflowError, TypeError, ValueError):
+        current_time = _read_clock(clock)
+        if current_time is None or current_time >= expiry:
             return blocked
         return timed_out if loop.time() >= deadline else None
 

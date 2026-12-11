@@ -132,6 +132,37 @@ class DecisionGatewayTests(unittest.IsolatedAsyncioTestCase):
         result = await self.decide()
         self.assertEqual((result["status"], result["answer"], result["distribution"]), ("blocked", None, {}))
 
+    async def test_unavailable_clock_denies_without_reserving_dispatch(self):
+        def unavailable():
+            raise RuntimeError("SYNTHETIC clock failure")
+
+        result = await self.decide(clock=unavailable)
+        self.assertEqual((result["status"], result["limitations"]), ("blocked", ["decision_scope_denied"]))
+        self.transport.assert_not_awaited()
+        self.assertEqual((await self.decide())["status"], "ok")
+        self.transport.assert_awaited_once()
+
+    async def test_clock_failure_after_dispatch_withholds_the_result(self):
+        available = True
+
+        def unstable():
+            if not available:
+                raise RuntimeError("SYNTHETIC clock failure")
+            return NOW
+
+        async def loses_clock(_path, _payload):
+            nonlocal available
+            available = False
+            return {"answer": "clarify", "index": 1, "probs": {"respond": 0.1, "clarify": 0.9}}
+
+        self.transport.side_effect = loses_clock
+        result = await self.decide(clock=unstable)
+        self.assertEqual((result["status"], result["limitations"]), ("blocked", ["decision_scope_denied"]))
+        self.assertEqual((result["answer"], result["distribution"]), (None, {}))
+        available = True
+        self.assertEqual((await self.decide(clock=unstable))["limitations"], ["decision_budget_exhausted"])
+        self.transport.assert_awaited_once()
+
     async def test_request_limit_and_cancelled_transport(self):
         self.lease = self.grant(REQUEST, Budget(max_request_bytes=24))
         self.assertEqual((await self.decide())["limitations"], ["request_too_large"])

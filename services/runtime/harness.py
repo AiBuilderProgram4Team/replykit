@@ -129,6 +129,13 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _read_clock(clock: Callable[[], datetime]) -> datetime | None:
+    try:
+        return _as_utc(clock())
+    except Exception:
+        return None
+
+
 def _release_provider(task: asyncio.Task[bytes | Failure]) -> None:
     if not task.cancelled():
         task.exception()
@@ -260,8 +267,10 @@ async def execute(
 
     try:
         expiry = min(requested_expiry, _as_utc(scope.expires_at))
-        now = _as_utc(clock())
     except (OverflowError, ValueError):
+        return Failure.POLICY_BLOCKED
+    now = _read_clock(clock)
+    if now is None:
         return Failure.POLICY_BLOCKED
     if now >= expiry or observed_at > now:
         return Failure.EXPIRED
@@ -303,11 +312,11 @@ async def execute(
             return Failure.POLICY_BLOCKED
         if installed_skill is not None and installed_skill.resolve() is not package:
             return Failure.POLICY_BLOCKED
-        try:
-            if _as_utc(clock()) >= expiry:
-                return Failure.EXPIRED
-        except (OverflowError, ValueError):
+        current_time = _read_clock(clock)
+        if current_time is None:
             return Failure.POLICY_BLOCKED
+        if current_time >= expiry:
+            return Failure.EXPIRED
         if loop.time() >= deadline:
             return Failure.TIMEOUT
         return None
