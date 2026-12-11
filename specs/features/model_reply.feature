@@ -79,6 +79,14 @@ Feature: Explicit model reply for a confirmed excerpt
     When the user dismisses the confirmation or opens an on-device action instead
     Then no cloud request sends the excerpt, question, or previous turns
 
+  Scenario: Hide literal writing instructions from the requested follow-up draft
+    Given the user asks an on-device or BYOK follow-up with explicit drafting instructions
+    When the model repeats the full request in the proposed draft
+    Then the panel withholds that draft from copying and follow-up history
+    And it displays any separate usable answer with a missing-draft notice
+    But if the answer is also an exact copy of the instructions then no turn is stored
+    And explicitly quoted recipient text can still be copied as a draft
+
   Scenario: A user approves one prompt
     Given the key is saved and a conversation excerpt remains current
     When the user opens AI Reply

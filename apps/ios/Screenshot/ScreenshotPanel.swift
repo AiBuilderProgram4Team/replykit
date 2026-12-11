@@ -763,6 +763,9 @@ struct ScreenshotPanel: View {
                             detail("可用的回覆草稿", text: draft)
                             Button("複製草稿並返回") { model.copyDraft(for: turn, write: copy) }
                                 .buttonStyle(.bordered)
+                        } else if turn.requestedDraft {
+                            Text("這次沒有可複製的草稿。")
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                     .padding(13)

@@ -21,6 +21,7 @@ struct ScreenshotDiscussion {
     struct Turn: Identifiable, Equatable, Sendable {
         let id: UUID
         let question: String
+        let requestedDraft: Bool
         let response: Response
     }
 
@@ -114,10 +115,32 @@ struct ScreenshotDiscussion {
     mutating func accept(_ response: Response, for question: Question, at now: Date) -> Bool {
         guard session?.pending?.id == question.id else { return false }
         cancelQuestion(question)
-        let approved = Response(answer: response.answer, replyDraft: question.includeDraft ? response.replyDraft : nil)
-        guard currentExcerpt(at: now) != nil, approved.isValid else { return false }
-        session?.turns.append(Turn(id: question.id, question: question.text, response: approved))
+        guard currentExcerpt(at: now) != nil else { return false }
+        var draft = question.includeDraft ? response.replyDraft : nil
+        if question.includeDraft, let instruction = Self.draftingRequest(in: question.text) {
+            guard Self.comparableText(response.answer) != instruction else { return false }
+            if let proposed = draft, Self.comparableText(proposed).contains(instruction) { draft = nil }
+        }
+        let approved = Response(answer: response.answer, replyDraft: draft)
+        guard approved.isValid else { return false }
+        session?.turns.append(Turn(id: question.id, question: question.text, requestedDraft: question.includeDraft,
+                                  response: approved))
         return true
+    }
+
+    private static func draftingRequest(in text: String) -> String? {
+        let closingQuotes: [Character: Character] = ["\"": "\"", "“": "”", "「": "」", "『": "』", "‘": "’", "'": "'"]
+        if let first = text.first, let last = closingQuotes[first],
+           text.dropFirst().firstIndex(of: last) == text.indices.last { return nil }
+        let request = comparableText(text)
+        let cues = #"\b(?:write|draft|compose) (?:me )?(?:a|an|my|the) (?:[a-z]+[ ,]+){0,4}(?:reply|response|message)\b|幫我(?:寫|擬|草擬|改寫).{0,14}(?:回覆|回信|訊息|草稿|直接傳)|用(?:一句|一段).{0,16}(?:回覆|回應|回信)"#
+        return request.range(of: cues, options: .regularExpression) == nil ? nil : request
+    }
+
+    private static func comparableText(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
     }
 
     mutating func cancelQuestion(_ question: Question) {
