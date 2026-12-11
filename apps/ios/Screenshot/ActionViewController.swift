@@ -18,17 +18,17 @@ final class ActionViewController: UIViewController {
     }
 
     private enum ImageBatch: Sendable {
-        case text([[ScreenshotTranscript.Line]])
+        case text([ScreenshotTranscript.Frame])
         #if DEBUG
         case images(ManagedScreenshotSession.Authorization, [CGImage])
         #endif
 
         nonisolated func appending(_ url: URL) throws -> Self {
             switch self {
-            case .text(let sections):
-                let transcript = try ActionViewController.recognizedTranscript(from: url)
-                guard !transcript.sections.isEmpty else { throw ContextParserError.recognitionFailed }
-                return .text(sections + transcript.sections)
+            case .text(let frames):
+                let frame = try ActionViewController.recognizedFrame(from: url)
+                guard !frame.isEmpty else { throw ContextParserError.recognitionFailed }
+                return .text(frames + [frame])
             #if DEBUG
             case .images(let authorization, let images):
                 return .images(authorization, images + [try ActionViewController.thumbnail(from: url)])
@@ -38,8 +38,8 @@ final class ActionViewController: UIViewController {
 
         nonisolated func preview() throws -> RecognizedContent {
             switch self {
-            case .text(let sections):
-                .transcript(ScreenshotTranscript(sections: sections))
+            case .text(let frames):
+                .transcript(ScreenshotTranscript(frames: frames))
             #if DEBUG
             case .images(let authorization, let images):
                 .jpeg(try ActionViewController.managedJPEG(images), authorization, count: images.count)
@@ -191,8 +191,8 @@ final class ActionViewController: UIViewController {
         return data
     }
 
-    private nonisolated static func recognizedTranscript(from url: URL) throws -> ScreenshotTranscript {
-        try ContextParser.scanImportedImage(readImage(from: url), frameID: UUID()).screenshotTranscript
+    private nonisolated static func recognizedFrame(from url: URL) throws -> ScreenshotTranscript.Frame {
+        try ContextParser.scanImportedImage(readImage(from: url), frameID: UUID()).screenshotFrame
     }
 
     #if DEBUG
@@ -426,9 +426,20 @@ final class ScreenshotPanelModel: ObservableObject {
         transcriptSection.map(mappedTranscriptSections.contains) ?? false
     }
 
+    var transcriptSource: ScreenshotTranscript.Source? {
+        guard let transcriptSection else { return nil }
+        return transcript?.section(at: transcriptSection)?.source
+    }
+
+    var hasTranscriptEdits: Bool {
+        guard let transcriptSection,
+              let recognized = transcript?.text(for: transcriptSection, rightIsMe: rightSideIsMe) else { return false }
+        return excerpt != recognized
+    }
+
     var canMapCurrentTranscript: Bool {
-        guard let transcript, let transcriptSection, transcript.hasTwoSides(for: transcriptSection) else { return false }
-        return excerpt == transcript.text(for: transcriptSection, rightIsMe: rightSideIsMe)
+        guard let transcriptSection else { return false }
+        return transcript?.hasTwoSides(for: transcriptSection) == true && !hasTranscriptEdits
     }
 
     func setRightSideIsMe(_ value: Bool) {

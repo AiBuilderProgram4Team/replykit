@@ -9,6 +9,15 @@ Feature: Verified context, learning, decision routing, and skills
     And copying an explicitly selected reply leaves the original chat draft unchanged until the user pastes
 
   @FR-FULL-014
+  Scenario: A selected share-sheet block keeps its original screenshot source
+    Given the user explicitly shares screenshots that contain separate OCR blocks
+    When the user selects and confirms one block in the screenshot assistant
+    Then review and analysis identify the screenshot and block by share order
+    And original uncertain OCR lines are marked in the source description
+    And editing an excerpt distinguishes the edited text from the original screenshot
+    And no other block is joined automatically
+
+  @FR-FULL-014
   Scenario: Discuss the confirmed screenshot with the on-device model
     Given the user confirmed a screenshot excerpt and the on-device model is available
     When the user asks a follow-up in the share sheet

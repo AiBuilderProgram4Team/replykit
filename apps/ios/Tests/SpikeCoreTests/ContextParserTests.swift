@@ -36,7 +36,7 @@ final class ContextParserTests: XCTestCase {
             line("今天", x: 0.42, y: 0.72),
             line("週六可以。", x: 0.05, y: 0.56, confidence: 0.21),
         ], frameID: frameID)
-        let transcript = draft.screenshotTranscript
+        let transcript = ScreenshotTranscript(frames: [draft.screenshotFrame])
         XCTAssertEqual(transcript.sections.count, 1)
         XCTAssertEqual(transcript.text(for: 0), "左側：週六見嗎？\n未確認：今天\n右側：週六可以。\n未確認：週六可以。")
         XCTAssertEqual(transcript.text(for: 0, rightIsMe: true), "對方：週六見嗎？\n未確認：今天\n我：週六可以。\n未確認：週六可以。")
@@ -49,7 +49,7 @@ final class ContextParserTests: XCTestCase {
             line("另一段對話", x: 0.05, y: 0.37),
             line("先回這一段。", x: 0.76, y: 0.29),
         ], frameID: frameID)
-        let transcript = draft.screenshotTranscript
+        let transcript = ScreenshotTranscript(frames: [draft.screenshotFrame])
         XCTAssertEqual(transcript.sections.count, 2)
         XCTAssertEqual(transcript.text(for: 0), "左側：看展嗎？\n右側：星期六可以。")
         XCTAssertEqual(transcript.text(for: 1), "左側：另一段對話\n右側：先回這一段。")
@@ -69,7 +69,30 @@ final class ContextParserTests: XCTestCase {
 
     func testScreenshotTranscriptLeavesAnIsolatedLineUnmodified() throws {
         let draft = try ContextParser.parse(lines: [line("MEET AT THREE?", x: 0.05, y: 0.8)], frameID: frameID)
-        XCTAssertEqual(draft.screenshotTranscript.text(for: 0), "MEET AT THREE?")
+        XCTAssertEqual(ScreenshotTranscript(frames: [draft.screenshotFrame]).text(for: 0), "MEET AT THREE?")
+    }
+
+    func testSharedScreenshotSectionsKeepSourceOrderAndOriginalOCRUncertainty() throws {
+        let firstImage = try ContextParser.parse(lines: [
+            line("同一句", x: 0.05, y: 0.88),
+            line("未讀清楚", x: 0.76, y: 0.80, confidence: 0.21),
+            line("下方區塊", x: 0.05, y: 0.37),
+        ], frameID: frameID)
+        let secondImage = try ContextParser.parse(lines: [
+            line("同一句", x: 0.05, y: 0.88),
+        ], frameID: UUID())
+        let transcript = ScreenshotTranscript(frames: [firstImage.screenshotFrame, secondImage.screenshotFrame])
+
+        XCTAssertEqual(transcript.sections.count, 3)
+        XCTAssertEqual(transcript.sections.map(\.source.screenshot), [1, 1, 2])
+        XCTAssertEqual(transcript.sections.map(\.source.screenshotCount), [2, 2, 2])
+        XCTAssertEqual(transcript.sections.map(\.source.section), [1, 2, 1])
+        XCTAssertEqual(transcript.sections.map(\.source.sectionCount), [2, 2, 1])
+        XCTAssertEqual(transcript.sections.map(\.source.uncertainLineCount), [1, 0, 0])
+        XCTAssertEqual(transcript.text(for: 0), "左側：同一句\n未確認：未讀清楚")
+        XCTAssertEqual(transcript.text(for: 1), "下方區塊")
+        XCTAssertEqual(transcript.text(for: 2), "同一句")
+        XCTAssertNil(transcript.section(at: 3))
     }
 
     func testCoverageDistinguishesOCRUncertaintyCorrectionAndMissingHistory() throws {

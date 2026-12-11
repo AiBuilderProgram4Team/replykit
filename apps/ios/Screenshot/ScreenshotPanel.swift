@@ -194,21 +194,43 @@ struct ScreenshotPanel: View {
                 )) {
                     Text("請選擇").tag(nil as Int?)
                     ForEach(transcript.sections.indices, id: \.self) { index in
-                        let preview = transcript.sections[index].first?.text.prefix(26) ?? ""
-                        Text("片段 \(index + 1) · \(preview)").tag(Optional(index))
+                        let section = transcript.sections[index]
+                        let preview = section.lines.first?.text.prefix(26) ?? ""
+                        Text("片段 \(index + 1) · \(preview) · \(sourceLabel(section.source))").tag(Optional(index))
                     }
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("screenshotTranscriptSection")
-                Text("選一段這次想討論的內容。確認時只會使用該段文字。")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
             if model.transcriptSection != nil { transcriptEditor }
         }
     }
 
+    private func sourceLabel(_ source: ScreenshotTranscript.Source) -> String {
+        "截圖 \(source.screenshot)/\(source.screenshotCount) · 區塊 \(source.section)/\(source.sectionCount)"
+    }
+
+    @ViewBuilder
+    private var transcriptSource: some View {
+        if let source = model.transcriptSource {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: sourceLabel(source))
+                    .accessibilityIdentifier("screenshotTranscriptSource")
+                Text(model.hasTranscriptEdits
+                     ? "以你編輯的文字為準，來源標示是原始截圖。"
+                     : "僅使用選定區塊，未包含截圖外的訊息。")
+                    .accessibilityIdentifier("screenshotTranscriptCoverage")
+                if source.uncertainLineCount > 0 {
+                    Text("原始辨識有 \(source.uncertainLineCount) 行不確定。")
+                }
+            }
+            .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
     private var transcriptEditor: some View {
         VStack(alignment: .leading, spacing: 12) {
+            transcriptSource
             Text("核對訊息與說話者標籤，刪掉時間或其他無關文字。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -315,6 +337,7 @@ struct ScreenshotPanel: View {
                         .font(.subheadline)
                         .lineLimit(2)
                         .accessibilityIdentifier("screenshotConfirmedExcerpt")
+                    transcriptSource
                 }
                 Spacer(minLength: 0)
                 if !usesImageInput {

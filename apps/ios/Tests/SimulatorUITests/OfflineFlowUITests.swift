@@ -175,22 +175,36 @@ final class OfflineFlowUITests: XCTestCase {
 
         let picker = host.descendants(matching: .any)["screenshotTranscriptSection"].firstMatch
         let excerpt = host.textViews["screenshotExcerpt"]
+        let source = host.staticTexts["screenshotTranscriptSource"]
         let mapping = host.switches["screenshotTranscriptRightIsMe"]
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertFalse(excerpt.exists)
         XCTAssertFalse(mapping.exists)
 
-        chooseScreenshotSection(1, in: host, picker: picker)
+        chooseScreenshotSection(1, in: host, picker: picker, expectedLabel: "片段 1 · COFFEE TODAY · 截圖 1/1 · 區塊 1/2")
         XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
         XCTAssertEqual(excerpt.value as? String, "左側：COFFEE TODAY\n右側：AFTER LUNCH")
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.label, "截圖 1/1 · 區塊 1/2")
         XCTAssertEqual(mapping.value as? String, "0")
 
-        chooseScreenshotSection(2, in: host, picker: picker)
+        chooseScreenshotSection(2, in: host, picker: picker, expectedLabel: "片段 2 · PROJECT UPDATE · 截圖 1/1 · 區塊 2/2")
         XCTAssertEqual(excerpt.value as? String, "左側：PROJECT UPDATE\n右側：READY SOON")
+        XCTAssertEqual(source.label, "截圖 1/1 · 區塊 2/2")
         XCTAssertEqual(mapping.value as? String, "0")
         scrollTo(mapping, in: host, upwards: true)
         turnOn(mapping)
         XCTAssertEqual(excerpt.value as? String, "對方：PROJECT UPDATE\n我：READY SOON")
+
+        scrollTo(excerpt, in: host, upwards: true)
+        excerpt.tap()
+        excerpt.typeText(" NOTE")
+        XCTAssertTrue((excerpt.value as? String)?.contains("NOTE") == true)
+        let coverage = host.staticTexts["screenshotTranscriptCoverage"]
+        XCTAssertTrue(coverage.waitForExistence(timeout: 5))
+        XCTAssertEqual(coverage.label, "以你編輯的文字為準，來源標示是原始截圖。")
+        XCTAssertEqual(source.label, "截圖 1/1 · 區塊 2/2")
+        XCTAssertEqual(host.state, .runningForeground)
         XCTAssertNotEqual(replyKit.state, .runningForeground)
     }
 
@@ -205,13 +219,28 @@ final class OfflineFlowUITests: XCTestCase {
 
         let picker = host.descendants(matching: .any)["screenshotTranscriptSection"].firstMatch
         let excerpt = host.textViews["screenshotExcerpt"]
+        let source = host.staticTexts["screenshotTranscriptSource"]
         XCTAssertTrue(picker.waitForExistence(timeout: 15), "Each supplied image needs its own review section")
         XCTAssertFalse(excerpt.exists)
         chooseScreenshotSection(1, in: host, picker: picker)
         XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
         XCTAssertEqual((excerpt.value as? String)?.folding(options: .widthInsensitive, locale: nil), "MEET AT THREE?")
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.label, "截圖 1/2 · 區塊 1/1")
         chooseScreenshotSection(2, in: host, picker: picker)
         XCTAssertEqual((excerpt.value as? String)?.folding(options: .widthInsensitive, locale: nil), "FOLLOW UP TOMORROW?")
+        XCTAssertEqual(source.label, "截圖 2/2 · 區塊 1/1")
+        XCTAssertNotEqual(replyKit.state, .runningForeground)
+
+        let confirm = host.buttons["screenshotConfirm"]
+        scrollTo(confirm, in: host, upwards: true)
+        tapVisible(confirm, in: host)
+        let confirmedExcerpt = host.staticTexts["screenshotConfirmedExcerpt"]
+        XCTAssertTrue(confirmedExcerpt.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirmedExcerpt.label.folding(options: .widthInsensitive, locale: nil), "FOLLOW UP TOMORROW?")
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.label, "截圖 2/2 · 區塊 1/1")
+        XCTAssertEqual(host.state, .runningForeground)
         XCTAssertNotEqual(replyKit.state, .runningForeground)
     }
 
@@ -2049,10 +2078,14 @@ final class OfflineFlowUITests: XCTestCase {
         action.tap()
     }
 
-    private func chooseScreenshotSection(_ number: Int, in host: XCUIApplication, picker: XCUIElement) {
+    private func chooseScreenshotSection(_ number: Int, in host: XCUIApplication, picker: XCUIElement,
+                                         expectedLabel: String? = nil) {
         picker.tap()
         let item = host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "片段 \(number) ·")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5))
+        if let expectedLabel {
+            XCTAssertEqual(item.label, expectedLabel)
+        }
         item.tap()
     }
 

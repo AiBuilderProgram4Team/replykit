@@ -28,13 +28,14 @@ struct ContextDraft: Sendable {
         self.certainties = certainties
     }
 
-    var screenshotTranscript: ScreenshotTranscript {
+    var screenshotFrame: ScreenshotTranscript.Frame {
         var sections: [[ScreenshotTranscript.Line]] = []
         var previous: CGRect?
         for message in messages {
             let bounds = message.bounds
-            let side = certainties[message.id] == .ocrUncertain ? .unknown : ContextParser.screenshotSide(bounds)
-            let line = ScreenshotTranscript.Line(text: message.text, side: side)
+            let uncertain = certainties[message.id] == .ocrUncertain
+            let side = uncertain ? .unknown : ContextParser.screenshotSide(bounds)
+            let line = ScreenshotTranscript.Line(text: message.text, side: side, uncertain: uncertain)
             if let previous, let section = sections.indices.last,
                !Self.isVisuallySeparated(previous, bounds) {
                 sections[section].append(line)
@@ -43,7 +44,7 @@ struct ContextDraft: Sendable {
             }
             previous = bounds
         }
-        return ScreenshotTranscript(sections: sections)
+        return ScreenshotTranscript.Frame(sections: sections)
     }
 
     mutating func correct(message id: UUID, text: String, speaker: ContextSpeaker) throws {
@@ -104,19 +105,52 @@ struct ScreenshotTranscript: Sendable {
     struct Line: Sendable {
         let text: String
         let side: Side
+        let uncertain: Bool
     }
 
-    let sections: [[Line]]
+    struct Frame: Sendable {
+        fileprivate let sections: [[Line]]
+        var isEmpty: Bool { sections.isEmpty }
+    }
+
+    struct Source: Sendable {
+        let screenshot: Int
+        let screenshotCount: Int
+        let section: Int
+        let sectionCount: Int
+        let uncertainLineCount: Int
+    }
+
+    struct Section: Sendable {
+        let lines: [Line]
+        let source: Source
+    }
+
+    let sections: [Section]
+
+    init(frames: [Frame]) {
+        sections = frames.enumerated().flatMap { frameIndex, frame in
+            frame.sections.enumerated().map { sectionIndex, lines in
+                Section(lines: lines, source: Source(
+                    screenshot: frameIndex + 1, screenshotCount: frames.count,
+                    section: sectionIndex + 1, sectionCount: frame.sections.count,
+                    uncertainLineCount: lines.filter(\.uncertain).count
+                ))
+            }
+        }
+    }
+
+    func section(at index: Int) -> Section? {
+        sections.indices.contains(index) ? sections[index] : nil
+    }
 
     func hasTwoSides(for index: Int) -> Bool {
-        guard sections.indices.contains(index) else { return false }
-        let lines = sections[index]
+        guard let lines = section(at: index)?.lines else { return false }
         return lines.contains { $0.side == .left } && lines.contains { $0.side == .right }
     }
 
     func text(for index: Int, rightIsMe: Bool = false) -> String? {
-        guard sections.indices.contains(index) else { return nil }
-        let lines = sections[index]
+        guard let lines = section(at: index)?.lines else { return nil }
         if lines.count == 1 { return lines[0].text }
         return lines.map { line in
             let label = switch line.side {
